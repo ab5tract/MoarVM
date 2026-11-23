@@ -415,7 +415,10 @@ static MVMuint64 slot_budget(size_t elem_size) {
     return 1ULL << (CHAR_BIT * sizeof(size_t) - elem_addr_size);
 }
 
-static void set_size_internal(MVMThreadContext *tc, MVMArrayBody *body, MVMuint64 n, MVMArrayREPRData *repr_data) {
+/* Gives the body n elements. zero_exposed_slots says whether a growth
+ * within the storage zeroes the slots it exposes; set_size_internal (the
+ * default) does, set_size_internal_caller_writes does not (see there). */
+static void set_size_internal_with(MVMThreadContext *tc, MVMArrayBody *body, MVMuint64 n, MVMArrayREPRData *repr_data, MVMuint8 zero_exposed_slots) {
     MVMuint64   elems = body->elems;
     MVMuint64   start = body->start;
     MVMuint64   ssize = body->ssize;
@@ -452,7 +455,7 @@ static void set_size_internal(MVMThreadContext *tc, MVMArrayBody *body, MVMuint6
          * move to start 0 above, the slots below the old window's end are
          * zeroed already. */
         MVMuint64 const new_window_end = body->start + n;
-        if (new_window_end > old_window_end)
+        if (zero_exposed_slots && new_window_end > old_window_end)
             zero_slots(tc, body, old_window_end, new_window_end, repr_data->slot_type);
         body->elems = n;
         return;
@@ -494,6 +497,19 @@ static void set_size_internal(MVMThreadContext *tc, MVMArrayBody *body, MVMuint6
     body->ssize = ssize;
     /* set elems last so no thread tries to access slots before they are available */
     body->elems = n;
+}
+
+static void set_size_internal(MVMThreadContext *tc, MVMArrayBody *body, MVMuint64 n, MVMArrayREPRData *repr_data) {
+    set_size_internal_with(tc, body, n, repr_data, 1);
+}
+
+/* set_size_internal for a caller that writes every slot a growth within
+ * the storage exposes before it can return or throw (push, unshift): those
+ * slots are not zeroed first. Zeroing them cost push 14-37 % in
+ * tools/bench/repr/vmarray-push-bench.nqp. A reallocation still zeroes the
+ * new room. */
+static void set_size_internal_caller_writes(MVMThreadContext *tc, MVMArrayBody *body, MVMuint64 n, MVMArrayREPRData *repr_data) {
+    set_size_internal_with(tc, body, n, repr_data, 0);
 }
 
 void MVM_VMArray_bind_pos(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data, MVMint64 index, MVMRegister value, MVMuint16 kind) {
@@ -660,7 +676,8 @@ void MVM_VMArray_push(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void
         default:
             break;
     }
-    set_size_internal(tc, body, body->elems + 1, repr_data);
+    /* the exposed slot is written below; the register kind was checked above */
+    set_size_internal_caller_writes(tc, body, body->elems + 1, repr_data);
     switch (repr_data->slot_type) {
         case MVM_ARRAY_OBJ:
             MVM_ASSIGN_REF(tc, &(root->header), body->slots.o[body->start + body->elems - 1], value.o);
@@ -803,8 +820,9 @@ static void unshift(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *
         MVMuint64 elems = body->elems;
         MVMuint64 n = MVM_MIN(MVM_MAX(elems, 8), 8192);
 
-        /* grow the array */
-        set_size_internal(tc, body, elems + n, repr_data);
+        /* grow the array; the slots it exposes are all written below (the
+         * elements moved up, the front room zeroed) */
+        set_size_internal_caller_writes(tc, body, elems + n, repr_data);
 
         /* move elements and set start */
         memmove(
