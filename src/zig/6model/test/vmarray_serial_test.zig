@@ -62,37 +62,26 @@ fn unchanged(bp: u16, bits: u16) Row {
 /// written out from the C: (boxed_primitive, bits, is_unsigned) -> (slot
 /// type, element size).
 const spec_rows = [_]Row{
-    // BP_INT, signed: 64/32/16/8 bits stored, 4/2/1 without storage.
+    // BP_INT, signed: 64/32/16/8 bits. (Fewer than 8 bits throws: tested
+    // through compose in vmarray_elements_test.zig.)
     .{ .bp = c.MVM_STORAGE_SPEC_BP_INT, .bits = 64, .unsigned = 0, .slot_type = c.MVM_ARRAY_I64, .elem_size = 8 },
     .{ .bp = c.MVM_STORAGE_SPEC_BP_INT, .bits = 32, .unsigned = 0, .slot_type = c.MVM_ARRAY_I32, .elem_size = 4 },
     .{ .bp = c.MVM_STORAGE_SPEC_BP_INT, .bits = 16, .unsigned = 0, .slot_type = c.MVM_ARRAY_I16, .elem_size = 2 },
     .{ .bp = c.MVM_STORAGE_SPEC_BP_INT, .bits = 8, .unsigned = 0, .slot_type = c.MVM_ARRAY_I8, .elem_size = 1 },
-    .{ .bp = c.MVM_STORAGE_SPEC_BP_INT, .bits = 4, .unsigned = 0, .slot_type = c.MVM_ARRAY_I4, .elem_size = 0 },
-    .{ .bp = c.MVM_STORAGE_SPEC_BP_INT, .bits = 2, .unsigned = 0, .slot_type = c.MVM_ARRAY_I2, .elem_size = 0 },
-    .{ .bp = c.MVM_STORAGE_SPEC_BP_INT, .bits = 1, .unsigned = 0, .slot_type = c.MVM_ARRAY_I1, .elem_size = 0 },
     // BP_INT, unsigned: is_unsigned picks U, whatever the box kind.
     .{ .bp = c.MVM_STORAGE_SPEC_BP_INT, .bits = 64, .unsigned = 1, .slot_type = c.MVM_ARRAY_U64, .elem_size = 8 },
     .{ .bp = c.MVM_STORAGE_SPEC_BP_INT, .bits = 32, .unsigned = 1, .slot_type = c.MVM_ARRAY_U32, .elem_size = 4 },
     .{ .bp = c.MVM_STORAGE_SPEC_BP_INT, .bits = 16, .unsigned = 1, .slot_type = c.MVM_ARRAY_U16, .elem_size = 2 },
     .{ .bp = c.MVM_STORAGE_SPEC_BP_INT, .bits = 8, .unsigned = 1, .slot_type = c.MVM_ARRAY_U8, .elem_size = 1 },
-    .{ .bp = c.MVM_STORAGE_SPEC_BP_INT, .bits = 4, .unsigned = 1, .slot_type = c.MVM_ARRAY_U4, .elem_size = 0 },
-    .{ .bp = c.MVM_STORAGE_SPEC_BP_INT, .bits = 2, .unsigned = 1, .slot_type = c.MVM_ARRAY_U2, .elem_size = 0 },
-    .{ .bp = c.MVM_STORAGE_SPEC_BP_INT, .bits = 1, .unsigned = 1, .slot_type = c.MVM_ARRAY_U1, .elem_size = 0 },
     // BP_UINT64 shares the branch: without is_unsigned it makes a signed array.
     .{ .bp = c.MVM_STORAGE_SPEC_BP_UINT64, .bits = 64, .unsigned = 0, .slot_type = c.MVM_ARRAY_I64, .elem_size = 8 },
     .{ .bp = c.MVM_STORAGE_SPEC_BP_UINT64, .bits = 32, .unsigned = 0, .slot_type = c.MVM_ARRAY_I32, .elem_size = 4 },
     .{ .bp = c.MVM_STORAGE_SPEC_BP_UINT64, .bits = 16, .unsigned = 0, .slot_type = c.MVM_ARRAY_I16, .elem_size = 2 },
     .{ .bp = c.MVM_STORAGE_SPEC_BP_UINT64, .bits = 8, .unsigned = 0, .slot_type = c.MVM_ARRAY_I8, .elem_size = 1 },
-    .{ .bp = c.MVM_STORAGE_SPEC_BP_UINT64, .bits = 4, .unsigned = 0, .slot_type = c.MVM_ARRAY_I4, .elem_size = 0 },
-    .{ .bp = c.MVM_STORAGE_SPEC_BP_UINT64, .bits = 2, .unsigned = 0, .slot_type = c.MVM_ARRAY_I2, .elem_size = 0 },
-    .{ .bp = c.MVM_STORAGE_SPEC_BP_UINT64, .bits = 1, .unsigned = 0, .slot_type = c.MVM_ARRAY_I1, .elem_size = 0 },
     .{ .bp = c.MVM_STORAGE_SPEC_BP_UINT64, .bits = 64, .unsigned = 1, .slot_type = c.MVM_ARRAY_U64, .elem_size = 8 },
     .{ .bp = c.MVM_STORAGE_SPEC_BP_UINT64, .bits = 32, .unsigned = 1, .slot_type = c.MVM_ARRAY_U32, .elem_size = 4 },
     .{ .bp = c.MVM_STORAGE_SPEC_BP_UINT64, .bits = 16, .unsigned = 1, .slot_type = c.MVM_ARRAY_U16, .elem_size = 2 },
     .{ .bp = c.MVM_STORAGE_SPEC_BP_UINT64, .bits = 8, .unsigned = 1, .slot_type = c.MVM_ARRAY_U8, .elem_size = 1 },
-    .{ .bp = c.MVM_STORAGE_SPEC_BP_UINT64, .bits = 4, .unsigned = 1, .slot_type = c.MVM_ARRAY_U4, .elem_size = 0 },
-    .{ .bp = c.MVM_STORAGE_SPEC_BP_UINT64, .bits = 2, .unsigned = 1, .slot_type = c.MVM_ARRAY_U2, .elem_size = 0 },
-    .{ .bp = c.MVM_STORAGE_SPEC_BP_UINT64, .bits = 1, .unsigned = 1, .slot_type = c.MVM_ARRAY_U1, .elem_size = 0 },
     // BP_NUM: 64 and 32 bits; is_unsigned is not looked at.
     .{ .bp = c.MVM_STORAGE_SPEC_BP_NUM, .bits = 64, .unsigned = 0, .slot_type = c.MVM_ARRAY_N64, .elem_size = 8 },
     .{ .bp = c.MVM_STORAGE_SPEC_BP_NUM, .bits = 32, .unsigned = 0, .slot_type = c.MVM_ARRAY_N32, .elem_size = 4 },

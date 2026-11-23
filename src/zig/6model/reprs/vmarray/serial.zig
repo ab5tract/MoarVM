@@ -165,9 +165,16 @@ fn setNum(tc: Tc, repr_data: *ReprData, bits: u16) void {
 /// the integer branch and `is_unsigned`, not the box kind, picks the
 /// signedness (row 31a); `BP_NUM` the num branch; `BP_STR` the STR kind;
 /// any other box kind (an object type) changes nothing (row 31b; kept).
+/// An integer spec of fewer than 8 bits (the kinds without storage) throws
+/// "MVMArray: Cannot compose an array of N-bit integers, element types need
+/// at least 8 bits" before anything is set, for `compose` and
+/// `deserializeReprData` alike; `setInt`'s `kinds.unstored` arm is left
+/// unreachable.
 pub fn specToReprData(tc: Tc, repr_data: *ReprData, spec: [*c]const c.MVMStorageSpec) void {
     switch (spec.*.boxed_primitive) {
-        c.MVM_STORAGE_SPEC_BP_UINT64, c.MVM_STORAGE_SPEC_BP_INT => if (spec.*.is_unsigned != 0) {
+        c.MVM_STORAGE_SPEC_BP_UINT64, c.MVM_STORAGE_SPEC_BP_INT => if (spec.*.bits < 8) {
+            c.MVM_exception_throw_adhoc(tc, "MVMArray: Cannot compose an array of %d-bit integers, element types need at least 8 bits", @as(c_int, spec.*.bits));
+        } else if (spec.*.is_unsigned != 0) {
             setInt(tc, repr_data, spec.*.bits, .unsigned, "MVMArray: Unsupported uint size");
         } else {
             setInt(tc, repr_data, spec.*.bits, .signed, "MVMArray: Unsupported int size");

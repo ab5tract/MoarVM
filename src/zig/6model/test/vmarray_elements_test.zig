@@ -112,7 +112,7 @@ fn composedArray(tc: *c.MVMThreadContext, elem_type: ?*Object) *Object {
 
 /// A native element type for kind `k`: `BOOTStr`, or a P6int / P6num type
 /// composed with the kind's width and signedness. `bits` overrides the
-/// width (4, 2 or 1 give the kinds without storage).
+/// width (4, 2 or 1 give the widths an array compose refuses).
 fn nativeType(tc: *c.MVMThreadContext, repr_id: c_int, key: [*c]c.MVMString, bits: i64, unsigned: bool) *Object {
     const consts = tc.instance.*.str_consts;
     const boot_types = &tc.instance.*.boot_types;
@@ -1114,47 +1114,6 @@ test "elems, dimensions, multidim access, storage specs, atomics, unmanaged size
     try expectEqual(@as(u8, 0), spec.*.is_unsigned);
 }
 
-test "the kinds without storage: what does not throw does nothing and keeps slots NULL" {
-    var vm: Vm = undefined;
-    vm.boot();
-    defer vm.deinit();
-    const tc = vm.tc;
-    for ([_]struct { i64, bool, u8 }{
-        .{ 4, true, c.MVM_ARRAY_U4 },  .{ 2, true, c.MVM_ARRAY_U2 },  .{ 1, true, c.MVM_ARRAY_U1 },
-        .{ 4, false, c.MVM_ARRAY_I4 }, .{ 2, false, c.MVM_ARRAY_I2 }, .{ 1, false, c.MVM_ARRAY_I1 },
-    }) |w| {
-        c.MVM_gc_allocate_gen2_default_set(tc);
-        var t: ?*Object = composedArray(tc, nativeType(tc, c.MVM_REPR_ID_P6int, vm.instance.str_consts.integer, w[0], w[1]));
-        c.MVM_gc_allocate_gen2_default_clear(tc);
-        var a: A = .{ .o = c.MVM_repr_alloc_init(tc, t) };
-        var other = vm.new(.i64);
-        const r = moar.rootN(tc, .{ &t, &a.o, &other.o });
-        defer r.pop(tc);
-        try expectEqual(w[2], reprData(t.?).slot_type);
-        try expectEqual(@as(usize, 0), reprData(t.?).elem_size);
-
-        E.setElems(tc, a.st(), a.o, a.body(), 0);
-        E.asplice(tc, a.st(), a.o, a.body(), other.o, 0, 0);
-        // writeBuf now throws for them, even for 0 bytes (upstream
-        // f3ff57945; tested in "write_buf on a kind without storage ...").
-        try expectEqual(@as(i64, 0), E.readBuf(tc, a.st(), a.o, a.body(), 0, 0));
-        const spec = E.getElemStorageSpec(tc, a.st());
-        try expectEqual(@as(u16, c.MVM_STORAGE_SPEC_REFERENCE), spec.inlineable);
-        try expectEqual(@as(u16, c.MVM_STORAGE_SPEC_BP_NONE), spec.boxed_primitive);
-        try expectEqual(@as(u16, 0), spec.can_box);
-        try expectEqual(@as(u64, 0), E.unmanagedSize(tc, a.st(), a.body()));
-        const wl = c.MVM_gc_worklist_create(tc, 1);
-        defer c.MVM_gc_worklist_destroy(tc, wl);
-        mark.gcMark(tc, a.st(), a.body(), wl);
-        try expectEqual(@as(u64, 0), wl.*.items);
-        // Nothing was allocated: no storage is NULL slots (spec 5.4).
-        try expect(a.body().slots.any == null);
-        try expectEqual(@as(u64, 0), a.body().ssize);
-        try expectEqual(@as(u64, 0), a.elems());
-        try expectEqual(@as(u64, 0), a.body().start);
-    }
-}
-
 comptime {
     // The tests above assume a little-endian target for readBuf's values.
     std.debug.assert(builtin.cpu.arch.endian() == .little);
@@ -1423,61 +1382,6 @@ test "a splice from a non-empty source that is not a VMArray throws before chang
     // (cfix-repro/P1-splice-empty-non-vmarray.nqp).
     E.asplice(tc, array.st(), array.o, array.body(), empty, 1, 1);
     try expectSamples(&vm, array, .obj, &.{ 0, 2 });
-}
-
-test "a splice into or out of a kind without storage throws before changing anything" {
-    // cfix-repro/P2-*.nqp: such an array has elements only when its type
-    // got its element type after the array got elements (a recompose, or a
-    // first compose with live instances: cfix-repro/R-first-compose-gap.nqp,
-    // which the R fix leaves possible). The C aborted in
-    // slot_type_to_kind; upstream 98a84053a throws.
-    var vm: Vm = undefined;
-    vm.boot();
-    defer vm.deinit();
-    const tc = vm.tc;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    var array_type: ?*Object = composedArray(tc, null);
-    var u4_type: ?*Object = nativeType(tc, c.MVM_REPR_ID_P6int, vm.instance.str_consts.integer, 4, true);
-    c.MVM_gc_allocate_gen2_default_clear(tc);
-    var storageless: A = .{ .o = c.MVM_repr_alloc_init(tc, array_type) };
-    var fresh: A = undefined;
-    var source = filled(&vm, .i64, &.{ 0, 1 });
-    const roots = moar.rootN(tc, .{ &array_type, &u4_type, &storageless.o, &source.o });
-    defer roots.pop(tc);
-    storageless.push(tc, .obj, sample(&vm, .obj, 0));
-    storageless.push(tc, .obj, sample(&vm, .obj, 1));
-    // The first compose, with x alive: x now has two elements of a kind
-    // without storage over its old storage.
-    const consts = tc.instance.*.str_consts;
-    var info: ?*Object = c.MVM_repr_alloc_init(tc, tc.instance.*.boot_types.BOOTHash);
-    const info_root = moar.root(tc, &info);
-    defer info_root.pop(tc);
-    const array_info = c.MVM_repr_alloc_init(tc, tc.instance.*.boot_types.BOOTHash);
-    c.MVM_repr_bind_key_o(tc, array_info, consts.type, u4_type);
-    c.MVM_repr_bind_key_o(tc, info, consts.array, array_info);
-    c.MVM_repr_compose(tc, array_type, info);
-    try expectEqual(@as(u8, c.MVM_ARRAY_U4), reprData(array_type.?).slot_type);
-    try expectEqual(@as(u64, 2), storageless.elems());
-    fresh = .{ .o = c.MVM_repr_alloc_init(tc, array_type) };
-    const fresh_root = moar.root(tc, &fresh.o);
-    defer fresh_root.pop(tc);
-    var storageless_state_buffer: [512]u8 = undefined;
-    var source_state_buffer: [512]u8 = undefined;
-    const storageless_state = stateLine(&storageless_state_buffer, storageless.body(), 0);
-    const source_state = stateOf(&source_state_buffer, source, .i64);
-    // Into it, from it, into itself, and into an empty one.
-    const into_result = try childThrow(spliceFrom, .{ tc, storageless, source.o, 0, 2 }, storageless.body(), 0);
-    try expectThrew(&into_result, "MVMArray: Unhandled slot type", storageless_state);
-    const out_result = try childThrow(spliceFrom, .{ tc, source, storageless.o, 1, 0 }, source.body(), 8);
-    try expectThrew(&out_result, "MVMArray: Unhandled slot type", source_state);
-    const self_result = try childThrow(spliceFrom, .{ tc, storageless, storageless.o, 0, 0 }, storageless.body(), 0);
-    try expectThrew(&self_result, "MVMArray: Unhandled slot type", storageless_state);
-    const grow_result = try childThrow(spliceFrom, .{ tc, fresh, source.o, 0, 0 }, fresh.body(), 0);
-    try expectThrew(&grow_result, "MVMArray: Unhandled slot type", "elems=0 start=0 ssize=0 bytes=null");
-    // An empty one as the source copies nothing (P2-...-same-kind.nqp
-    // empty-src): the count is deleted.
-    E.asplice(tc, source.st(), source.o, source.body(), fresh.o, 0, 1);
-    try expectSamples(&vm, source, .i64, &.{1});
 }
 
 /// What the cross-kind message calls the elements of register kind `kind`.
@@ -1806,27 +1710,6 @@ test "read_buf and write_buf compare the offset with elems first: nothing past t
     try expectEqual(@as(i64, 42), E.readBuf(tc, plain.st(), plain.o, plain.body(), 4, 8));
 }
 
-test "write_buf on a kind without storage throws the integer-type message, even for 0 bytes" {
-    // cfix-repro/B3-*.nqp: the C copied into a zero-byte block (or NULL);
-    // upstream f3ff57945 refuses the kinds without storage at the gate.
-    var vm: Vm = undefined;
-    vm.boot();
-    defer vm.deinit();
-    const tc = vm.tc;
-    for ([_]struct { i64, bool }{ .{ 4, true }, .{ 2, true }, .{ 1, true }, .{ 4, false }, .{ 2, false }, .{ 1, false } }) |width_and_signedness| {
-        c.MVM_gc_allocate_gen2_default_set(tc);
-        var array_type: ?*Object = composedArray(tc, nativeType(tc, c.MVM_REPR_ID_P6int, vm.instance.str_consts.integer, width_and_signedness[0], width_and_signedness[1]));
-        c.MVM_gc_allocate_gen2_default_clear(tc);
-        var array: A = .{ .o = c.MVM_repr_alloc_init(tc, array_type) };
-        const roots = moar.rootN(tc, .{ &array_type, &array.o });
-        defer roots.pop(tc);
-        for ([_]u64{ 0, 1, 8 }) |count| {
-            const result = try childThrow(writeBufAt, .{ tc, array, 0, count }, array.body(), 0);
-            try expectThrew(&result, "MVMArray: write_buf requires an integer type", "elems=0 start=0 ssize=0 bytes=null");
-        }
-    }
-}
-
 fn composeWith(tc: *c.MVMThreadContext, array_type_in: ?*Object, element_type_in: ?*Object) void {
     // Every object is rooted across the allocations and binds (a
     // collection may move them); the defer pops on every path that returns
@@ -1897,4 +1780,46 @@ test "a composed array type may not change its element kind; a failed compose ch
     composeWith(tc, fresh_type, int32_element);
     try expectEqual(@as(u8, c.MVM_ARRAY_I32), reprData(fresh_type.?).slot_type);
     try expectEqual(@as(usize, 4), reprData(fresh_type.?).elem_size);
+}
+
+test "compose refuses integer element types narrower than 8 bits" {
+    // ob-repro/K-compose-small.nqp, K-smallnatives.raku: an array of 4-,
+    // 2- or 1-bit integers had elem_size 0 and no operation could store an
+    // element; compose now refuses them, before anything is stored, and
+    // before the recompose check, so a composed type gives the same message.
+    var vm: Vm = undefined;
+    vm.boot();
+    defer vm.deinit();
+    const tc = vm.tc;
+    const consts = vm.instance.str_consts;
+    var repr_buffer: [128]u8 = undefined;
+    var message_buffer: [128]u8 = undefined;
+    defer watched_repr_data = null;
+    for ([_]i64{ 4, 2, 1 }) |bits| {
+        for ([_]bool{ true, false }) |is_unsigned| {
+            c.MVM_gc_allocate_gen2_default_set(tc);
+            var fresh_type: ?*Object = composedArray(tc, null);
+            var int64_type: ?*Object = composedArray(tc, nativeType(tc, c.MVM_REPR_ID_P6int, consts.integer, 64, false));
+            var narrow_element: ?*Object = nativeType(tc, c.MVM_REPR_ID_P6int, consts.integer, bits, is_unsigned);
+            c.MVM_gc_allocate_gen2_default_clear(tc);
+            const roots = moar.rootN(tc, .{ &fresh_type, &int64_type, &narrow_element });
+            defer roots.pop(tc);
+            const expected_message = try std.fmt.bufPrint(&message_buffer, "MVMArray: Cannot compose an array of {d}-bit integers, element types need at least 8 bits", .{bits});
+            // A first compose: the type stays an object array.
+            watched_repr_data = reprData(fresh_type.?);
+            const fresh_unchanged = try std.fmt.bufPrint(&repr_buffer, "repr: slot_type={d} elem_size=8 elem_type=0\n", .{c.MVM_ARRAY_OBJ});
+            const fresh_result = try childThrow(composeWith, .{ tc, fresh_type, narrow_element }, null, 0);
+            try expectThrew(&fresh_result, expected_message, null);
+            try fresh_result.expectHas(fresh_unchanged);
+            // A type already composed to int64: the narrow-bits message, not
+            // the recompose one; the type keeps its kind and element type.
+            const int64_repr = reprData(int64_type.?);
+            watched_repr_data = int64_repr;
+            const int64_unchanged = try std.fmt.bufPrint(&repr_buffer, "repr: slot_type={d} elem_size=8 elem_type={x}\n", .{ c.MVM_ARRAY_I64, @intFromPtr(int64_repr.elem_type) });
+            const composed_result = try childThrow(composeWith, .{ tc, int64_type, narrow_element }, null, 0);
+            try expectThrew(&composed_result, expected_message, null);
+            try composed_result.expectHas(int64_unchanged);
+            watched_repr_data = null;
+        }
+    }
 }
