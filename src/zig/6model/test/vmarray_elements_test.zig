@@ -1766,10 +1766,10 @@ test "a composed array type may not change its element kind; a failed compose ch
     // throw now also comes before anything is stored, cannot be made: the
     // P6int and P6num types refuse those widths first.)
     const to_object = try childThrow(composeWith, .{ tc, int_type, vm.instance.boot_types.BOOTHash }, null, 0);
-    try expectThrew(&to_object, "MVMArray: Type  is already composed with another element kind", null);
+    try expectThrew(&to_object, "MVMArray: Type <anon> is already composed with another element kind", null);
     try to_object.expectHas(unchanged);
     const to_int32 = try childThrow(composeWith, .{ tc, int_type, int32_element }, null, 0);
-    try expectThrew(&to_int32, "MVMArray: Type  is already composed with another element kind", null);
+    try expectThrew(&to_int32, "MVMArray: Type <anon> is already composed with another element kind", null);
     try to_int32.expectHas(unchanged);
     watched_repr_data = null;
     // The same kind again: allowed, the element type replaced.
@@ -1822,4 +1822,35 @@ test "compose refuses integer element types narrower than 8 bits" {
             watched_repr_data = null;
         }
     }
+}
+
+test "recompose message names an anonymous type <anon>" {
+    // ob-repro/OB12-anon-recompose.nqp: the #2081 message printed "Type  is"
+    // for a type without a debug name (NULL or empty).
+    var vm: Vm = undefined;
+    vm.boot();
+    defer vm.deinit();
+    const tc = vm.tc;
+    const consts = vm.instance.str_consts;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    var anonymous_type: ?*Object = composedArray(tc, nativeType(tc, c.MVM_REPR_ID_P6int, consts.integer, 64, false));
+    var empty_named_type: ?*Object = composedArray(tc, nativeType(tc, c.MVM_REPR_ID_P6int, consts.integer, 64, false));
+    var named_type: ?*Object = composedArray(tc, nativeType(tc, c.MVM_REPR_ID_P6int, consts.integer, 64, false));
+    var int32_element: ?*Object = nativeType(tc, c.MVM_REPR_ID_P6int, consts.integer, 32, false);
+    c.MVM_gc_allocate_gen2_default_clear(tc);
+    const roots = moar.rootN(tc, .{ &anonymous_type, &empty_named_type, &named_type, &int32_element });
+    defer roots.pop(tc);
+    try expect(anonymous_type.?.st.*.debug_name == null);
+    // An empty debug name (MVM_6model_set_debug_name stores NULL for an
+    // empty string, so it is set directly; the STable frees it).
+    const empty_name: [*]u8 = @ptrCast(c.MVM_malloc(1));
+    empty_name[0] = 0;
+    empty_named_type.?.st.*.debug_name = @ptrCast(empty_name);
+    c.MVM_6model_set_debug_name(tc, named_type, c.MVM_string_ascii_decode_nt(tc, tc.instance.*.VMString, "NamedArray"));
+    const anonymous_result = try childThrow(composeWith, .{ tc, anonymous_type, int32_element }, null, 0);
+    try expectThrew(&anonymous_result, "MVMArray: Type <anon> is already composed with another element kind", null);
+    const empty_named_result = try childThrow(composeWith, .{ tc, empty_named_type, int32_element }, null, 0);
+    try expectThrew(&empty_named_result, "MVMArray: Type <anon> is already composed with another element kind", null);
+    const named_result = try childThrow(composeWith, .{ tc, named_type, int32_element }, null, 0);
+    try expectThrew(&named_result, "MVMArray: Type NamedArray is already composed with another element kind", null);
 }

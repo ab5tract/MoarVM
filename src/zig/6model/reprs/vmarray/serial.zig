@@ -271,7 +271,8 @@ pub fn Serial(comptime S: type) type {
         /// 32, since upstream 40b448381). A type that already has an
         /// element type may not change kind (arrays of it may exist, laid
         /// out for the current kind): "MVMArray: Type <name> is already
-        /// composed with another element kind". Then the element type is
+        /// composed with another element kind", with "<anon>" for a type
+        /// without a debug name. Then the element type is
         /// stored and the kind set. A first compose of a type that already
         /// has instances still changes their kind in place (the gap the C
         /// fix names).
@@ -290,8 +291,11 @@ pub fn Serial(comptime S: type) type {
             specToReprData(tc, &kind, spec);
             // The C's first read through the REPR data pointer.
             const composed = repr_data orelse moar.nullDeref(@offsetOf(ReprData, "elem_type"));
-            if (composed.elem_type != null and (kind.slot_type != composed.slot_type or kind.elem_size != composed.elem_size))
-                c.MVM_exception_throw_adhoc(tc, "MVMArray: Type %s is already composed with another element kind", c.MVM_6model_get_stable_debug_name(tc, st));
+            if (composed.elem_type != null and (kind.slot_type != composed.slot_type or kind.elem_size != composed.elem_size)) {
+                // A missing or empty debug name is printed as <anon>.
+                const debug_name: [*c]const u8 = c.MVM_6model_get_stable_debug_name(tc, st);
+                c.MVM_exception_throw_adhoc(tc, "MVMArray: Type %s is already composed with another element kind", if (debug_name[0] != 0) debug_name else @as([*c]const u8, "<anon>"));
+            }
             moar.assignRef(tc, &st.*.header, &composed.elem_type, element_type);
             composed.slot_type = kind.slot_type;
             composed.elem_size = kind.elem_size;
