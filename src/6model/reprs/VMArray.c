@@ -402,6 +402,19 @@ static MVMuint64 zero_slots(MVMThreadContext *tc, MVMArrayBody *body,
     return elems;
 }
 
+/* The most slots an array may have, for set_size_internal and deserialize. */
+static MVMuint64 slot_budget(size_t elem_size) {
+    /* Our budget is 2^(
+     *     <number of bits in an array index>
+     *     - <number of bits to address individual bytes in an array element>
+     * ) */
+    size_t const elem_addr_size = elem_size == 8 ? 4 :
+                                  elem_size == 4 ? 3 :
+                                  elem_size == 2 ? 2 :
+                                                   1;
+    return 1ULL << (CHAR_BIT * sizeof(size_t) - elem_addr_size);
+}
+
 static void set_size_internal(MVMThreadContext *tc, MVMArrayBody *body, MVMuint64 n, MVMArrayREPRData *repr_data) {
     MVMuint64   elems = body->elems;
     MVMuint64   start = body->start;
@@ -453,20 +466,10 @@ static void set_size_internal(MVMThreadContext *tc, MVMArrayBody *body, MVMuint6
                 "Unable to allocate an array of %"PRIu64" elements",
                 n);
     }
-    {
-        /* Our budget is 2^(
-         *     <number of bits in an array index>
-         *     - <number of bits to address individual bytes in an array element>
-         * ) */
-        size_t const elem_addr_size = repr_data->elem_size == 8 ? 4 :
-                                      repr_data->elem_size == 4 ? 3 :
-                                      repr_data->elem_size == 2 ? 2 :
-                                                                  1;
-        if (ssize > (1ULL << (CHAR_BIT * sizeof(size_t) - elem_addr_size)))
-            MVM_exception_throw_adhoc(tc,
-                "Unable to allocate an array of %"PRIu64" elements",
-                ssize);
-    }
+    if (ssize > slot_budget(repr_data->elem_size))
+        MVM_exception_throw_adhoc(tc,
+            "Unable to allocate an array of %"PRIu64" elements",
+            ssize);
 
     /* now allocate the new slot buffer */
     slots = (slots)
@@ -1501,8 +1504,18 @@ static void deserialize(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, vo
     MVMArrayREPRData *repr_data = (MVMArrayREPRData *) st->REPR_data;
     MVMArrayBody     *body      = (MVMArrayBody *)data;
     MVMuint64 i;
+    MVMuint64 const serialized_elems = (MVMuint64)MVM_serialization_read_int(tc, reader);
 
-    body->elems = MVM_serialization_read_int(tc, reader);
+    /* Refuse a count set_size_internal would refuse, or whose byte count
+     * would wrap, before anything is allocated or stored */
+    if (serialized_elems > slot_budget(repr_data->elem_size)
+            || (repr_data->elem_size
+                && serialized_elems > SIZE_MAX / repr_data->elem_size))
+        MVM_exception_throw_adhoc(tc,
+            "Unable to allocate an array of %"PRIu64" elements",
+            serialized_elems);
+
+    body->elems = serialized_elems;
     body->ssize = body->elems;
     if (body->ssize)
         body->slots.any = MVM_malloc(body->ssize * repr_data->elem_size);
