@@ -1282,6 +1282,14 @@ static void spec_to_repr_data(MVMThreadContext *tc, MVMArrayREPRData *repr_data,
     switch (spec->boxed_primitive) {
         case MVM_STORAGE_SPEC_BP_UINT64:
         case MVM_STORAGE_SPEC_BP_INT:
+            /* The 4-, 2- and 1-bit kinds have no element storage (elem_size
+             * 0): no operation could store an element, so an array of them
+             * is refused here, before anything is stored, in compose and in
+             * deserialize_repr_data alike. */
+            if (spec->bits < 8)
+                MVM_exception_throw_adhoc(tc,
+                    "MVMArray: Cannot compose an array of %d-bit integers, element types need at least 8 bits",
+                    (int)spec->bits);
             if (spec->is_unsigned) {
                 switch (spec->bits) {
                     case 64:
