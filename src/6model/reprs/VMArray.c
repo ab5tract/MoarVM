@@ -1401,10 +1401,12 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
              * the current kind, so once an element type has been composed,
              * the kind may not change. */
             if (repr_data->elem_type && (kind.slot_type != repr_data->slot_type
-                    || kind.elem_size != repr_data->elem_size))
+                    || kind.elem_size != repr_data->elem_size)) {
+                const char *debug_name = MVM_6model_get_stable_debug_name(tc, st);
                 MVM_exception_throw_adhoc(tc,
                     "MVMArray: Type %s is already composed with another element kind",
-                    MVM_6model_get_stable_debug_name(tc, st));
+                    *debug_name ? debug_name : "<anon>");
+            }
             MVM_ASSIGN_REF(tc, &(st->header), repr_data->elem_type, type);
             repr_data->slot_type = kind.slot_type;
             repr_data->elem_size = kind.elem_size;
