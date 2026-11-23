@@ -37,9 +37,11 @@
 //! `S` (`storage.Storage(Source)`), whose allocator is the REPR's one
 //! declared allocator. Every throw is `MVM_exception_throw_adhoc` with the
 //! C's format string, after the same side effects as in the C: a rejected
-//! `push` or `bind_pos` has already grown the array, a rejected `unshift`
-//! may have made front room (rows 15a, 17a, 19b); a rejected `pop` leaves
-//! the array as it was (row 18c, since upstream 27ebea0b8). The C's
+//! `unshift` may have made front room (row 19b); a rejected `pop` leaves
+//! the array as it was (row 18c, since upstream 27ebea0b8), and so do a
+//! rejected `push` and `bind_pos` (rows 17a, 15a described the old order,
+//! which grew the array first; OB7 of traces/llm/bench/cfix-open-bugs.md).
+//! The C's
 //! bugs on defined paths are kept and cited, not fixed, except where the
 //! C itself has been fixed (traces/llm/bench/cfix-mirror.md): then the
 //! Zig follows the fixed C. The C's unsigned
@@ -301,14 +303,16 @@ inline fn checkKind(comptime op: Op, comptime k: Kind, tc: Tc, kind: u16) void {
 /// check and text: `Arm(op).read`, `.store` and `.load`, each generic over
 /// the kind and instantiated twelve times by the `dispatch` that calls it.
 /// Only the pairs a `dispatch` names are generated: `Arm(.atpos).read`
-/// (`atPos`), `Arm(.bindpos).store`, `Arm(.push).store`,
-/// `Arm(.unshift).store` (`bindPos`, `push`, `unshift`), `Arm(.pop).load`
-/// and `Arm(.shift).load` (`pop`, `shift`). Zig analyses a function of the
+/// (`atPos`), `Arm(.bindpos).check`, `Arm(.push).check` (`bindPos`,
+/// `push`, before the growth; their store is then `storeElem`),
+/// `Arm(.unshift).store` (`unshift`), `Arm(.pop).load` and
+/// `Arm(.shift).load` (`pop`, `shift`). Zig analyses a function of the
 /// returned struct only when it is referenced, so a pair no operation names
 /// (`Arm(.atpos).store`, `Arm(.pop).read`, ...) is never compiled.
-/// `Arm(.bindpos).store(.u16, ...)` is the C's `case MVM_ARRAY_U16:` of
-/// bind_pos: the check against { uint64, int64 } with "MVMArray: bindpos
-/// U16 expected int register", then `slots.u16[slot] = (MVMuint16)value`.
+/// `Arm(.bindpos).check(.u16, ...)` is the C's `case MVM_ARRAY_U16:` of
+/// bind_pos's check switch: the check against { uint64, int64 } with
+/// "MVMArray: bindpos U16 expected int register"; the store, after the
+/// growth, is `storeElem(.u16, ...)`, `slots.u16[slot] = (MVMuint16)value`.
 fn Arm(comptime op: Op) type {
     return struct {
         /// at_pos: the check, then `readElem`.
@@ -316,7 +320,11 @@ fn Arm(comptime op: Op) type {
             checkKind(op, k, tc, kind);
             readElem(k, tc, body, index, value);
         }
-        /// bind_pos, push, unshift: the check, then the store into `slot`.
+        /// bind_pos, push: the check alone, before the array grows.
+        fn check(comptime k: Kind, tc: Tc, kind: u16) void {
+            checkKind(op, k, tc, kind);
+        }
+        /// unshift: the check, then the store into `slot`.
         fn store(comptime k: Kind, tc: Tc, root: Obj, body: *Body, slot: u64, value: Reg, kind: u16) void {
             checkKind(op, k, tc, kind);
             storeElem(k, tc, root, body, slot, value);
@@ -498,14 +506,20 @@ pub fn Elements(comptime S: type) type {
             kinds.dispatch(need(repr_data).slot_type, Arm(.atpos).read, .{ tc, body, i, @as(*Reg, value), kind }, unhandledAtPos);
         }
 
-        /// `MVM_VMArray_bind_pos` (VMArray.c:478-561): the growth before
-        /// the kind check (row 15a).
+        /// `MVM_VMArray_bind_pos` (VMArray.c:485-599): a negative index
+        /// from the end ("Index out of bounds" if it stays negative), then
+        /// the kind check, and only then the growth and the store, so a
+        /// rejected bind leaves the array as it was (row 15a described the
+        /// old order, which grew first). A slot type with no arm passes the
+        /// check and is refused by the store, after the growth, as in the C.
         pub fn bindPos(tc: Tc, st: St, root: Obj, data: ?*anyopaque, index: i64, value: Reg, kind: u16) callconv(.c) void {
             const repr_data = reprDataOf(st);
             const body = bodyOf(data);
             enterSingleUser(tc, body);
-            const i = bindIndex(S, tc, st, body, index);
-            kinds.dispatch(need(repr_data).slot_type, Arm(.bindpos).store, .{ tc, root, body, body.start +% i, value, kind }, unhandled);
+            const resolved_index = fromEnd(tc, index, body.elems);
+            kinds.dispatch(need(repr_data).slot_type, Arm(.bindpos).check, .{ tc, kind }, kinds.Otherwise.nothing);
+            const i = bindIndex(S, tc, st, body, resolved_index);
+            kinds.dispatch(need(repr_data).slot_type, storeElem, .{ tc, root, body, body.start +% i, value }, unhandled);
             exitSingleUser(body);
         }
 
@@ -518,14 +532,18 @@ pub fn Elements(comptime S: type) type {
             exitSingleUser(body);
         }
 
-        /// `MVM_VMArray_push` (VMArray.c:576-646): grows first, then the
-        /// kind check (row 17a), so a rejected push leaves a zero element.
+        /// `MVM_VMArray_push` (VMArray.c:614-691): the kind check, then
+        /// the growth and the store, so a rejected push leaves the array as
+        /// it was (row 17a described the old order, which left a zero
+        /// element). A slot type with no arm passes the check and is
+        /// refused by the store, after the growth, as in the C.
         pub fn push(tc: Tc, st: St, root: Obj, data: ?*anyopaque, value: Reg, kind: u16) callconv(.c) void {
             const body = bodyOf(data);
             const repr_data = reprDataOf(st);
             enterSingleUser(tc, body);
+            kinds.dispatch(need(repr_data).slot_type, Arm(.push).check, .{ tc, kind }, kinds.Otherwise.nothing);
             S.setSize(tc, body, body.elems +% 1, repr_data);
-            kinds.dispatch(need(repr_data).slot_type, Arm(.push).store, .{ tc, root, body, body.start +% body.elems -% 1, value, kind }, unhandled);
+            kinds.dispatch(need(repr_data).slot_type, storeElem, .{ tc, root, body, body.start +% body.elems -% 1, value }, unhandled);
             exitSingleUser(body);
         }
 
