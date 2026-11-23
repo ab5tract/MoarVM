@@ -50,9 +50,9 @@ pub fn Storage(comptime Source: type) type {
         /// `slot_alignment`, uninitialized; null when that is zero bytes
         /// (no slots, or a kind without storage). Out of memory panics, as
         /// the C allocator does. The byte count wraps as the C's
-        /// `ssize * elem_size` does (a deserialized count is not checked
-        /// against any limit: traces/llm/bench/va-kind-differences.md
-        /// row 34b).
+        /// `ssize * elem_size` does; no caller passes a count whose
+        /// product wraps (`grow` and `deserialize` refuse counts over
+        /// `slotBudget` first).
         pub fn alloc(n_slots: u64, elem_size: usize) ?[*]u8 {
             const len = n_slots *% elem_size;
             if (len == 0) return null;
@@ -171,18 +171,7 @@ pub fn Storage(comptime Source: type) type {
                 if (ssize < n)
                     c.MVM_exception_throw_adhoc(tc, "Unable to allocate an array of %" ++ c.PRIu64 ++ " elements", n);
             }
-            // The budget is 2 ** (index bits - bits to address a byte of
-            // an element): the C's table maps 8 to 4, 4 to 3, 2 to 2 and
-            // every other size (1, and 0 for the kinds without storage)
-            // to 1.
-            const elem_addr_bits: u6 = switch (elem_size) {
-                8 => 4,
-                4 => 3,
-                2 => 2,
-                else => 1,
-            };
-            const budget_bits: u6 = @intCast(@as(u7, @bitSizeOf(usize)) - elem_addr_bits);
-            if (ssize > (@as(u64, 1) << budget_bits))
+            if (ssize > slotBudget(elem_size))
                 c.MVM_exception_throw_adhoc(tc, "Unable to allocate an array of %" ++ c.PRIu64 ++ " elements", ssize);
 
             // The C's `ssize * repr_data->elem_size` (size_t, wrapping).
@@ -277,6 +266,22 @@ pub fn Storage(comptime Source: type) type {
 /// as the C's read does (`moar.nullDeref`).
 pub inline fn derefReprData(repr_data: ?*const c.MVMArrayREPRData) *const c.MVMArrayREPRData {
     return repr_data orelse moar.nullDeref(0);
+}
+
+/// The most slots an array of `elem_size`-byte elements may have, as the
+/// C's `slot_budget` (VMArray.c), which `set_size_internal` (here `grow`)
+/// and `deserialize` apply: 2 ** (index bits - bits to address a byte of an
+/// element). The C's table maps 8 to 4, 4 to 3, 2 to 2 and every other
+/// size (1, and 0 for the kinds without storage) to 1.
+pub fn slotBudget(elem_size: usize) u64 {
+    const elem_addr_bits: u6 = switch (elem_size) {
+        8 => 4,
+        4 => 3,
+        2 => 2,
+        else => 1,
+    };
+    const budget_bits: u6 = @intCast(@as(u7, @bitSizeOf(usize)) - elem_addr_bits);
+    return @as(u64, 1) << budget_bits;
 }
 
 /// Zeroes slots `from` to `to` (slot indices, `start` not added), as

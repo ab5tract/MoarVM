@@ -216,9 +216,13 @@ pub fn Serial(comptime S: type) type {
             }
         }
 
-        /// `deserialize` (VMArray.c:1364-1426) into a fresh body: `elems`
-        /// read and `ssize = elems`; storage of `ssize` slots only when
-        /// `ssize` is non-zero (no limit check; `start` stays 0), before
+        /// `deserialize` (VMArray.c:1364-1426) into a fresh body: the count
+        /// read and refused, before anything is stored or allocated, when
+        /// it is over `storage.slotBudget` (set_size_internal's limit) or
+        /// `count * elem_size` would wrap, with "Unable to allocate an
+        /// array of <count> elements" (OB18); then `elems` set and
+        /// `ssize = elems`; storage of `ssize` slots only when `ssize` is
+        /// non-zero (`start` stays 0), before
         /// the kind switch, then each element through its kind's reader
         /// (row 34a). A kind without storage throws "MVMArray: Unhandled
         /// slot type" even with no elements (row 34b); with elements the C
@@ -229,7 +233,12 @@ pub fn Serial(comptime S: type) type {
         pub fn deserialize(tc: Tc, st: St, root: Obj, data: ?*anyopaque, reader: Reader) callconv(.c) void {
             const repr_data = elements.reprDataOf(st);
             const body = elements.bodyOf(data);
-            body.elems = @bitCast(c.MVM_serialization_read_int(tc, reader));
+            const serialized_elems: u64 = @bitCast(c.MVM_serialization_read_int(tc, reader));
+            const elem_size = need(repr_data).elem_size;
+            if (serialized_elems > storage.slotBudget(elem_size) or
+                (elem_size != 0 and serialized_elems > std.math.maxInt(usize) / elem_size))
+                c.MVM_exception_throw_adhoc(tc, "Unable to allocate an array of %" ++ c.PRIu64 ++ " elements", serialized_elems);
+            body.elems = serialized_elems;
             body.ssize = body.elems;
             if (body.ssize != 0) body.slots.any = S.alloc(body.ssize, need(repr_data).elem_size);
             kinds.dispatch(need(repr_data).slot_type, readArm, .{ tc, root, body, reader }, unhandled);

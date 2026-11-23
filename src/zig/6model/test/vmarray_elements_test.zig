@@ -2113,6 +2113,103 @@ test "read_buf and write_buf name integer or num" {
     }
 }
 
+/// A reader over one serialized element count, written by the library's
+/// `MVM_serialization_write_int` (the varint `deserialize` reads the count
+/// from) and set up as serialization.c sets one up for an object body
+/// (vmarray_serial_test.zig's `OneBuffer`). Not movable once `init` has
+/// pointed the reader at its own fields.
+const CountReader = struct {
+    bytes: [16]u8,
+    read_buffer: [*c]u8,
+    read_offset: c.MVMint32,
+    read_end: [*c]u8,
+    reader: c.MVMSerializationReader,
+
+    fn init(count_reader: *CountReader, tc: *c.MVMThreadContext, count: u64) void {
+        // Room for the 9-byte form, so the writer never reallocates.
+        var write_buffer: [*c]u8 = &count_reader.bytes;
+        var write_offset: c.MVMuint32 = 0;
+        var write_limit: c.MVMuint32 = count_reader.bytes.len;
+        var writer = std.mem.zeroes(c.MVMSerializationWriter);
+        writer.cur_write_buffer = &write_buffer;
+        writer.cur_write_offset = &write_offset;
+        writer.cur_write_limit = &write_limit;
+        c.MVM_serialization_write_int(tc, &writer, @bitCast(count));
+        count_reader.read_buffer = &count_reader.bytes;
+        count_reader.read_offset = 0;
+        count_reader.read_end = count_reader.read_buffer + write_offset;
+        count_reader.reader = std.mem.zeroes(c.MVMSerializationReader);
+        count_reader.reader.cur_read_buffer = &count_reader.read_buffer;
+        count_reader.reader.cur_read_offset = &count_reader.read_offset;
+        count_reader.reader.cur_read_end = &count_reader.read_end;
+    }
+};
+
+fn deserializeCount(tc: *c.MVMThreadContext, array: A, count: u64, through_library: bool) void {
+    var count_reader: CountReader = undefined;
+    count_reader.init(tc, count);
+    const deserialize = if (through_library) array.st().*.REPR.*.deserialize.? else &zig_serial.deserialize;
+    deserialize(tc, array.st(), array.o, array.body(), &count_reader.reader);
+}
+
+test "deserialize refuses a size it cannot allocate" {
+    // ob-repro/OB18-deserialize-size.nqp: the count was not checked, and
+    // count * elem_size could wrap to a small block that the element loop
+    // then wrote past. Now refused before anything is allocated or stored,
+    // with set_size_internal's message, where set_size_internal refuses the
+    // size: over its limit (2 ** 60 elements of 8 bytes, 2 ** 61 of 4,
+    // 2 ** 62 of 2, 2 ** 63 of 1), which also covers every count whose byte
+    // count would wrap.
+    var vm: Vm = undefined;
+    vm.boot();
+    defer vm.deinit();
+    const tc = vm.tc;
+    var message_buffer: [96]u8 = undefined;
+    inline for (kinds.kinds) |kind_info| {
+        const kind = kind_info.kind;
+        const elem_size: u64 = kind_info.elem_size;
+        const elem_addr_bits: u7 = switch (elem_size) {
+            8 => 4,
+            4 => 3,
+            2 => 2,
+            else => 1,
+        };
+        const slot_budget = @as(u64, 1) << @intCast(64 - elem_addr_bits);
+        // 2 ** 64 / elem_size + 1: the first count whose byte count wraps
+        // (none for 1-byte elements).
+        const first_wrapping: ?u64 = if (elem_size == 1) null else (@as(u64, 1) << @intCast(64 - @ctz(elem_size))) + 1;
+        // 2 ** 63 is the limit itself for 1-byte elements (below).
+        const at_two_to_63: ?u64 = if (elem_size == 1) null else @as(u64, 1) << 63;
+        const counts = [_]?u64{ at_two_to_63, std.math.maxInt(u64), first_wrapping, slot_budget + 1 };
+        for (counts) |maybe_count| {
+            const count = maybe_count orelse continue;
+            for ([_]bool{ false, true }) |through_library| {
+                var array = vm.new(kind);
+                const array_root = moar.root(tc, &array.o);
+                defer array_root.pop(tc);
+                const result = try childThrow(deserializeCount, .{ tc, array, count, through_library }, array.body(), elem_size);
+                expectThrew(&result, try std.fmt.bufPrint(&message_buffer, "Unable to allocate an array of {d} elements", .{count}), "elems=0 start=0 ssize=0 bytes=null") catch |err| {
+                    std.debug.print("kind {s}, library {}, count {d}\n", .{ @tagName(kind), through_library, count });
+                    return err;
+                };
+            }
+        }
+        // 2 ** 63 one-byte elements is within the limit (set_size_internal
+        // would try to allocate it too), so the allocation itself fails:
+        // the allocator's panic, not a heap overflow.
+        if (elem_size == 1) {
+            for ([_]bool{ false, true }) |through_library| {
+                var array = vm.new(kind);
+                const array_root = moar.root(tc, &array.o);
+                defer array_root.pop(tc);
+                const result = try childThrow(deserializeCount, .{ tc, array, slot_budget, through_library }, array.body(), elem_size);
+                try result.expectHas("Memory allocation failed; could not allocate 9223372036854775808 bytes");
+                try expectEqual(@as(?u8, 1), result.exit_code);
+            }
+        }
+    }
+}
+
 /// Task 5 (area Z) sets this when growth within the storage zeroes what
 /// it exposes.
 const growth_within_storage_zeroes = false;
