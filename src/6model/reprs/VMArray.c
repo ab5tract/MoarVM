@@ -707,7 +707,11 @@ static void pop(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data
         case MVM_ARRAY_OBJ:
             if (kind != MVM_reg_obj)
                 MVM_exception_throw_adhoc(tc, "MVMArray: pop expected object register");
-            value->o = body->slots.o[slot];
+            {
+                /* a hole (a NULL slot) is VMNull, as at_pos gives it */
+                MVMObject *found = body->slots.o[slot];
+                value->o = found ? found : tc->instance->VMNull;
+            }
             break;
         case MVM_ARRAY_STR:
             if (kind != MVM_reg_str)
@@ -887,7 +891,11 @@ static void shift(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *da
         case MVM_ARRAY_OBJ:
             if (kind != MVM_reg_obj)
                 MVM_exception_throw_adhoc(tc, "MVMArray: shift expected object register");
-            value->o = body->slots.o[body->start];
+            {
+                /* a hole (a NULL slot) is VMNull, as at_pos gives it */
+                MVMObject *found = body->slots.o[body->start];
+                value->o = found ? found : tc->instance->VMNull;
+            }
             break;
         case MVM_ARRAY_STR:
             if (kind != MVM_reg_str)
