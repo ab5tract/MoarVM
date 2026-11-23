@@ -1340,8 +1340,8 @@ test "where the C reads through NULL the Zig array faults with SIGSEGV too" {
     const r = moar.rootN(tc, .{ &a.o, &hash });
     defer r.pop(tc);
     c.MVM_repr_bind_key_o(tc, hash, vm.strs[0], vm.objs[0]);
-    // A splice from a NULL object (`REPR(from)`, read for its elems before
-    // anything else). (A splice from a non-VMArray with elements, which
+    // A splice from a NULL object (`IS_CONCRETE(from)`, the first read
+    // from it). (A splice from a non-VMArray with elements, which
     // faulted in copy_elements, is now refused first: the next test.)
     try expectEqual(@as(?std.c.SIG, .SEGV), try childSignal(spliceInto, .{ tc, a, @as([*c]Object, null) }));
     // The parent's array is untouched.
@@ -1652,6 +1652,71 @@ test "a pop or unshift with the wrong register kind throws and leaves the array 
         try expectSamples(&vm, popped, kind, &.{ 1, 2 });
         popped.push(tc, kind, sample(&vm, kind, 5));
         try expectSamples(&vm, popped, kind, &.{ 1, 2, 5 });
+    }
+}
+
+fn sliceFrom(tc: *c.MVMThreadContext, source: *Object, destination: A) void {
+    E.aslice(tc, source.st, source, moar.objectBody(source), destination.o, 0, 0);
+}
+
+test "asplice refuses a type object as source" {
+    // ob-repro/OB2-typeobj-splice.nqp: the C read the source's elems (and
+    // then its slots pointer) from the memory after the type object. The
+    // check comes before anything is read from the source, so it also
+    // comes before the offset check, and before any REPR check.
+    var vm: Vm = undefined;
+    vm.boot();
+    defer vm.deinit();
+    const tc = vm.tc;
+    var state_buffer: [512]u8 = undefined;
+    const hash_type: *Object = vm.instance.boot_types.BOOTHash;
+    try expect(!moar.isConcrete(hash_type));
+    inline for (.{ .{ Kind.obj, Kind.i64 }, .{ Kind.i64, Kind.obj } }) |kind_pair| {
+        const target_kind = kind_pair[0];
+        const other_kind = kind_pair[1];
+        const elem_size = kinds.info(target_kind).elem_size;
+        const own_type: *Object = vm.types[@backingInt(target_kind)].?;
+        const other_array_type: *Object = vm.types[@backingInt(other_kind)].?;
+        var empty_target = vm.new(target_kind);
+        var five_target = filled(&vm, target_kind, &.{ 0, 1, 2, 3, 4 });
+        const roots = moar.rootN(tc, .{ &empty_target.o, &five_target.o });
+        defer roots.pop(tc);
+        for ([_]*Object{ own_type, other_array_type, hash_type }) |source_type| {
+            for ([_]A{ empty_target, five_target }) |target| {
+                for ([_]u64{ 0, 2 }) |count| {
+                    const state_before = stateOf(&state_buffer, target, target_kind);
+                    const result = try childThrow(spliceFrom, .{ tc, target, source_type, 0, count }, target.body(), elem_size);
+                    try expectThrew(&result, "MVMArray: Cannot splice from a type object", state_before);
+                }
+            }
+            // An offset the offset check would refuse: the type object is
+            // refused first.
+            const five_state_before = stateOf(&state_buffer, five_target, target_kind);
+            const bad_offset_result = try childThrow(spliceFrom, .{ tc, five_target, source_type, -9, 0 }, five_target.body(), elem_size);
+            try expectThrew(&bad_offset_result, "MVMArray: Cannot splice from a type object", five_state_before);
+        }
+        try expectSamples(&vm, five_target, target_kind, &.{ 0, 1, 2, 3, 4 });
+        try expectEqual(@as(u64, 0), empty_target.elems());
+    }
+}
+
+test "aslice refuses a type object as source" {
+    // nqp::slice does not check that its source is concrete (interp.c
+    // OP(slice)); the C read the type object's elems from the memory after
+    // it (a segfault in ob-fixes-raw/before-t3/OB2-typeobj-slice.nqp).
+    var vm: Vm = undefined;
+    vm.boot();
+    defer vm.deinit();
+    const tc = vm.tc;
+    var state_buffer: [512]u8 = undefined;
+    inline for (.{ Kind.obj, Kind.i64 }) |kind| {
+        const array_type: *Object = vm.types[@backingInt(kind)].?;
+        var destination = vm.new(kind);
+        const destination_root = moar.root(tc, &destination.o);
+        defer destination_root.pop(tc);
+        const state_before = stateOf(&state_buffer, destination, kind);
+        const result = try childThrow(sliceFrom, .{ tc, array_type, destination }, destination.body(), kinds.info(kind).elem_size);
+        try expectThrew(&result, "MVMArray: Cannot slice from a type object", state_before);
     }
 }
 

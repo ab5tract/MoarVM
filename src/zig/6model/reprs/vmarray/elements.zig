@@ -93,10 +93,11 @@ inline fn slotBytes(body: *Body) [*]u8 {
 }
 
 /// `o`, an object the C dereferences without a check that the VM may pass
-/// as NULL (a splice's `from` is a raw register): the C's `REPR(o)` then
-/// reads `o->st` and faults, and so does this, at the same offset.
+/// as NULL (a splice's `from` is a raw register): the C's `IS_CONCRETE(o)`
+/// then reads `o->header.flags1` and faults, and so does this, at the same
+/// offset.
 inline fn objectOrFault(o: Obj) *c.MVMObject {
-    if (o == null) moar.nullDeref(@offsetOf(c.MVMObject, "st"));
+    if (o == null) moar.nullDeref(@offsetOf(c.MVMObject, "header") + @offsetOf(c.MVMCollectable, "flags1"));
     return o;
 }
 
@@ -663,11 +664,15 @@ pub fn Elements(comptime S: type) type {
         }
 
         /// `aslice` (VMArray.c:969-986): elements `start..end` inclusive,
-        /// negative ends from the end, into `dest` (resized to them).
+        /// negative ends from the end, into `dest` (resized to them). A
+        /// type object as `src` (nqp::slice does not check) is refused
+        /// before its elems are read: it has no body.
         pub fn aslice(tc: Tc, st: St, src: Obj, data: ?*anyopaque, dest: Obj, start: i64, end: i64) callconv(.c) void {
             const s_body = bodyOf(data);
             const d_body = objectBodyOf(dest);
             const d_repr_data = reprDataOf(dest.*.st);
+            if (!moar.isConcrete(src))
+                c.MVM_exception_throw_adhoc(tc, "MVMArray: Cannot slice from a type object");
             const total = s(reprFn(src.*.st.*.REPR.*.elems)(tc, st, src, s_body));
             const from = if (start < 0) total +% start else start;
             const to = if (end < 0) total +% end else end;
@@ -683,15 +688,19 @@ pub fn Elements(comptime S: type) type {
         /// signed and unsigned arithmetic (each `MVMuint64`/`MVMint64` mix
         /// is the C's conversion, wrapping). At offset 0 `start` may move
         /// back over shifted-off slots (row 26), but not when `from` is the
-        /// array itself: that would move the source too. A non-empty
-        /// `from` that is not a VMArray, a kind without storage on either
-        /// side, or a pair of kinds `spliceKindsFit` refuses throws after
-        /// the offset check and before anything is changed.
+        /// array itself: that would move the source too. A `from` that is
+        /// a type object (of any REPR) throws first, before its elems are
+        /// read: it has no body. A non-empty `from` that is not a VMArray,
+        /// a kind without storage on either side, or a pair of kinds
+        /// `spliceKindsFit` refuses throws after the offset check and
+        /// before anything is changed.
         pub fn asplice(tc: Tc, st: St, root: Obj, data: ?*anyopaque, from: Obj, offset_in: i64, count_in: u64) callconv(.c) void {
             const repr_data = reprDataOf(st);
             const body = bodyOf(data);
             var elems0: u64 = body.elems;
             const from_obj = objectOrFault(from);
+            if (!moar.isConcrete(from_obj))
+                c.MVM_exception_throw_adhoc(tc, "MVMArray: Cannot splice from a type object");
             const elems1: u64 = reprFn(from_obj.st.*.REPR.*.elems)(tc, from_obj.st, from, moar.objectBody(from_obj));
             var offset = offset_in;
             var count = count_in;
