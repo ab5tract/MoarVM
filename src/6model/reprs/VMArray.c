@@ -998,9 +998,15 @@ static void aslice(MVMThreadContext *tc, MVMSTable *st, MVMObject *src, void *da
     MVMArrayBody     *s_body      = (MVMArrayBody *)data;
     MVMArrayBody     *d_body      = (MVMArrayBody *)OBJECT_BODY(dest);
     MVMArrayREPRData *d_repr_data = STABLE(dest)->REPR_data;
-
-    MVMint64 total_elems = REPR(src)->elems(tc, st, src, s_body);
+    MVMint64 total_elems;
     MVMint64 elems;
+
+    /* nqp::slice does not check that its source is concrete, and a type
+     * object has no body to read elems from. */
+    if (!IS_CONCRETE(src))
+        MVM_exception_throw_adhoc(tc, "MVMArray: Cannot slice from a type object");
+
+    total_elems = REPR(src)->elems(tc, st, src, s_body);
 
     start = start < 0 ? total_elems + start : start;
     end   = end   < 0 ? total_elems + end   : end;
@@ -1073,9 +1079,16 @@ static void asplice(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *
     MVMArrayBody     *body        = (MVMArrayBody *)data;
 
     MVMuint64 elems0 = body->elems;
-    MVMuint64 elems1 = REPR(from)->elems(tc, STABLE(from), from, OBJECT_BODY(from));
+    MVMuint64 elems1;
     MVMint64 start;
     MVMint64 tail;
+
+    /* A type object of any REPR has no body to read elems (or slots)
+     * from; refuse it before anything is read from the source. */
+    if (!IS_CONCRETE(from))
+        MVM_exception_throw_adhoc(tc, "MVMArray: Cannot splice from a type object");
+
+    elems1 = REPR(from)->elems(tc, STABLE(from), from, OBJECT_BODY(from));
 
     /* start from end? */
     if (offset < 0) {
