@@ -596,6 +596,15 @@ for buf8, buf16, buf32, buf64, blob8, blob16, blob32, blob64 -> \T {
     t 'ob.typeobj.buf.prepend', { my $buffer = Buf.new(1, 2); $buffer.prepend(array[int]); d($buffer) };
     t 'ob.typeobj.buf.splice',  { my $buffer = Buf.new(1, 2); $buffer.splice(1, 0, array[int]); d($buffer) };
     t 'ob.typeobj.buf.store',   { my $buffer = Buf.new(1, 2); $buffer.STORE(array[int]); d($buffer) };
+
+    # write-* into a Buf of wider elements that needs growth
+    # (ob-repro/OB8-write-uint64.raku): the Buf grows by the whole elements
+    # written (5 for an 8-byte write at 1 into a buf16), not by the byte count.
+    t 'ob.writebuf.buf16.write-uint64', { my $buffer = buf16.new(1, 2, 3); $buffer.write-uint64(1, 1); d($buffer) };
+    t 'ob.writebuf.buf16.write-uint32', { my $buffer = buf16.new(1, 2, 3); $buffer.write-uint32(3, 0x01020304); d($buffer) };
+    t 'ob.writebuf.buf32.write-uint64', { my $buffer = buf32.new(1, 2, 3); $buffer.write-uint64(2, 0x0102030405060708); d($buffer) };
+    t 'ob.writebuf.buf32.write-uint16', { my $buffer = buf32.new(1); $buffer.write-uint16(1, 0x0102); d($buffer) };
+    t 'ob.writebuf.buf64.write-num32',  { my $buffer = buf64.new(1); $buffer.write-num32(3, 1.5e0); d($buffer) };
 }
 
 say 'done: 1';

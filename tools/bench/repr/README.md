@@ -137,3 +137,18 @@ or `bindpos` (a register kind the slot kind refuses) no longer grows the
 array: `ob.push.rejected.<kind>.<class>.*` and
 `ob.bindpos.rejected.<kind>.<class>.<index>` print the message and the array
 as it was (the `<kind>.kind.*.state` lines changed with it).
+
+Since "W, V and H" of the open-bugs fixes, a write_buf that needs growth
+grows the array to `offset + ceil(bytes / element size)` elements, not
+`offset + bytes` (so the `<kind>.buf.writeint.grow.*`, `.end.*`, `.empty.*`
+and `.writenum.grow.*` lines of the wider kinds changed), and the refusal of
+an object or string array says "requires an integer or num type".
+`ob.writebuf.growth.<kind>.f<flags>.<at offset|empty>` drive the growth for
+1, 2, 4 and 8 bytes, `ob.writebuf.<buf type>.write-*` the Raku route. A hole
+of an object array (a NULL slot left by setelems growth) is VMNull from pop
+and shift too, as from atpos: `ob.holes.pop`, `ob.holes.shift` and
+`ob.holes.stored` (the results stored into an old array across a
+collection). deserialize refuses an element count over set_size_internal's
+limit before allocating; no case here drives it (a crafted blob:
+traces/llm/bench/ob-repro/OB18-deserialize-size.nqp and the unit test
+"deserialize refuses a size it cannot allocate").

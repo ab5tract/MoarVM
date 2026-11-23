@@ -1605,6 +1605,56 @@ sub ob_cases() {
             }
         }
     }
+    # A write_buf that needs growth (OB8-write-buf-growth.nqp): the array
+    # grows to offset + ceil(bytes / element size) elements. 1, 2, 4 and 8
+    # bytes (flags 1, 5, 9, 13: little endian) at elems - 1, elems and
+    # elems + 2 of three elements, and into an empty array.
+    for @kinds -> $kind {
+        unless $kind<cls> eq 'o' || $kind<cls> eq 's' {
+            my $kind_name := $kind<name>;
+            for nqp::list(1, 5, 9, 13) -> $flags {
+                for nqp::list(2, 3, 5) -> $offset {
+                    t("ob.writebuf.growth.$kind_name.f$flags.at$offset", {
+                        my $array := fill($kind, 3);
+                        nqp::writeint($array, $offset, 0x0102030405060708, $flags);
+                        bytes_of($kind, $array)
+                    });
+                }
+                t("ob.writebuf.growth.$kind_name.f$flags.empty", {
+                    my $empty_array := mk($kind);
+                    nqp::writeint($empty_array, 0, 0x0102030405060708, $flags);
+                    bytes_of($kind, $empty_array)
+                });
+            }
+        }
+    }
+    # A hole of an object array (a NULL slot left by setelems growth) popped
+    # or shifted (OB19-holes.nqp): VMNull, as atpos gives it. The result is
+    # compared with nqp::null() before it is bound anywhere (a NULL bound to
+    # a variable crashed the VM before the fix), then stored into another
+    # array, which a collection then walks.
+    my $object_kind := kind_named('obj');
+    t('ob.holes.pop', {
+        my $holey := mk($object_kind); nqp::setelems($holey, 3);
+        my $outcome := 'VMNull ' ~ (nqp::eqaddr(nqp::pop($holey), nqp::null()) ?? 1 !! 0);
+        $outcome ~ ' / ' ~ d($object_kind, $holey)
+    });
+    t('ob.holes.shift', {
+        my $holey := mk($object_kind); nqp::setelems($holey, 3);
+        my $outcome := 'VMNull ' ~ (nqp::eqaddr(nqp::shift($holey), nqp::null()) ?? 1 !! 0);
+        $outcome ~ ' / ' ~ d($object_kind, $holey)
+    });
+    t('ob.holes.stored', {
+        my $holey := mk($object_kind); nqp::setelems($holey, 4);
+        my $stored_into := mk($object_kind);
+        nqp::force_gc(); nqp::force_gc();
+        nqp::push($stored_into, nqp::pop($holey));
+        nqp::push($stored_into, nqp::shift($holey));
+        nqp::force_gc();
+        'VMNull ' ~ (nqp::eqaddr(nqp::atpos($stored_into, 0), nqp::null()) ?? 1 !! 0)
+            ~ (nqp::eqaddr(nqp::atpos($stored_into, 1), nqp::null()) ?? 1 !! 0)
+            ~ ' / ' ~ d($object_kind, $stored_into)
+    });
 }
 
 # ------------------------------------------------------------------ main
