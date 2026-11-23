@@ -586,6 +586,16 @@ for buf8, buf16, buf32, buf64, blob8, blob16, blob32, blob64 -> \T {
     t 'cfix.shaped.buf',    { my int @a[2] = 1, 2; Buf.new(@a).list.join(' ') };
     t 'cfix.shaped.strapp', { my str @a[2] = <a b>; my str @t = <x>; @t.append(@a); @t.join(' ') };
     t 'cfix.shaped.intapp', { my int @a[2] = 1, 2; my int @i = 1; @i.append(@a); @i.join(' ') };
+
+    # A type object as the splice source (ob-repro/OB2-buf-new-array.raku):
+    # the Buf candidates taking `int @values` pass an array[int] type object
+    # on to nqp::splice. Before the fix a "Memory allocation failed" panic or
+    # a copy from garbage; now the splice refusal.
+    t 'ob.typeobj.buf.new',     { Buf.new(array[int]).elems };
+    t 'ob.typeobj.buf.append',  { my $buffer = Buf.new(1, 2); $buffer.append(array[int]); d($buffer) };
+    t 'ob.typeobj.buf.prepend', { my $buffer = Buf.new(1, 2); $buffer.prepend(array[int]); d($buffer) };
+    t 'ob.typeobj.buf.splice',  { my $buffer = Buf.new(1, 2); $buffer.splice(1, 0, array[int]); d($buffer) };
+    t 'ob.typeobj.buf.store',   { my $buffer = Buf.new(1, 2); $buffer.STORE(array[int]); d($buffer) };
 }
 
 say 'done: 1';

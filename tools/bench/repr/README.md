@@ -123,3 +123,17 @@ succeeds, plus a new `<kind>.odd.compose` line), the `<kind>.late.*` cases,
 case's `try` (blob line `DIED <message>`, roundtrip and read `DIED no blob`).
 The recompose refusal names a type without a debug name `<anon>` (it printed
 `Type  is`).
+
+Since "Y and Q" of the open-bugs fixes, a type object as the source of a
+splice (any REPR) or as the array sliced from is refused before anything is
+read from it ("MVMArray: Cannot splice from a type object", "... Cannot
+slice from a type object"); before, the C read elems and slots from the
+memory after the type object (a huge growth, a panic or a segfault), so no
+case went there. They are driven now: `ob.typeobj.splice.<kind>.<source>.<count>`
+(and `.empty`) and `ob.typeobj.slice.<kind>` in the nqp half, and
+`ob.typeobj.buf.*` (`Buf.new(array[int])` and the other `int @values`
+candidates that pass the type object on) in the Raku half. A rejected `push`
+or `bindpos` (a register kind the slot kind refuses) no longer grows the
+array: `ob.push.rejected.<kind>.<class>.*` and
+`ob.bindpos.rejected.<kind>.<class>.<index>` print the message and the array
+as it was (the `<kind>.kind.*.state` lines changed with it).

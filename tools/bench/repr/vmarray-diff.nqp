@@ -1525,6 +1525,88 @@ sub cfix_cases() {
     }
 }
 
+# The open-bugs fixes (traces/llm/plans/2026-11-23-open-bugs-port-fixes.md).
+sub ob_cases() {
+    # A type object as the source of a splice (OB2-typeobj-splice.nqp) or as
+    # the array sliced from: refused before anything is read from it, the
+    # target as it was. Sources: the target kind's own type object, another
+    # VMArray type's, and a hash type's.
+    my $hash_type := nqp::what(nqp::hash());
+    for @kinds -> $kind {
+        my $kind_name := $kind<name>;
+        my $other_array_type := $kind<cls> eq 'o' ?? nqp::what(nqp::list_i()) !! nqp::what(nqp::list());
+        my %source_types := nqp::hash('own', $kind<type>, 'other', $other_array_type, 'hash', $hash_type);
+        for nqp::list('own', 'other', 'hash') -> $source_name {
+            for nqp::list(0, 2) -> $count {
+                t("ob.typeobj.splice.$kind_name.$source_name.$count", {
+                    my $target := fill($kind, 3);
+                    my $outcome := 'spliced';
+                    try { nqp::splice($target, %source_types{$source_name}, 1, $count); CATCH { $outcome := 'DIED ' ~ nqp::getmessage($!) } }
+                    $outcome ~ ' / ' ~ d($kind, $target)
+                });
+                t("ob.typeobj.splice.$kind_name.$source_name.$count.empty", {
+                    my $empty_target := mk($kind);
+                    my $outcome := 'spliced';
+                    try { nqp::splice($empty_target, %source_types{$source_name}, 0, $count); CATCH { $outcome := 'DIED ' ~ nqp::getmessage($!) } }
+                    $outcome ~ ' / ' ~ d($kind, $empty_target)
+                });
+            }
+        }
+        t("ob.typeobj.slice.$kind_name", { my $sliced := nqp::slice($kind<type>, 0, 0); 'sliced, elems=' ~ nqp::elems($sliced) });
+    }
+    # A push or bind_pos with a register kind the slot kind refuses
+    # (OB7-rejected-push.nqp, OB7-rejected-bindpos.nqp): the message, the
+    # array as it was. Accepted register classes per kind class.
+    my %push_accepts := nqp::hash('o', 'o', 's', 's', 'i', 'i', 'u', 'i', 'n', 'n');
+    my %bind_accepts := nqp::hash('o', 'o', 's', 's', 'i', 'i', 'u', 'iu', 'n', 'n');
+    sub push_with(str $register_class, $array) {
+        if    $register_class eq 'o' { nqp::push($array, 'op') }
+        elsif $register_class eq 'i' { nqp::push_i($array, 7) }
+        elsif $register_class eq 'n' { nqp::push_n($array, 7.5e0) }
+        else                         { nqp::push_s($array, 'sp') }
+    }
+    sub bind_with(str $register_class, $array, int $index) {
+        if    $register_class eq 'o' { nqp::bindpos($array, $index, 'ob') }
+        elsif $register_class eq 'i' { nqp::bindpos_i($array, $index, 7) }
+        elsif $register_class eq 'u' { my uint $unsigned_value := 7; nqp::bindpos_u($array, $index, $unsigned_value) }
+        elsif $register_class eq 'n' { nqp::bindpos_n($array, $index, 7.5e0) }
+        else                         { nqp::bindpos_s($array, $index, 'sb') }
+    }
+    for @kinds -> $kind {
+        my $kind_name := $kind<name>;
+        for nqp::list('o', 'i', 'n', 's') -> $register_class {
+            unless nqp::index(%push_accepts{$kind<cls>}, $register_class) >= 0 {
+                for nqp::list(3, 8) -> $length {
+                    t("ob.push.rejected.$kind_name.$register_class.$length", {
+                        my $array := fill($kind, $length);
+                        my $outcome := 'pushed';
+                        try { push_with($register_class, $array); CATCH { $outcome := 'DIED ' ~ nqp::getmessage($!) } }
+                        $outcome ~ ' / ' ~ d($kind, $array)
+                    });
+                }
+                t("ob.push.rejected.$kind_name.$register_class.shifted", {
+                    my $shifted_array := fill_shifted($kind, 3, 2);
+                    my $outcome := 'pushed';
+                    try { push_with($register_class, $shifted_array); CATCH { $outcome := 'DIED ' ~ nqp::getmessage($!) } }
+                    $outcome ~ ' / ' ~ d($kind, $shifted_array)
+                });
+            }
+        }
+        for nqp::list('o', 'i', 'u', 'n', 's') -> $register_class {
+            unless nqp::index(%bind_accepts{$kind<cls>}, $register_class) >= 0 {
+                for nqp::list(6, 1, -1, -5) -> $index {
+                    t("ob.bindpos.rejected.$kind_name.$register_class.$index", {
+                        my $array := fill($kind, 3);
+                        my $outcome := 'bound';
+                        try { bind_with($register_class, $array, $index); CATCH { $outcome := 'DIED ' ~ nqp::getmessage($!) } }
+                        $outcome ~ ' / ' ~ d($kind, $array)
+                    });
+                }
+            }
+        }
+    }
+}
+
 # ------------------------------------------------------------------ main
 
 for @kinds -> $k { basics($k) }
@@ -1541,6 +1623,7 @@ for @kinds -> $k {
 }
 cross_splices();
 cfix_cases();
+ob_cases();
 odd_kinds();
 gc_cases();
 hot_cases();
