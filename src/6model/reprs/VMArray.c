@@ -420,6 +420,9 @@ static void set_size_internal(MVMThreadContext *tc, MVMArrayBody *body, MVMuint6
     MVMuint64   start = body->start;
     MVMuint64   ssize = body->ssize;
     void       *slots = body->slots.any;
+    /* the first slot past the elements, from which growth within the
+     * storage zeroes the slots it exposes (below) */
+    MVMuint64 const old_window_end = start + elems;
 
     if (n == elems)
         return;
@@ -442,7 +445,15 @@ static void set_size_internal(MVMThreadContext *tc, MVMArrayBody *body, MVMuint6
     }
 
     if (n <= ssize) {
-        /* we already have n slots available, we can just return */
+        /* We already have n slots available. When the window grows, the
+         * slots it exposes past the old window may hold bytes never written
+         * for this array (a buffer adopted with room past elems, or the
+         * elements a splice at offset 0 dropped), so zero them; after the
+         * move to start 0 above, the slots below the old window's end are
+         * zeroed already. */
+        MVMuint64 const new_window_end = body->start + n;
+        if (new_window_end > old_window_end)
+            zero_slots(tc, body, old_window_end, new_window_end, repr_data->slot_type);
         body->elems = n;
         return;
     }
