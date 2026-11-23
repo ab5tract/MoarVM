@@ -850,14 +850,16 @@ pub fn Elements(comptime S: type) type {
         /// element `offset`. The kind gate is `slot_type < MVM_ARRAY_I64`
         /// or no storage (`elem_size == 0`, upstream f3ff57945), so OBJ,
         /// STR and the six kinds without storage are refused and the nums
-        /// pass (row 24; kept). The bounds check compares the offset with
-        /// `elems` in elements first, so `offset * elem_size` cannot wrap
-        /// (upstream 2acff2df5); the growth is to `offset + count`
-        /// elements, `count` being bytes (an 8-byte write at element 1 of
-        /// a 3-element U16 array grows it to 9 elements, va-differential.md
-        /// section 4; kept), and throws for an offset whose byte position
-        /// would wrap. `@memmove`, defined where the C's memcpy is, so no
-        /// caller's buffer can make it illegal.
+        /// pass (row 24), as the message says ("requires an integer or num
+        /// type", OB16). The bounds check compares the offset with `elems`
+        /// in elements first, so `offset * elem_size` cannot wrap
+        /// (upstream 2acff2df5); the growth is to `offset +
+        /// ceil(count / elem_size)` elements, `count` being bytes, rounded
+        /// up without an addition that could wrap (an 8-byte write at
+        /// element 1 of a 3-element U16 array grows it to 5 elements; it
+        /// grew to `offset + count`, 9, before OB8), and throws for an
+        /// offset whose byte position would wrap. `@memmove`, defined where
+        /// the C's memcpy is, so no caller's buffer can make it illegal.
         pub fn writeBuf(tc: Tc, st: St, root: Obj, data: ?*anyopaque, from: [*c]u8, offset: i64, count: u64) callconv(.c) void {
             _ = root;
             const repr_data = reprDataOf(st);
@@ -865,11 +867,13 @@ pub fn Elements(comptime S: type) type {
             var start = body.start;
             const live = body.elems;
             if (need(repr_data).slot_type < c.MVM_ARRAY_I64 or need(repr_data).elem_size == 0)
-                c.MVM_exception_throw_adhoc(tc, "MVMArray: write_buf requires an integer type");
+                c.MVM_exception_throw_adhoc(tc, "MVMArray: write_buf requires an integer or num type");
             if (offset < 0) c.MVM_exception_throw_adhoc(tc, "MVMArray: Index out of bounds");
             const elem_size = need(repr_data).elem_size;
             if (u(offset) > live or (live - u(offset)) *% elem_size < count) {
-                S.setSize(tc, body, u(offset) +% count, repr_data);
+                // `count` is bytes: the whole elements it covers.
+                const count_in_elems = count / elem_size + @intFromBool(count % elem_size != 0);
+                S.setSize(tc, body, u(offset) +% count_in_elems, repr_data);
                 start = body.start;
             }
             if (count == 0) return; // the C's 0-byte memcpy
@@ -895,7 +899,7 @@ pub fn Elements(comptime S: type) type {
             const start = s(body.start);
             var result: i64 = 0;
             const elem_size = need(repr_data).elem_size; // VMArray.c:1019, before the gate
-            if (need(repr_data).slot_type < c.MVM_ARRAY_I64) c.MVM_exception_throw_adhoc(tc, "MVMArray: read_buf requires an integer type");
+            if (need(repr_data).slot_type < c.MVM_ARRAY_I64) c.MVM_exception_throw_adhoc(tc, "MVMArray: read_buf requires an integer or num type");
             if (offset < 0 or u(offset) > body.elems or (body.elems - u(offset)) *% elem_size < count)
                 c.MVM_exception_throw_adhoc(tc, "MVMArray: read_buf out of bounds offset %" ++ c.PRIi64 ++ " start %" ++ c.PRIi64 ++ " elems %" ++ c.PRIu64 ++ " count %" ++ c.PRIu64, offset, start, body.elems, count);
             if (count == 0) return result; // the C's 0-byte memcpy

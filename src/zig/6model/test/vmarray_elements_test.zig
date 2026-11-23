@@ -564,20 +564,21 @@ test "writeBuf and readBuf copy bytes for the integer kinds" {
             defer r.pop(tc);
             var bytes = [_]u8{ 0x11, 0x22, 0x33, 0x44 };
             E.writeBuf(tc, a.st(), a.o, a.body(), &bytes, 1, 4);
-            // The C grows to offset + count elements, count being bytes
-            // (va-differential.md section 4).
-            try expectEqual(@as(u64, 5), a.elems());
-            const raw = std.mem.sliceAsBytes(kinds.slots(k, a.body())[0..5]);
+            // The array grows to offset + ceil(count / elem_size) elements,
+            // count being bytes (OB8; it grew to offset + count before).
+            const grown_elems: u64 = 1 + (4 + es - 1) / es;
+            try expectEqual(grown_elems, a.elems());
+            const raw = std.mem.sliceAsBytes(kinds.slots(k, a.body())[0..grown_elems]);
             try expectEqual(bytes, raw[es..][0..4].*);
             try expectZeroBytes(raw[0..es]);
             try expectEqual(@as(i64, 0x44332211), E.readBuf(tc, a.st(), a.o, a.body(), 1, 4));
             try expectEqual(@as(i64, 0x2211), E.readBuf(tc, a.st(), a.o, a.body(), 1, 2));
             try expectEqual(@as(i64, 0), E.readBuf(tc, a.st(), a.o, a.body(), 0, 1));
-            try expectEqual(@as(i64, 0), E.readBuf(tc, a.st(), a.o, a.body(), 3, 0));
+            try expectEqual(@as(i64, 0), E.readBuf(tc, a.st(), a.o, a.body(), @intCast(grown_elems), 0));
             // Within the elements: no growth.
             var two = [_]u8{ 0xfe, 0xff };
             E.writeBuf(tc, a.st(), a.o, a.body(), &two, 0, 2);
-            try expectEqual(@as(u64, 5), a.elems());
+            try expectEqual(grown_elems, a.elems());
             try expectEqual(@as(i64, 0xfffe), E.readBuf(tc, a.st(), a.o, a.body(), 0, 2));
         }
     }
@@ -1853,22 +1854,24 @@ test "read_buf and write_buf compare the offset with elems first: nothing past t
     const past_partial = try childThrow(readBufAt, .{ tc, shifted, 1, 9 }, shifted.body(), 8);
     try expectThrew(&past_partial, "MVMArray: read_buf out of bounds offset 1 start 2 elems 2 count 9", stateOf(&state_buffer, shifted, .i64));
     try expectEqual(@as(i64, 3 * 3 + 1), E.readBuf(tc, shifted.st(), shifted.o, shifted.body(), 1, 8));
-    // B2: 2**61 + 1 eight-byte elements is byte 8 after the wrap.
+    // B2: 2**61 + 1 eight-byte elements is byte 8 after the wrap. The
+    // refused growth is to offset + ceil(count / elem_size) elements (OB8;
+    // offset + count before).
     const wrapping: i64 = (1 << 61) + 1;
     const wrapped_read = try childThrow(readBufAt, .{ tc, plain, wrapping, 8 }, plain.body(), 8);
     try expectThrew(&wrapped_read, "MVMArray: read_buf out of bounds offset 2305843009213693953 start 0 elems 4 count 8", stateOf(&state_buffer, plain, .i64));
     const wrapped_write = try childThrow(writeBufAt, .{ tc, plain, wrapping, 8 }, plain.body(), 8);
-    try expectThrew(&wrapped_write, "Unable to allocate an array of 2305843009213693961 elements", stateOf(&state_buffer, plain, .i64));
+    try expectThrew(&wrapped_write, "Unable to allocate an array of 2305843009213693954 elements", stateOf(&state_buffer, plain, .i64));
     // A 2-byte kind at 2**63 - 1: two bytes before the storage.
     const before_read = try childThrow(readBufAt, .{ tc, halves, std.math.maxInt(i64), 4 }, halves.body(), 2);
     try expectThrew(&before_read, "MVMArray: read_buf out of bounds offset 9223372036854775807 start 0 elems 8 count 4", stateOf(&state_buffer, halves, .u16));
     const before_write = try childThrow(writeBufAt, .{ tc, halves, std.math.maxInt(i64), 4 }, halves.body(), 2);
-    try expectThrew(&before_write, try std.fmt.bufPrint(&message_buffer, "Unable to allocate an array of {d} elements", .{@as(u64, std.math.maxInt(i64)) + 4}), stateOf(&state_buffer, halves, .u16));
+    try expectThrew(&before_write, try std.fmt.bufPrint(&message_buffer, "Unable to allocate an array of {d} elements", .{@as(u64, std.math.maxInt(i64)) + 2}), stateOf(&state_buffer, halves, .u16));
     // At elems exactly: a read of 0 bytes is in bounds, a write appends.
     try expectEqual(@as(i64, 0), E.readBuf(tc, plain.st(), plain.o, plain.body(), 4, 0));
     var bytes = [_]u8{ 0x2a, 0, 0, 0, 0, 0, 0, 0 };
     E.writeBuf(tc, plain.st(), plain.o, plain.body(), &bytes, 4, 8);
-    try expectEqual(@as(u64, 12), plain.elems());
+    try expectEqual(@as(u64, 5), plain.elems());
     try expectEqual(@as(i64, 42), E.readBuf(tc, plain.st(), plain.o, plain.body(), 4, 8));
 }
 
@@ -1893,12 +1896,13 @@ fn composeWith(tc: *c.MVMThreadContext, array_type_in: ?*Object, element_type_in
     zig_compose(tc, array_type.?.st, info);
 }
 
-/// The Zig compose (serial.zig), on the library's types.
-const zig_compose = @import("../reprs/vmarray/serial.zig").Serial(storage.Storage(struct {
+/// The Zig type-level hooks (serial.zig), on the library's types.
+const zig_serial = @import("../reprs/vmarray/serial.zig").Serial(storage.Storage(struct {
     pub fn get() std.mem.Allocator {
         return moar.mvm_allocator;
     }
-})).compose;
+}));
+const zig_compose = zig_serial.compose;
 
 test "a composed array type may not change its element kind; a failed compose changes nothing" {
     // cfix-repro/R1-recompose-object-type.nqp, R-recompose-matrix.nqp,
@@ -2015,4 +2019,134 @@ test "recompose message names an anonymous type <anon>" {
     try expectThrew(&empty_named_result, "MVMArray: Type <anon> is already composed with another element kind", null);
     const named_result = try childThrow(composeWith, .{ tc, named_type, int32_element }, null, 0);
     try expectThrew(&named_result, "MVMArray: Type NamedArray is already composed with another element kind", null);
+}
+
+/// `write_buf` of `bytes` at element `offset`, through the library's table
+/// (`through_library`: with -Dzig-reprs=false the C array) or `E`.
+fn writeBufVia(through_library: bool, tc: *c.MVMThreadContext, array: A, bytes: []u8, offset: i64) void {
+    const write_buf = if (through_library) array.st().*.REPR.*.pos_funcs.write_buf.? else &E.writeBuf;
+    write_buf(tc, array.st(), array.o, array.body(), bytes.ptr, offset, bytes.len);
+}
+
+test "write_buf grows by whole elements" {
+    // ob-repro/OB8-write-buf-growth.nqp, OB8-write-uint64.raku: the growth
+    // was to offset + count elements, count being bytes; now to offset +
+    // ceil(count / elem_size). The throws of #2077 and #2080 are the test
+    // "read_buf and write_buf compare the offset with elems first".
+    var vm: Vm = undefined;
+    vm.boot();
+    defer vm.deinit();
+    const tc = vm.tc;
+    var source_bytes: [9]u8 = undefined;
+    for (&source_bytes, 0..) |*source_byte, byte_index| source_byte.* = @intCast(0xa1 + byte_index);
+    inline for (kinds.kinds) |kind_info| {
+        const kind = kind_info.kind;
+        const elem_size = kind_info.elem_size;
+        if (comptime !kind_info.holds_refs and elem_size >= 2) {
+            for ([_]bool{ false, true }) |through_library| {
+                for (1..10) |count| {
+                    // elems - 1, elems and elems + 2 on three elements.
+                    for ([_]u64{ 2, 3, 5 }) |offset| {
+                        var array = filled(&vm, kind, &.{ 0, 1, 2 });
+                        const array_root = moar.root(tc, &array.o);
+                        defer array_root.pop(tc);
+                        const old_elems = array.elems();
+                        const old_byte_count = old_elems * elem_size;
+                        var old_bytes: [3 * 8]u8 = undefined;
+                        @memcpy(old_bytes[0..old_byte_count], std.mem.sliceAsBytes(kinds.slots(kind, array.body())[0..old_elems]));
+                        writeBufVia(through_library, tc, array, source_bytes[0..count], @intCast(offset));
+                        const written_elems = (count + elem_size - 1) / elem_size;
+                        const expected_elems = @max(old_elems, offset + written_elems);
+                        expectEqual(expected_elems, array.elems()) catch |err| {
+                            std.debug.print("kind {s}, library {}, count {d}, offset {d}\n", .{ @tagName(kind), through_library, count, offset });
+                            return err;
+                        };
+                        const new_bytes = std.mem.sliceAsBytes(kinds.slots(kind, array.body())[0..array.elems()]);
+                        const write_start = offset * elem_size;
+                        const write_end = write_start + count;
+                        try std.testing.expectEqualSlices(u8, source_bytes[0..count], new_bytes[write_start..write_end]);
+                        // The old elements' bytes around the write are kept.
+                        const kept_before = @min(write_start, old_byte_count);
+                        try std.testing.expectEqualSlices(u8, old_bytes[0..kept_before], new_bytes[0..kept_before]);
+                        if (write_end < old_byte_count)
+                            try std.testing.expectEqualSlices(u8, old_bytes[write_end..old_byte_count], new_bytes[write_end..old_byte_count]);
+                        // Every new byte not written is zero: the gap before
+                        // the offset and the rest of the last element.
+                        if (old_byte_count < write_start) try expectZeroBytes(new_bytes[old_byte_count..write_start]);
+                        try expectZeroBytes(new_bytes[@max(write_end, old_byte_count)..]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn readBufThrough(tc: *c.MVMThreadContext, array: A, through_library: bool) void {
+    const read_buf = if (through_library) array.st().*.REPR.*.pos_funcs.read_buf.? else &E.readBuf;
+    _ = read_buf(tc, array.st(), array.o, array.body(), 0, 8);
+}
+
+fn writeBufThrough(tc: *c.MVMThreadContext, array: A, through_library: bool) void {
+    var bytes: [8]u8 = @splat(0x63);
+    writeBufVia(through_library, tc, array, &bytes, 0);
+}
+
+test "read_buf and write_buf name integer or num" {
+    // ob-repro/OB16-num-buf-message.nqp: the nums are accepted, and the
+    // message said "requires an integer type" (VMArray.c write_buf and
+    // read_buf). OBJ and STR are the kinds refused.
+    var vm: Vm = undefined;
+    vm.boot();
+    defer vm.deinit();
+    const tc = vm.tc;
+    var state_buffer: [512]u8 = undefined;
+    inline for (.{ Kind.obj, Kind.str }) |kind| {
+        var array = filled(&vm, kind, &.{ 0, 1 });
+        const array_root = moar.root(tc, &array.o);
+        defer array_root.pop(tc);
+        for ([_]bool{ false, true }) |through_library| {
+            const write_result = try childThrow(writeBufThrough, .{ tc, array, through_library }, array.body(), kinds.info(kind).elem_size);
+            try expectThrew(&write_result, "MVMArray: write_buf requires an integer or num type", stateOf(&state_buffer, array, kind));
+            const read_result = try childThrow(readBufThrough, .{ tc, array, through_library }, array.body(), kinds.info(kind).elem_size);
+            try expectThrew(&read_result, "MVMArray: read_buf requires an integer or num type", stateOf(&state_buffer, array, kind));
+        }
+    }
+}
+
+/// Task 5 (area Z) sets this when growth within the storage zeroes what
+/// it exposes.
+const growth_within_storage_zeroes = false;
+
+test "write_buf into spare room of an adopted buffer" {
+    // Review Focus 4: a buffer adopted from outside (nqp::encode and the
+    // other sites of traces/llm/bench/va-adoption-audit.md) whose room past
+    // elems was never written; a write_buf past the end with a byte count
+    // that is not a multiple of the element size grows within that room,
+    // and the spare bytes of the last element must read as zero.
+    if (!growth_within_storage_zeroes) return error.SkipZigTest; // needs area Z
+    var vm: Vm = undefined;
+    vm.boot();
+    defer vm.deinit();
+    const tc = vm.tc;
+    inline for (.{ Kind.u16, Kind.u32, Kind.i64, Kind.n32 }) |kind| {
+        const elem_size = kinds.info(kind).elem_size;
+        for ([_]bool{ false, true }) |through_library| {
+            var adopted = vm.new(kind);
+            const adopted_root = moar.root(tc, &adopted.o);
+            defer adopted_root.pop(tc);
+            // Three elements in a buffer of eight slots whose spare room
+            // holds garbage, as an adopting site leaves it.
+            const adopted_slots: [*]u8 = @ptrCast(c.MVM_malloc(8 * elem_size));
+            @memset(adopted_slots[0 .. 8 * elem_size], 0xaa);
+            @memset(adopted_slots[0 .. 3 * elem_size], 0x11);
+            adopted.body().slots.any = adopted_slots;
+            adopted.body().ssize = 8;
+            adopted.body().elems = 3;
+            var one_byte = [_]u8{0x5c};
+            writeBufVia(through_library, tc, adopted, &one_byte, 3);
+            try expectEqual(@as(u64, 4), adopted.elems());
+            try expectEqual(@as(u8, 0x5c), adopted_slots[3 * elem_size]);
+            try expectZeroBytes(adopted_slots[3 * elem_size + 1 .. 4 * elem_size]);
+        }
+    }
 }
