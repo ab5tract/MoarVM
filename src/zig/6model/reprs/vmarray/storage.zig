@@ -84,7 +84,12 @@ pub fn Storage(comptime Source: type) type {
         ///   elements to the front (`start = 0`) and zero the slots they
         ///   left.
         /// - otherwise, shrinking: zero the dropped slots of the window.
-        /// - `n <= ssize`: set `elems`, done (`ssize` never shrinks).
+        /// - `n <= ssize`: when the window grows, zero the slots it exposes
+        ///   past the old window (from the old `start + elems` to the new
+        ///   `start + n`: an adopted buffer's spare room or the slots a
+        ///   splice at offset 0 left may hold old bytes; after the move the
+        ///   slots below the old window's end are zeroed already); set
+        ///   `elems`, done (`ssize` never shrinks).
         /// - else `grow`.
         /// The zeroing throws "MVMArray: Unhandled slot type" for a kind
         /// without storage, as `zero_slots` does.
@@ -92,13 +97,16 @@ pub fn Storage(comptime Source: type) type {
         /// `repr_data` is the STable's pointer as loaded, possibly NULL (a
         /// stubbed STable, `derefReprData`), and is dereferenced exactly
         /// where the C dereferences it (VMArray.c:418-419 when there are
-        /// elements to move, 423 and 428 for the slot type, 454 in
-        /// `grow`): `n == elems`, and `n <= ssize` with neither branch
-        /// taken, return without touching it, as in the C.
+        /// elements to move, 423 and 428 for the slot type, the slot type
+        /// for the zeroing of a growth within `ssize`, 454 in `grow`):
+        /// `n == elems` returns without touching it, as in the C.
         pub fn setSize(tc: *c.MVMThreadContext, body: *c.MVMArrayBody, n: u64, repr_data: ?*const c.MVMArrayREPRData) void {
             const elems = body.elems;
             const start = body.start;
             const ssize = body.ssize;
+            // The first slot past the elements, from which growth within the
+            // storage zeroes the slots it exposes (below).
+            const old_window_end = start +% elems;
             if (n == elems) return;
 
             // The slot `grow` zeroes from: past the elements, or past the
@@ -128,6 +136,12 @@ pub fn Storage(comptime Source: type) type {
             }
 
             if (n <= ssize) {
+                // Growth within the storage: the slots exposed past the old
+                // window may hold bytes never written for this array, so
+                // they are zeroed (as the C's set_size_internal).
+                const new_window_end = body.start +% n;
+                if (new_window_end > old_window_end)
+                    zeroSlots(tc, body, old_window_end, new_window_end, derefReprData(repr_data).slot_type);
                 body.elems = n;
                 return;
             }

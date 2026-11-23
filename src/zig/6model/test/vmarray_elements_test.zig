@@ -2268,17 +2268,12 @@ test "pop and shift return VMNull for a hole" {
     for (kinds.slots(.obj, stored_into.body())[0..8]) |slot| try expectEqual(vm_null, slot);
 }
 
-/// Task 5 (area Z) sets this when growth within the storage zeroes what
-/// it exposes.
-const growth_within_storage_zeroes = false;
-
 test "write_buf into spare room of an adopted buffer" {
     // Review Focus 4: a buffer adopted from outside (nqp::encode and the
     // other sites of traces/llm/bench/va-adoption-audit.md) whose room past
     // elems was never written; a write_buf past the end with a byte count
     // that is not a multiple of the element size grows within that room,
-    // and the spare bytes of the last element must read as zero.
-    if (!growth_within_storage_zeroes) return error.SkipZigTest; // needs area Z
+    // and the spare bytes of the last element must read as zero (area Z).
     var vm: Vm = undefined;
     vm.boot();
     defer vm.deinit();
@@ -2302,6 +2297,98 @@ test "write_buf into spare room of an adopted buffer" {
             try expectEqual(@as(u64, 4), adopted.elems());
             try expectEqual(@as(u8, 0x5c), adopted_slots[3 * elem_size]);
             try expectZeroBytes(adopted_slots[3 * elem_size + 1 .. 4 * elem_size]);
+        }
+    }
+}
+
+/// `set_elems` through the library's table (`through_library`: with
+/// -Dzig-reprs=false the C array) or `E`.
+fn setElemsVia(through_library: bool, tc: *c.MVMThreadContext, array: A, size: u64) void {
+    const set_elems = if (through_library) array.st().*.REPR.*.pos_funcs.set_elems.? else &E.setElems;
+    set_elems(tc, array.st(), array.o, array.body(), size);
+}
+
+test "growth within storage zeroes the exposed slots" {
+    // ob-repro/OB4-adopted-setelems.nqp and Z-splice-clear-setelems.nqp:
+    // growth that stays within ssize only set elems, so slots past the old
+    // window holding bytes never written for this array (an adopted buffer's
+    // spare room, elements a splice at offset 0 dropped) came back. Each case
+    // starts from three elements in eight slots (`filled`), sets the window
+    // (start > 0 as a shift leaves it: the slot before start keeps its
+    // element) and fills every slot past the window with non-zero bytes:
+    // - start 0, elems 3, grow to 6: slots 3-5 exposed, 6-7 kept;
+    // - start 1, elems 2, grow to 5: start + 5 <= ssize, no move; slots 3-5
+    //   exposed, 6-7 kept;
+    // - start 1, elems 2, grow to 8: start + 8 > ssize, so the elements move
+    //   to start 0 first; slot 2 was the old window's (the move zeroes it),
+    //   3-7 are exposed.
+    // Slots are absolute indices (start included).
+    var vm: Vm = undefined;
+    vm.boot();
+    defer vm.deinit();
+    const tc = vm.tc;
+    const GrowthCase = struct {
+        start: u64,
+        elems: u64,
+        grow_to: u64,
+        start_after: u64,
+        first_zero_slot: u64,
+        end_zero_slot: u64,
+    };
+    const growth_cases = [_]GrowthCase{
+        .{ .start = 0, .elems = 3, .grow_to = 6, .start_after = 0, .first_zero_slot = 3, .end_zero_slot = 6 },
+        .{ .start = 1, .elems = 2, .grow_to = 5, .start_after = 1, .first_zero_slot = 3, .end_zero_slot = 6 },
+        .{ .start = 1, .elems = 2, .grow_to = 8, .start_after = 0, .first_zero_slot = 2, .end_zero_slot = 8 },
+    };
+    const slot_count = 8;
+    const garbage_byte = 0xa5;
+    inline for (kinds.kinds) |kind_info| {
+        const kind = kind_info.kind;
+        const elem_size = kind_info.elem_size;
+        for ([_]bool{ false, true }) |through_library| {
+            for (growth_cases) |growth_case| {
+                var array = filled(&vm, kind, &.{ 0, 1, 2 });
+                const array_root = moar.root(tc, &array.o);
+                defer array_root.pop(tc);
+                const body = array.body();
+                try expectEqual(@as(u64, slot_count), body.ssize);
+                const slot_bytes: [*]u8 = @ptrCast(body.slots.any.?);
+                const window_end = growth_case.start + growth_case.elems;
+                var live_bytes_before: [3 * 8]u8 = undefined;
+                const live_byte_count = growth_case.elems * elem_size;
+                @memcpy(live_bytes_before[0..live_byte_count], slot_bytes[growth_case.start * elem_size ..][0..live_byte_count]);
+                body.start = growth_case.start;
+                body.elems = growth_case.elems;
+                @memset(slot_bytes[window_end * elem_size .. slot_count * elem_size], garbage_byte);
+
+                setElemsVia(through_library, tc, array, growth_case.grow_to);
+
+                const elems_after = body.elems;
+                const start_after = body.start;
+                const ssize_after = body.ssize;
+                var live_bytes_after: [3 * 8]u8 = undefined;
+                @memcpy(live_bytes_after[0..live_byte_count], slot_bytes[start_after * elem_size ..][0..live_byte_count]);
+                const exposed_are_zero = std.mem.allEqual(u8, slot_bytes[growth_case.first_zero_slot * elem_size .. growth_case.end_zero_slot * elem_size], 0);
+                const rest_is_kept = std.mem.allEqual(u8, slot_bytes[growth_case.end_zero_slot * elem_size .. slot_count * elem_size], garbage_byte);
+                // Clear every slot before any check can return, so that no
+                // garbage pointer of an OBJ or STR array is left to be seen.
+                @memset(slot_bytes[0 .. slot_count * elem_size], 0);
+                body.start = 0;
+                body.elems = 0;
+
+                expectEqual(growth_case.grow_to, elems_after) catch |err| {
+                    std.debug.print("kind {s}, library {}, case {}\n", .{ @tagName(kind), through_library, growth_case });
+                    return err;
+                };
+                try expectEqual(@as(u64, slot_count), ssize_after);
+                try expectEqual(growth_case.start_after, start_after);
+                try std.testing.expectEqualSlices(u8, live_bytes_before[0..live_byte_count], live_bytes_after[0..live_byte_count]);
+                expect(exposed_are_zero) catch |err| {
+                    std.debug.print("kind {s}, library {}, case {}: exposed slots not zero\n", .{ @tagName(kind), through_library, growth_case });
+                    return err;
+                };
+                try expect(rest_is_kept);
+            }
         }
     }
 }
