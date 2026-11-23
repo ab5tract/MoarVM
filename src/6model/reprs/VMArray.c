@@ -487,14 +487,69 @@ void MVM_VMArray_bind_pos(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, 
     MVMArrayBody     *body      = (MVMArrayBody *)data;
     MVMuint64        real_index;
 
-    /* Handle negative indexes and resizing if needed. */
+    /* Handle negative indexes. */
     enter_single_user(tc, body);
     if (index < 0) {
         index += body->elems;
         if (index < 0)
             MVM_exception_throw_adhoc(tc, "MVMArray: Index out of bounds");
     }
-    else if ((MVMuint64)index >= body->elems)
+
+    /* Check the register kind before resizing, so that a rejected bind
+     * leaves the array as it was. A slot type without an arm here is
+     * refused by the store below, as before. */
+    switch (repr_data->slot_type) {
+        case MVM_ARRAY_OBJ:
+            if (kind != MVM_reg_obj)
+                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos expected object register");
+            break;
+        case MVM_ARRAY_STR:
+            if (kind != MVM_reg_str)
+                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos expected string register");
+            break;
+        case MVM_ARRAY_I64:
+            if (kind != MVM_reg_int64)
+                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos I64 expected int register");
+            break;
+        case MVM_ARRAY_I32:
+            if (kind != MVM_reg_int64)
+                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos I32 expected int register");
+            break;
+        case MVM_ARRAY_I16:
+            if (kind != MVM_reg_int64)
+                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos I16 expected int register");
+            break;
+        case MVM_ARRAY_I8:
+            if (kind != MVM_reg_int64)
+                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos I8 expected int register");
+            break;
+        case MVM_ARRAY_N64:
+        case MVM_ARRAY_N32:
+            if (kind != MVM_reg_num64)
+                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos expected num register");
+            break;
+        case MVM_ARRAY_U64:
+            if (kind != MVM_reg_uint64 && kind != MVM_reg_int64)
+                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos U64 expected int register");
+            break;
+        case MVM_ARRAY_U32:
+            if (kind != MVM_reg_uint64 && kind != MVM_reg_int64)
+                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos U32 expected int register");
+            break;
+        case MVM_ARRAY_U16:
+            if (kind != MVM_reg_uint64 && kind != MVM_reg_int64)
+                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos U16 expected int register");
+            break;
+        case MVM_ARRAY_U8:
+            if (kind != MVM_reg_uint64 && kind != MVM_reg_int64)
+                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos U8 expected int register");
+            break;
+        default:
+            break;
+    }
+
+    /* Resize if needed. */
+    if ((MVMuint64)index >= body->elems)
         set_size_internal(tc, body, (MVMuint64)index + 1, repr_data);
 
     real_index = (MVMuint64)index;
@@ -502,63 +557,39 @@ void MVM_VMArray_bind_pos(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, 
     /* Go by type. */
     switch (repr_data->slot_type) {
         case MVM_ARRAY_OBJ:
-            if (kind != MVM_reg_obj)
-                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos expected object register");
             MVM_ASSIGN_REF(tc, &(root->header), body->slots.o[body->start + real_index], value.o);
             break;
         case MVM_ARRAY_STR:
-            if (kind != MVM_reg_str)
-                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos expected string register");
             MVM_ASSIGN_REF(tc, &(root->header), body->slots.s[body->start + real_index], value.s);
             break;
         case MVM_ARRAY_I64:
-            if (kind != MVM_reg_int64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos I64 expected int register");
             body->slots.i64[body->start + real_index] = value.i64;
             break;
         case MVM_ARRAY_I32:
-            if (kind != MVM_reg_int64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos I32 expected int register");
             body->slots.i32[body->start + real_index] = (MVMint32)value.i64;
             break;
         case MVM_ARRAY_I16:
-            if (kind != MVM_reg_int64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos I16 expected int register");
             body->slots.i16[body->start + real_index] = (MVMint16)value.i64;
             break;
         case MVM_ARRAY_I8:
-            if (kind != MVM_reg_int64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos I8 expected int register");
             body->slots.i8[body->start + real_index] = (MVMint8)value.i64;
             break;
         case MVM_ARRAY_N64:
-            if (kind != MVM_reg_num64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos expected num register");
             body->slots.n64[body->start + real_index] = value.n64;
             break;
         case MVM_ARRAY_N32:
-            if (kind != MVM_reg_num64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos expected num register");
             body->slots.n32[body->start + real_index] = (MVMnum32)value.n64;
             break;
         case MVM_ARRAY_U64:
-            if (kind != MVM_reg_uint64 && kind != MVM_reg_int64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos U64 expected int register");
             body->slots.u64[body->start + real_index] = value.i64;
             break;
         case MVM_ARRAY_U32:
-            if (kind != MVM_reg_uint64 && kind != MVM_reg_int64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos U32 expected int register");
             body->slots.u32[body->start + real_index] = (MVMuint32)value.i64;
             break;
         case MVM_ARRAY_U16:
-            if (kind != MVM_reg_uint64 && kind != MVM_reg_int64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos U16 expected int register");
             body->slots.u16[body->start + real_index] = (MVMuint16)value.i64;
             break;
         case MVM_ARRAY_U8:
-            if (kind != MVM_reg_uint64 && kind != MVM_reg_int64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: bindpos U8 expected int register");
             body->slots.u8[body->start + real_index] = (MVMuint8)value.i64;
             break;
         default:
@@ -584,66 +615,73 @@ void MVM_VMArray_push(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void
     MVMArrayBody     *body      = (MVMArrayBody *)data;
     MVMArrayREPRData *repr_data = (MVMArrayREPRData *)st->REPR_data;
     enter_single_user(tc, body);
-    set_size_internal(tc, body, body->elems + 1, repr_data);
+    /* Check the register kind before growing, so that a rejected push
+     * leaves the array as it was. A slot type without an arm here is
+     * refused by the store below, as before. */
     switch (repr_data->slot_type) {
         case MVM_ARRAY_OBJ:
             if (kind != MVM_reg_obj)
                 MVM_exception_throw_adhoc(tc, "MVMArray: push expected object register");
-            MVM_ASSIGN_REF(tc, &(root->header), body->slots.o[body->start + body->elems - 1], value.o);
             break;
         case MVM_ARRAY_STR:
             if (kind != MVM_reg_str)
                 MVM_exception_throw_adhoc(tc, "MVMArray: push expected string register");
-            MVM_ASSIGN_REF(tc, &(root->header), body->slots.s[body->start + body->elems - 1], value.s);
             break;
         case MVM_ARRAY_I64:
-            if (kind != MVM_reg_int64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: push expected int register");
-            body->slots.i64[body->start + body->elems - 1] = value.i64;
-            break;
         case MVM_ARRAY_I32:
-            if (kind != MVM_reg_int64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: push expected int register");
-            body->slots.i32[body->start + body->elems - 1] = (MVMint32)value.i64;
-            break;
         case MVM_ARRAY_I16:
-            if (kind != MVM_reg_int64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: push expected int register");
-            body->slots.i16[body->start + body->elems - 1] = (MVMint16)value.i64;
-            break;
         case MVM_ARRAY_I8:
-            if (kind != MVM_reg_int64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: push expected int register");
-            body->slots.i8[body->start + body->elems - 1] = (MVMint8)value.i64;
-            break;
-        case MVM_ARRAY_N64:
-            if (kind != MVM_reg_num64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: push expected num register");
-            body->slots.n64[body->start + body->elems - 1] = value.n64;
-            break;
-        case MVM_ARRAY_N32:
-            if (kind != MVM_reg_num64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: push expected num register");
-            body->slots.n32[body->start + body->elems - 1] = (MVMnum32)value.n64;
-            break;
         case MVM_ARRAY_U64:
-            if (kind != MVM_reg_int64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: push expected int register");
-            body->slots.u64[body->start + body->elems - 1] = (MVMuint64)value.i64;
-            break;
         case MVM_ARRAY_U32:
-            if (kind != MVM_reg_int64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: push expected int register");
-            body->slots.u32[body->start + body->elems - 1] = (MVMuint32)value.i64;
-            break;
         case MVM_ARRAY_U16:
-            if (kind != MVM_reg_int64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: push expected int register");
-            body->slots.u16[body->start + body->elems - 1] = (MVMuint16)value.i64;
-            break;
         case MVM_ARRAY_U8:
             if (kind != MVM_reg_int64)
                 MVM_exception_throw_adhoc(tc, "MVMArray: push expected int register");
+            break;
+        case MVM_ARRAY_N64:
+        case MVM_ARRAY_N32:
+            if (kind != MVM_reg_num64)
+                MVM_exception_throw_adhoc(tc, "MVMArray: push expected num register");
+            break;
+        default:
+            break;
+    }
+    set_size_internal(tc, body, body->elems + 1, repr_data);
+    switch (repr_data->slot_type) {
+        case MVM_ARRAY_OBJ:
+            MVM_ASSIGN_REF(tc, &(root->header), body->slots.o[body->start + body->elems - 1], value.o);
+            break;
+        case MVM_ARRAY_STR:
+            MVM_ASSIGN_REF(tc, &(root->header), body->slots.s[body->start + body->elems - 1], value.s);
+            break;
+        case MVM_ARRAY_I64:
+            body->slots.i64[body->start + body->elems - 1] = value.i64;
+            break;
+        case MVM_ARRAY_I32:
+            body->slots.i32[body->start + body->elems - 1] = (MVMint32)value.i64;
+            break;
+        case MVM_ARRAY_I16:
+            body->slots.i16[body->start + body->elems - 1] = (MVMint16)value.i64;
+            break;
+        case MVM_ARRAY_I8:
+            body->slots.i8[body->start + body->elems - 1] = (MVMint8)value.i64;
+            break;
+        case MVM_ARRAY_N64:
+            body->slots.n64[body->start + body->elems - 1] = value.n64;
+            break;
+        case MVM_ARRAY_N32:
+            body->slots.n32[body->start + body->elems - 1] = (MVMnum32)value.n64;
+            break;
+        case MVM_ARRAY_U64:
+            body->slots.u64[body->start + body->elems - 1] = (MVMuint64)value.i64;
+            break;
+        case MVM_ARRAY_U32:
+            body->slots.u32[body->start + body->elems - 1] = (MVMuint32)value.i64;
+            break;
+        case MVM_ARRAY_U16:
+            body->slots.u16[body->start + body->elems - 1] = (MVMuint16)value.i64;
+            break;
+        case MVM_ARRAY_U8:
             body->slots.u8[body->start + body->elems - 1] = (MVMuint8)value.i64;
             break;
         default:
