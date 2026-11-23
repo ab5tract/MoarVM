@@ -5,14 +5,19 @@
 #
 #   <kind>.push10m    push 10,000,000 elements one at a time into a fresh
 #                     array (growth by reallocation, and growth within the
-#                     storage between reallocations)
-#   <kind>.pushpop8   on an array of 1,000 elements, 1,000,000 rounds of
+#                     storage between reallocations); done 3 times, each
+#                     into its own fresh array, and the 3 times summed
+#   <kind>.pushpop8   on an array of 1,000 elements, 10,000,000 rounds of
 #                     push 8 then pop 8 (growth within the storage every push)
 #
+# The repetitions and the round count make each case last about a second or
+# more (Task 1's cases of 0.1-0.2 s spread by up to 9 % within one case,
+# more than the 5 % the area Z rule compares; plan Task 5, controller's
+# ruling).
 # for <kind> int (nqp::list_i, pushing the loop counter) and obj (nqp::list,
 # pushing one object made before the loop). Output: one line per case,
 # "<case> <seconds>", wall time from nqp::time (nanoseconds) around the
-# case's loop only. Run with MVM_SPESH_BLOCKING=1, so that what runs
+# case's loop only (for push10m the sum of its 3 loops). Run with MVM_SPESH_BLOCKING=1, so that what runs
 # specialized and compiled does not depend on thread timing, against a
 # prefix chosen with LD_LIBRARY_PATH=<prefix>/lib (as diff.sh does).
 # Usage: nqp-m vmarray-push-bench.nqp
@@ -52,7 +57,7 @@ sub int_push_pop_8() {
     my $array := nqp::list_i();
     my int $i := 0;
     while $i < 1000 { nqp::push_i($array, $i); $i++ }
-    my int $rounds := 1000000;
+    my int $rounds := 10000000;
     my int $start_ns := nqp::time();
     my int $round := 0;
     while $round < $rounds {
@@ -72,7 +77,7 @@ sub obj_push_pop_8() {
     my $element := nqp::hash();
     my int $i := 0;
     while $i < 1000 { nqp::push($array, $element); $i++ }
-    my int $rounds := 1000000;
+    my int $rounds := 10000000;
     my int $start_ns := nqp::time();
     my int $round := 0;
     while $round < $rounds {
@@ -87,7 +92,15 @@ sub obj_push_pop_8() {
     $seconds
 }
 
-report('int.push10m', int_push_10m());
-report('obj.push10m', obj_push_10m());
+# The seconds of one_run() done 3 times, summed.
+sub summed_over_three_runs(&one_run) {
+    my num $total_seconds := 0e0;
+    my int $repetition := 0;
+    while $repetition < 3 { $total_seconds := nqp::add_n($total_seconds, one_run()); $repetition++ }
+    $total_seconds
+}
+
+report('int.push10m', summed_over_three_runs(&int_push_10m));
+report('obj.push10m', summed_over_three_runs(&obj_push_10m));
 report('int.pushpop8', int_push_pop_8());
 report('obj.pushpop8', obj_push_pop_8());
