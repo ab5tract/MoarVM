@@ -101,6 +101,23 @@ pub fn Storage(comptime Source: type) type {
         /// for the zeroing of a growth within `ssize`, 454 in `grow`):
         /// `n == elems` returns without touching it, as in the C.
         pub fn setSize(tc: *c.MVMThreadContext, body: *c.MVMArrayBody, n: u64, repr_data: ?*const c.MVMArrayREPRData) void {
+            setSizeWith(tc, body, n, repr_data, true);
+        }
+
+        /// `setSize` for a caller that writes every slot a growth within
+        /// the storage exposes before it can return or throw (push,
+        /// unshift): those slots are not zeroed first, as the C's
+        /// `set_size_internal_caller_writes`. Zeroing them cost push 14-37 %
+        /// in tools/bench/repr/vmarray-push-bench.nqp. `grow` still zeroes
+        /// the new room.
+        pub fn setSizeCallerWrites(tc: *c.MVMThreadContext, body: *c.MVMArrayBody, n: u64, repr_data: ?*const c.MVMArrayREPRData) void {
+            setSizeWith(tc, body, n, repr_data, false);
+        }
+
+        /// `setSize` and `setSizeCallerWrites`: `zero_exposed_slots` says
+        /// whether a growth within the storage zeroes what it exposes (the
+        /// C's `set_size_internal_with`).
+        inline fn setSizeWith(tc: *c.MVMThreadContext, body: *c.MVMArrayBody, n: u64, repr_data: ?*const c.MVMArrayREPRData, comptime zero_exposed_slots: bool) void {
             const elems = body.elems;
             const start = body.start;
             const ssize = body.ssize;
@@ -140,7 +157,7 @@ pub fn Storage(comptime Source: type) type {
                 // window may hold bytes never written for this array, so
                 // they are zeroed (as the C's set_size_internal).
                 const new_window_end = body.start +% n;
-                if (new_window_end > old_window_end)
+                if (zero_exposed_slots and new_window_end > old_window_end)
                     zeroSlots(tc, body, old_window_end, new_window_end, derefReprData(repr_data).slot_type);
                 body.elems = n;
                 return;

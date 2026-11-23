@@ -2392,3 +2392,167 @@ test "growth within storage zeroes the exposed slots" {
         }
     }
 }
+
+fn pushVia(through_library: bool, tc: *c.MVMThreadContext, array: A, comptime kind: Kind, value: Reg) void {
+    const push = if (through_library) array.st().*.REPR.*.pos_funcs.push.? else &E.push;
+    push(tc, array.st(), array.o, array.body(), value, kinds.info(kind).stack_reg_kinds[0]);
+}
+
+fn unshiftVia(through_library: bool, tc: *c.MVMThreadContext, array: A, comptime kind: Kind, value: Reg) void {
+    const unshift = if (through_library) array.st().*.REPR.*.pos_funcs.unshift.? else &E.unshift;
+    unshift(tc, array.st(), array.o, array.body(), value, kinds.info(kind).stack_reg_kinds[0]);
+}
+
+fn asliceVia(through_library: bool, tc: *c.MVMThreadContext, source: A, destination: A, first: i64, last: i64) void {
+    const slice = if (through_library) source.st().*.REPR.*.pos_funcs.slice.? else &E.aslice;
+    slice(tc, source.st(), source.o, source.body(), destination.o, first, last);
+}
+
+fn spliceVia(through_library: bool, tc: *c.MVMThreadContext, array: A, source: A, offset: i64, count: u64) void {
+    const splice = if (through_library) array.st().*.REPR.*.pos_funcs.splice.? else &E.asplice;
+    splice(tc, array.st(), array.o, array.body(), source.o, offset, count);
+}
+
+/// Fills the slots past the window (`start + elems` to `ssize`) with
+/// non-zero bytes, as an adopted buffer's spare room can hold them.
+fn dirtySpareRoom(array: A, elem_size: usize) void {
+    const body = array.body();
+    const slot_bytes: [*]u8 = @ptrCast(body.slots.any.?);
+    @memset(slot_bytes[(body.start + body.elems) * elem_size .. body.ssize * elem_size], 0xa5);
+}
+
+/// Zeroes every slot, so that no garbage pointer of an OBJ or STR array is
+/// left behind whatever a test's checks found.
+fn clearAllSlots(array: A, elem_size: usize) void {
+    const body = array.body();
+    const slot_bytes: [*]u8 = @ptrCast(body.slots.any orelse return);
+    @memset(slot_bytes[0 .. body.ssize * elem_size], 0);
+}
+
+fn expectHoles(vm: *Vm, array: A, comptime kind: Kind, first: u64, end: u64) !void {
+    for (first..end) |index| try expectReg(kind, hole(vm, kind), array.at(vm.tc, kind, @intCast(index)));
+}
+
+test "push, unshift and aslice into dirty spare room leave no stale slot observable" {
+    // Area Z, second mechanism: push and unshift grow through
+    // set_size_internal_caller_writes / setSizeCallerWrites, which does not
+    // zero what a growth within the storage exposes, because they write
+    // every such slot themselves; aslice stays on the zeroing default. Each
+    // case dirties the spare room past the window, runs the operation
+    // within the storage (ssize unchanged), reads every element, then grows
+    // with setelems over the rest of the storage and reads holes there.
+    var vm: Vm = undefined;
+    vm.boot();
+    defer vm.deinit();
+    const tc = vm.tc;
+    inline for (kinds.kinds) |kind_info| {
+        const kind = kind_info.kind;
+        const elem_size = kind_info.elem_size;
+        for ([_]bool{ false, true }) |through_library| {
+            errdefer std.debug.print("kind {s}, library {}\n", .{ @tagName(kind), through_library });
+            // push: three elements in eight slots, then a fourth.
+            {
+                var array = filled(&vm, kind, &.{ 0, 1, 2 });
+                const array_root = moar.root(tc, &array.o);
+                defer array_root.pop(tc);
+                defer clearAllSlots(array, elem_size);
+                dirtySpareRoom(array, elem_size);
+                pushVia(through_library, tc, array, kind, sample(&vm, kind, 3));
+                try expectEqual(@as(u64, 8), array.body().ssize);
+                try expectSamples(&vm, array, kind, &.{ 0, 1, 2, 3 });
+                setElemsVia(through_library, tc, array, 8);
+                try expectHoles(&vm, array, kind, 4, 8);
+            }
+            // unshift at start 0: three elements in sixteen slots, so the
+            // front room of eight fits (3 + 8 <= 16).
+            {
+                var array = filled(&vm, kind, &.{ 0, 1, 2 });
+                const array_root = moar.root(tc, &array.o);
+                defer array_root.pop(tc);
+                defer clearAllSlots(array, elem_size);
+                setElemsVia(through_library, tc, array, 16);
+                setElemsVia(through_library, tc, array, 3);
+                try expectEqual(@as(u64, 16), array.body().ssize);
+                dirtySpareRoom(array, elem_size);
+                unshiftVia(through_library, tc, array, kind, sample(&vm, kind, 3));
+                try expectEqual(@as(u64, 16), array.body().ssize);
+                try expectEqual(@as(u64, 7), array.body().start);
+                try expectSamples(&vm, array, kind, &.{ 3, 0, 1, 2 });
+                setElemsVia(through_library, tc, array, 9);
+                try expectHoles(&vm, array, kind, 4, 9);
+            }
+            // aslice into a destination with one element in eight slots.
+            {
+                var source = filled(&vm, kind, &.{ 0, 1, 2 });
+                const source_root = moar.root(tc, &source.o);
+                defer source_root.pop(tc);
+                var destination = filled(&vm, kind, &.{5});
+                const destination_root = moar.root(tc, &destination.o);
+                defer destination_root.pop(tc);
+                defer clearAllSlots(destination, elem_size);
+                dirtySpareRoom(destination, elem_size);
+                asliceVia(through_library, tc, source, destination, 0, 1);
+                try expectEqual(@as(u64, 8), destination.body().ssize);
+                try expectSamples(&vm, destination, kind, &.{ 0, 1 });
+                setElemsVia(through_library, tc, destination, 8);
+                try expectHoles(&vm, destination, kind, 2, 8);
+            }
+        }
+    }
+}
+
+test "OB21: a splice at offset 0 removing every element leaves nothing for growth to bring back" {
+    // ob-repro/Z-splice-clear-setelems.nqp: asplice's offset-0 adjustment
+    // sets start 0 and elems 0 without clearing the removed elements'
+    // slots; a later setelems within the storage brought them back (for an
+    // object array, pointers the collector no longer marks). Area Z's
+    // zeroing growth covers it. The object array's elements are fresh
+    // nursery objects, collected between the splice and the growth (and in
+    // a full run where the build can force one, -Dgc-debug=1).
+    var vm: Vm = undefined;
+    vm.boot();
+    defer vm.deinit();
+    const tc = vm.tc;
+    for ([_]bool{ false, true }) |through_library| {
+        errdefer std.debug.print("library {}\n", .{through_library});
+        {
+            var array = vm.new(.i64);
+            const array_root = moar.root(tc, &array.o);
+            defer array_root.pop(tc);
+            var empty_source = vm.new(.i64);
+            const empty_source_root = moar.root(tc, &empty_source.o);
+            defer empty_source_root.pop(tc);
+            for ([_]i64{ 11, 22, 33 }) |value| array.push(tc, .i64, .{ .i64 = value });
+            spliceVia(through_library, tc, array, empty_source, 0, 3);
+            try expectEqual(@as(u64, 0), array.elems());
+            setElemsVia(through_library, tc, array, 3);
+            try expectHoles(&vm, array, .i64, 0, 3);
+        }
+        {
+            var array = vm.new(.obj);
+            const array_root = moar.root(tc, &array.o);
+            defer array_root.pop(tc);
+            var empty_source = vm.new(.obj);
+            const empty_source_root = moar.root(tc, &empty_source.o);
+            defer empty_source_root.pop(tc);
+            for (0..3) |_| {
+                const element = vm.new(.obj);
+                array.push(tc, .obj, .{ .o = element.o });
+            }
+            spliceVia(through_library, tc, array, empty_source, 0, 3);
+            try expectEqual(@as(u64, 0), array.elems());
+            c.MVM_gc_enter_from_allocator(tc);
+            c.MVM_gc_enter_from_allocator(tc);
+            if (comptime @hasField(c.MVMInstance, "gc_debug_rss_override")) {
+                @atomicStore(c.AO_t, &vm.instance.gc_promoted_bytes_since_last_full, c.MVM_GC_GEN2_THRESHOLD_MINIMUM, .seq_cst);
+                vm.instance.gc_debug_rss_override = 1;
+                c.MVM_gc_enter_from_allocator(tc);
+                vm.instance.gc_debug_rss_override = 0;
+                try expect(vm.instance.gc_full_collect != 0);
+            }
+            setElemsVia(through_library, tc, array, 3);
+            for (kinds.slots(.obj, array.body())[0..3]) |slot| try expect(slot == null);
+            try expectHoles(&vm, array, .obj, 0, 3);
+        }
+    }
+}

@@ -548,7 +548,8 @@ pub fn Elements(comptime S: type) type {
             const repr_data = reprDataOf(st);
             enterSingleUser(tc, body);
             kinds.dispatch(need(repr_data).slot_type, Arm(.push).check, .{ tc, kind }, kinds.Otherwise.nothing);
-            S.setSize(tc, body, body.elems +% 1, repr_data);
+            // The exposed slot is stored below; the kind was checked above.
+            S.setSizeCallerWrites(tc, body, body.elems +% 1, repr_data);
             kinds.dispatch(need(repr_data).slot_type, storeElem, .{ tc, root, body, body.start +% body.elems -% 1, value }, unhandled);
             exitSingleUser(body);
         }
@@ -587,7 +588,9 @@ pub fn Elements(comptime S: type) type {
             if (body.start < 1) {
                 const live = body.elems;
                 const n = @min(@max(live, 8), 8192);
-                S.setSize(tc, body, live +% n, repr_data);
+                // Every exposed slot is written below (the elements moved
+                // up, the front room zeroed).
+                S.setSizeCallerWrites(tc, body, live +% n, repr_data);
                 const es = need(repr_data).elem_size; // VMArray.c:745
                 moveBytes(body, n *% es, 0, live *% es);
                 body.start = n;
