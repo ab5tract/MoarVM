@@ -218,8 +218,8 @@ inline fn storeElem(comptime k: Kind, tc: Tc, root: Obj, body: *Body, slot: u64,
 /// `at_pos`'s read of element `index` (`start` not yet added) into
 /// `value`, shared by the generic `at_pos` and the per-kind entry points:
 /// past `elems` the kind's null (OBJ: VMNull, STR: NULL, numbers: 0), and
-/// for OBJ a NULL slot is VMNull too (row 12c; pop and shift do not do
-/// this, row 18b).
+/// for OBJ a NULL slot is VMNull too (row 12c; pop and shift do the same
+/// since OB19, `Arm(op).load`).
 inline fn readElem(comptime k: Kind, tc: Tc, body: *Body, index: u64, value: *Reg) void {
     if (index >= body.elems) {
         if (comptime k == .obj) {
@@ -329,11 +329,17 @@ fn Arm(comptime op: Op) type {
             checkKind(op, k, tc, kind);
             storeElem(k, tc, root, body, slot, value);
         }
-        /// pop, shift: the check, then the raw slot into the register: a
-        /// NULL OBJ slot comes back NULL, not VMNull (row 18b).
+        /// pop, shift: the check, then the slot into the register; a
+        /// NULL OBJ slot (a hole) is VMNull, as at_pos gives it (OB19;
+        /// row 18b described the raw NULL it was before).
         fn load(comptime k: Kind, tc: Tc, body: *Body, slot: u64, value: *Reg, kind: u16) void {
             checkKind(op, k, tc, kind);
-            toReg(k, value, kinds.slots(k, body)[slot]);
+            const found = kinds.slots(k, body)[slot];
+            if (comptime k == .obj) {
+                value.o = if (found != null) found else tc.*.instance.*.VMNull;
+            } else {
+                toReg(k, value, found);
+            }
         }
     };
 }

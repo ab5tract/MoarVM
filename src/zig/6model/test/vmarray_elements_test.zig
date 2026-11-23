@@ -2210,6 +2210,64 @@ test "deserialize refuses a size it cannot allocate" {
     }
 }
 
+fn popOrShiftVia(through_library: bool, comptime operation: enum { pop, shift }, tc: *c.MVMThreadContext, array: A) Reg {
+    const pos_funcs = array.st().*.REPR.*.pos_funcs;
+    const take = switch (operation) {
+        .pop => if (through_library) pos_funcs.pop.? else &E.pop,
+        .shift => if (through_library) pos_funcs.shift.? else &E.shift,
+    };
+    var taken: Reg = undefined;
+    take(tc, array.st(), array.o, array.body(), &taken, c.MVM_reg_obj);
+    return taken;
+}
+
+test "pop and shift return VMNull for a hole" {
+    // ob-repro/OB19-holes.nqp, OB19-hole-to-sub.nqp: a hole (a NULL slot of
+    // an object array, made by setelems growth) read as VMNull through
+    // at_pos but came back NULL from pop and shift. Review Focus 5: the
+    // result stored into a gen2 array, then collections (run under
+    // -Dgc-debug=1 too).
+    var vm: Vm = undefined;
+    vm.boot();
+    defer vm.deinit();
+    const tc = vm.tc;
+    const vm_null = vm.instance.VMNull;
+    var stored_into = vm.newGen2(.obj);
+    const stored_into_root = moar.root(tc, &stored_into.o);
+    defer stored_into_root.pop(tc);
+    for ([_]bool{ false, true }) |holey_in_gen2| {
+        for ([_]bool{ false, true }) |through_library| {
+            var holey = if (holey_in_gen2) vm.newGen2(.obj) else vm.new(.obj);
+            const holey_root = moar.root(tc, &holey.o);
+            defer holey_root.pop(tc);
+            try expectEqual(holey_in_gen2, holey.o.?.header.flags2 & c.MVM_CF_SECOND_GEN != 0);
+            setElemsTo(tc, holey, 4);
+            // The holes are NULL slots, and at_pos reads them as VMNull.
+            for (kinds.slots(.obj, holey.body())[0..4]) |slot| try expect(slot == null);
+            try expectEqual(vm_null, holey.at(tc, .obj, 3).o);
+            const popped = popOrShiftVia(through_library, .pop, tc, holey);
+            const shifted = popOrShiftVia(through_library, .shift, tc, holey);
+            try expectEqual(vm_null, popped.o);
+            try expectEqual(vm_null, shifted.o);
+            try expectEqual(@as(u64, 2), holey.elems());
+            stored_into.push(tc, .obj, popped);
+            stored_into.push(tc, .obj, shifted);
+        }
+    }
+    c.MVM_gc_enter_from_allocator(tc);
+    c.MVM_gc_enter_from_allocator(tc);
+    // A full run as well where the build can force one (collect_test.zig).
+    if (comptime @hasField(c.MVMInstance, "gc_debug_rss_override")) {
+        @atomicStore(c.AO_t, &vm.instance.gc_promoted_bytes_since_last_full, c.MVM_GC_GEN2_THRESHOLD_MINIMUM, .seq_cst);
+        vm.instance.gc_debug_rss_override = 1;
+        c.MVM_gc_enter_from_allocator(tc);
+        vm.instance.gc_debug_rss_override = 0;
+        try expect(vm.instance.gc_full_collect != 0);
+    }
+    try expectEqual(@as(u64, 8), stored_into.elems());
+    for (kinds.slots(.obj, stored_into.body())[0..8]) |slot| try expectEqual(vm_null, slot);
+}
+
 /// Task 5 (area Z) sets this when growth within the storage zeroes what
 /// it exposes.
 const growth_within_storage_zeroes = false;
