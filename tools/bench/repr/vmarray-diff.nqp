@@ -1655,6 +1655,47 @@ sub ob_cases() {
             ~ (nqp::eqaddr(nqp::atpos($stored_into, 1), nqp::null()) ?? 1 !! 0)
             ~ ' / ' ~ d($object_kind, $stored_into)
     });
+    # Growth within the storage zeroes the slots it exposes (area Z). An
+    # adopted buffer: nqp::encode into a fresh buffer adopts the encoded
+    # bytes with ssize = elems, so its setelems reallocates (a control);
+    # normalizecodes adopts a result buffer with room past elems (101 769 97:
+    # 2 elements in 3 slots, OB4-adopted-setelems.nqp), so setelems 3 grows
+    # within it. Before the fix the exposed element held whatever the
+    # allocator left there; it is 0 now.
+    t('ob.adopted.setelems.encode', {
+        my $byte_kind := kind_named('u8');
+        my $encoded := nqp::encode('abc', 'utf8', mk($byte_kind));
+        nqp::setelems($encoded, 6);
+        d($byte_kind, $encoded)
+    });
+    t('ob.adopted.setelems.normalizecodes', {
+        my $code_kind := kind_named('u32');
+        my $input := mk($code_kind);
+        nqp::push_i($input, 101); nqp::push_i($input, 769); nqp::push_i($input, 97);
+        my $normalized := mk($code_kind);
+        nqp::normalizecodes($input, nqp::const::NORMALIZE_NFC, $normalized);
+        nqp::setelems($normalized, 3);
+        d($code_kind, $normalized)
+    });
+    # A splice at offset 0 that removes every element resets the window to
+    # start 0 and elems 0 without clearing the removed elements' slots
+    # (Z-splice-clear-setelems.nqp); setelems or a bindpos past the end then
+    # grows within the storage over them. Before the fix they came back.
+    for @kinds -> $kind {
+        my $kind_name := $kind<name>;
+        t("ob.splice.clear.setelems.$kind_name", {
+            my $array := fill($kind, 4);
+            nqp::splice($array, mk($kind), 0, 4);
+            nqp::setelems($array, 4);
+            d($kind, $array)
+        });
+        t("ob.splice.clear.bindpos.$kind_name", {
+            my $array := fill_shifted($kind, 3, 2);
+            nqp::splice($array, mk($kind), 0, 5);
+            put($kind, $array, 4, 7);
+            d($kind, $array)
+        });
+    }
 }
 
 # ------------------------------------------------------------------ main

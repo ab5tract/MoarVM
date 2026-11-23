@@ -152,3 +152,13 @@ collection). deserialize refuses an element count over set_size_internal's
 limit before allocating; no case here drives it (a crafted blob:
 traces/llm/bench/ob-repro/OB18-deserialize-size.nqp and the unit test
 "deserialize refuses a size it cannot allocate").
+
+Since "Z" of the open-bugs fixes, growth within the storage (a setelems,
+bindpos or write_buf past the end that needs no reallocation) zeroes the
+slots it exposes. Before, it only set elems, and a buffer adopted with room
+past elems (normalizecodes, the socket and process reads) or the slots a
+splice at offset 0 that removes every element leaves behind came back:
+`ob.adopted.setelems.normalizecodes` (and `.encode`, which reallocates, a
+control), `ob.splice.clear.setelems.<kind>` and
+`ob.splice.clear.bindpos.<kind>`. The C array printed the old elements
+there, so these cases were not driven before.
