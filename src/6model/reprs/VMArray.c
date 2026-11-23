@@ -641,44 +641,40 @@ static void set_elems(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void
     exit_single_user(tc, body);
 }
 
+/* The register kind push takes for each slot type with an arm in its
+ * store, and the word its refusal names, indexed by slot type. */
+static const struct { MVMuint16 kind; const char *name; } push_register_kinds[] = {
+    { MVM_reg_obj,   "object" }, /* MVM_ARRAY_OBJ */
+    { MVM_reg_str,   "string" }, /* MVM_ARRAY_STR */
+    { MVM_reg_int64, "int" },    /* MVM_ARRAY_I64 */
+    { MVM_reg_int64, "int" },    /* MVM_ARRAY_I32 */
+    { MVM_reg_int64, "int" },    /* MVM_ARRAY_I16 */
+    { MVM_reg_int64, "int" },    /* MVM_ARRAY_I8 */
+    { MVM_reg_num64, "num" },    /* MVM_ARRAY_N64 */
+    { MVM_reg_num64, "num" },    /* MVM_ARRAY_N32 */
+    { MVM_reg_int64, "int" },    /* MVM_ARRAY_U64 */
+    { MVM_reg_int64, "int" },    /* MVM_ARRAY_U32 */
+    { MVM_reg_int64, "int" },    /* MVM_ARRAY_U16 */
+    { MVM_reg_int64, "int" },    /* MVM_ARRAY_U8 */
+};
+
 void MVM_VMArray_push(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data, MVMRegister value, MVMuint16 kind) {
     MVMArrayBody     *body      = (MVMArrayBody *)data;
     MVMArrayREPRData *repr_data = (MVMArrayREPRData *)st->REPR_data;
+    MVMuint8 const    slot_type = repr_data->slot_type;
     enter_single_user(tc, body);
     /* Check the register kind before growing, so that a rejected push
-     * leaves the array as it was. A slot type without an arm here is
-     * refused by the store below, as before. */
-    switch (repr_data->slot_type) {
-        case MVM_ARRAY_OBJ:
-            if (kind != MVM_reg_obj)
-                MVM_exception_throw_adhoc(tc, "MVMArray: push expected object register");
-            break;
-        case MVM_ARRAY_STR:
-            if (kind != MVM_reg_str)
-                MVM_exception_throw_adhoc(tc, "MVMArray: push expected string register");
-            break;
-        case MVM_ARRAY_I64:
-        case MVM_ARRAY_I32:
-        case MVM_ARRAY_I16:
-        case MVM_ARRAY_I8:
-        case MVM_ARRAY_U64:
-        case MVM_ARRAY_U32:
-        case MVM_ARRAY_U16:
-        case MVM_ARRAY_U8:
-            if (kind != MVM_reg_int64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: push expected int register");
-            break;
-        case MVM_ARRAY_N64:
-        case MVM_ARRAY_N32:
-            if (kind != MVM_reg_num64)
-                MVM_exception_throw_adhoc(tc, "MVMArray: push expected num register");
-            break;
-        default:
-            break;
-    }
+     * leaves the array as it was: one compare against the kind the slot
+     * type takes, so the hot path has a single dispatch on the slot type
+     * (the store below). A slot type without an entry is not checked and
+     * is refused by the store, as before. */
+    if (slot_type < sizeof(push_register_kinds) / sizeof(push_register_kinds[0])
+            && kind != push_register_kinds[slot_type].kind)
+        MVM_exception_throw_adhoc(tc, "MVMArray: push expected %s register",
+            push_register_kinds[slot_type].name);
     /* the exposed slot is written below; the register kind was checked above */
     set_size_internal_caller_writes(tc, body, body->elems + 1, repr_data);
-    switch (repr_data->slot_type) {
+    switch (slot_type) {
         case MVM_ARRAY_OBJ:
             MVM_ASSIGN_REF(tc, &(root->header), body->slots.o[body->start + body->elems - 1], value.o);
             break;
