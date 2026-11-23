@@ -3,8 +3,9 @@
 #
 # Drives every operation of src/6model/reprs/VMArray.c over every slot kind
 # that has storage (OBJ, STR, I64, I32, I16, I8, U64, U32, U16, U8, N64, N32)
-# and over the six kinds that have none (U4, U2, U1, I4, I2, I1), with fixed
-# inputs. Every output line is
+# and over the six kinds that have none (U4, U2, U1, I4, I2, I1; their compose
+# is refused now, and each of their cases prints that), with fixed inputs.
+# Every output line is
 #     <case name>: <result>
 # and a caught exception prints
 #     <case name>: DIED <message>
@@ -955,51 +956,60 @@ sub cross_splices() {
     t('cross.literal.list_s', { d(kind_named('str'), nqp::list_s('a', 'b')) ~ ' ' ~ d(kind_named('str'), nqp::list_s()) });
 }
 
-# The kinds without storage: an element type of 4, 2 or 1 bits composes to a
+# The kinds without storage: an element type of 4, 2 or 1 bits composed to a
 # slot kind with an element size of zero, and every arm that switches on the
-# slot kind takes its default.
+# slot kind took its default. Compose now refuses such an element type
+# ("Cannot compose an array of N-bit integers, ..."). The compose is made in
+# each case, inside its t(), until one succeeds (odd_array), so that each
+# case prints the compose message and the program goes on; a build whose
+# compose accepts the type makes one array and runs the cases on it in turn.
 sub odd_kinds() {
     for (4, 2, 1) -> $bits {
         for (0, 1) -> $unsigned {
             my $n := ($unsigned ?? 'u' !! 'i') ~ $bits;
-            my $ty := arrtype(inttype($bits, $unsigned));
-            my $a := nqp::create($ty);
-            t("$n.odd.elems",      { ~nqp::elems($a) });
-            t("$n.odd.atpos_i",    { ~nqp::atpos_i($a, 0) });
-            t("$n.odd.atpos_u",    { my uint $u := nqp::atpos_u($a, 0); my int $s := $u; ~$s });
-            t("$n.odd.atpos_o",    { ~nqp::isnull(nqp::atpos($a, 0)) });
-            t("$n.odd.atpos_n",    { ~nqp::atpos_n($a, 0) });
-            t("$n.odd.atpos_s",    { nqp::atpos_s($a, 0) });
-            t("$n.odd.atpos.oob",  { ~nqp::atpos_i($a, -1) });
-            t("$n.odd.bindpos_i",  { nqp::bindpos_i($a, 0, 1); ~nqp::elems($a) });
-            t("$n.odd.bindpos.again", { nqp::bindpos_i($a, 3, 1); ~nqp::elems($a) });
-            t("$n.odd.bindpos.oob", { nqp::bindpos_i($a, -1, 1); ~nqp::elems($a) });
-            t("$n.odd.push_i",     { nqp::push_i($a, 1); ~nqp::elems($a) });
-            t("$n.odd.push_o",     { nqp::push($a, 'x'); ~nqp::elems($a) });
-            t("$n.odd.pop_i",      { ~nqp::pop_i($a) });
-            t("$n.odd.shift_i",    { ~nqp::shift_i($a) });
-            t("$n.odd.unshift_i",  { nqp::unshift_i($a, 1); ~nqp::elems($a) });
-            t("$n.odd.setelems.0", { nqp::setelems($a, 0); ~nqp::elems($a) });
-            t("$n.odd.setelems.3", { nqp::setelems($a, 3); ~nqp::elems($a) });
-            t("$n.odd.setelems.limit", { nqp::setelems($a, nqp::bitshiftl_i(1, 63) + 1); ~nqp::elems($a) });
-            t("$n.odd.setelems.-1", { nqp::setelems($a, -1); ~nqp::elems($a) });
-            t("$n.odd.splice.empty", { nqp::splice($a, nqp::list_i(), 0, 0); ~nqp::elems($a) });
-            t("$n.odd.splice.delete", { nqp::splice($a, nqp::list_i(), 0, 2); ~nqp::elems($a) });
-            t("$n.odd.splice.insert", { nqp::splice($a, nqp::list_i(1), 0, 0); ~nqp::elems($a) });
-            t("$n.odd.splice.self", { nqp::splice($a, $a, 0, 0); ~nqp::elems($a) });
-            t("$n.odd.slice",      { ~nqp::elems(nqp::slice($a, 0, 0)) });
-            t("$n.odd.clone",      { ~nqp::elems(nqp::clone($a)) });
-            t("$n.odd.writeint",   { nqp::writeint($a, 0, 1, 1); ~nqp::elems($a) });
-            t("$n.odd.readint",    { ~nqp::readint($a, 0, 1) });
-            t("$n.odd.join",       { '[' ~ nqp::join(',', $a) ~ ']' });
-            t("$n.odd.iterator",   { my $it := nqp::iterator($a); ~nqp::istrue($it) });
-            t("$n.odd.flatten",    { flat_args(|$a) });
-            t("$n.odd.existspos",  { ~nqp::existspos($a, 0) });
-            t("$n.odd.dimensions", { my $dims := nqp::dimensions($a); nqp::elems($dims) ~ ' ' ~ nqp::atpos_i($dims, 0) });
-            t("$n.odd.setdimensions", { nqp::setdimensions($a, nqp::list_i(2)); ~nqp::elems($a) });
-            t("$n.odd.atposnd",    { ~nqp::atposnd_i($a, nqp::list_i(0)) });
-            t("$n.odd.istrue",     { ~nqp::istrue($a) });
-            t("$n.odd.elems.end",  { ~nqp::elems($a) });
+            my $a := nqp::null();
+            sub odd_array() {
+                $a := nqp::create(arrtype(inttype($bits, $unsigned))) if nqp::isnull($a);
+                $a
+            }
+            sub ot($name, &code) { t($name, { code(odd_array()) }) }
+            t("$n.odd.compose", { odd_array(); 'composed' });
+            ot("$n.odd.elems",      -> $a { ~nqp::elems($a) });
+            ot("$n.odd.atpos_i",    -> $a { ~nqp::atpos_i($a, 0) });
+            ot("$n.odd.atpos_u",    -> $a { my uint $u := nqp::atpos_u($a, 0); my int $s := $u; ~$s });
+            ot("$n.odd.atpos_o",    -> $a { ~nqp::isnull(nqp::atpos($a, 0)) });
+            ot("$n.odd.atpos_n",    -> $a { ~nqp::atpos_n($a, 0) });
+            ot("$n.odd.atpos_s",    -> $a { nqp::atpos_s($a, 0) });
+            ot("$n.odd.atpos.oob",  -> $a { ~nqp::atpos_i($a, -1) });
+            ot("$n.odd.bindpos_i",  -> $a { nqp::bindpos_i($a, 0, 1); ~nqp::elems($a) });
+            ot("$n.odd.bindpos.again", -> $a { nqp::bindpos_i($a, 3, 1); ~nqp::elems($a) });
+            ot("$n.odd.bindpos.oob", -> $a { nqp::bindpos_i($a, -1, 1); ~nqp::elems($a) });
+            ot("$n.odd.push_i",     -> $a { nqp::push_i($a, 1); ~nqp::elems($a) });
+            ot("$n.odd.push_o",     -> $a { nqp::push($a, 'x'); ~nqp::elems($a) });
+            ot("$n.odd.pop_i",      -> $a { ~nqp::pop_i($a) });
+            ot("$n.odd.shift_i",    -> $a { ~nqp::shift_i($a) });
+            ot("$n.odd.unshift_i",  -> $a { nqp::unshift_i($a, 1); ~nqp::elems($a) });
+            ot("$n.odd.setelems.0", -> $a { nqp::setelems($a, 0); ~nqp::elems($a) });
+            ot("$n.odd.setelems.3", -> $a { nqp::setelems($a, 3); ~nqp::elems($a) });
+            ot("$n.odd.setelems.limit", -> $a { nqp::setelems($a, nqp::bitshiftl_i(1, 63) + 1); ~nqp::elems($a) });
+            ot("$n.odd.setelems.-1", -> $a { nqp::setelems($a, -1); ~nqp::elems($a) });
+            ot("$n.odd.splice.empty", -> $a { nqp::splice($a, nqp::list_i(), 0, 0); ~nqp::elems($a) });
+            ot("$n.odd.splice.delete", -> $a { nqp::splice($a, nqp::list_i(), 0, 2); ~nqp::elems($a) });
+            ot("$n.odd.splice.insert", -> $a { nqp::splice($a, nqp::list_i(1), 0, 0); ~nqp::elems($a) });
+            ot("$n.odd.splice.self", -> $a { nqp::splice($a, $a, 0, 0); ~nqp::elems($a) });
+            ot("$n.odd.slice",      -> $a { ~nqp::elems(nqp::slice($a, 0, 0)) });
+            ot("$n.odd.clone",      -> $a { ~nqp::elems(nqp::clone($a)) });
+            ot("$n.odd.writeint",   -> $a { nqp::writeint($a, 0, 1, 1); ~nqp::elems($a) });
+            ot("$n.odd.readint",    -> $a { ~nqp::readint($a, 0, 1) });
+            ot("$n.odd.join",       -> $a { '[' ~ nqp::join(',', $a) ~ ']' });
+            ot("$n.odd.iterator",   -> $a { my $it := nqp::iterator($a); ~nqp::istrue($it) });
+            ot("$n.odd.flatten",    -> $a { flat_args(|$a) });
+            ot("$n.odd.existspos",  -> $a { ~nqp::existspos($a, 0) });
+            ot("$n.odd.dimensions", -> $a { my $dims := nqp::dimensions($a); nqp::elems($dims) ~ ' ' ~ nqp::atpos_i($dims, 0) });
+            ot("$n.odd.setdimensions", -> $a { nqp::setdimensions($a, nqp::list_i(2)); ~nqp::elems($a) });
+            ot("$n.odd.atposnd",    -> $a { ~nqp::atposnd_i($a, nqp::list_i(0)) });
+            ot("$n.odd.istrue",     -> $a { ~nqp::istrue($a) });
+            ot("$n.odd.elems.end",  -> $a { ~nqp::elems($a) });
         }
     }
     # What compose accepts and rejects as an element type.
@@ -1038,7 +1048,7 @@ sub odd_kinds() {
 # An array type composed for the first time while an array of it is alive
 # (made as an object array, the kind of a type not yet composed): the array
 # keeps its elements and storage and gets the new slot kind. Composing it
-# with a 4-bit or 1-bit element type (no storage, element size zero) is the
+# with a 4-bit or 1-bit element type (no storage, element size zero) was the
 # one way left to hold a non-empty array of a kind without storage, and so
 # the one way into the default arms of bind_pos, push, pop, shift, unshift
 # and serialize. (Until upstream 40b448381 an int8 array type composed a
@@ -1046,6 +1056,8 @@ sub odd_kinds() {
 # Nothing here reads or writes a slot: with an element size of zero every
 # copy is of zero bytes, and a splice that would copy elements into or out of
 # such an array is refused (upstream 98a84053a): late.*.splice.* below.
+# Compose now refuses such an element type; the compose is made inside each
+# case's t() (mkre), so every <kind>.late.* case prints the compose message.
 # One element of the kind named $kn ("u4": none) into $a, and how $a's
 # first element reads as that kind.
 sub put_one($kn, $a) {
@@ -1167,6 +1179,7 @@ sub recomposed() {
 }
 # Serializing a non-empty array of a kind without storage: the default arm of
 # serialize. Run last: the serializer does not clean up after an exception.
+# (The compose inside the case is refused now and prints its message first.)
 sub recomposed_serialize() {
     t('u4.late.serialize', {
         my $ty := nqp::newtype(nqp::null(), 'VMArray');

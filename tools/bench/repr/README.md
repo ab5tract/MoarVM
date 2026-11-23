@@ -11,7 +11,7 @@ coverage reached and the cases left out are recorded in
 
 | File | What it is |
 |---|---|
-| `vmarray-diff.nqp` | The nqp half of the differential program. Twelve slot kinds with storage (OBJ, STR, I64, I32, I16, I8, U64, U32, U16, U8, N64, N32; the sized ones made with `nqp::newtype(..., 'VMArray')` and `nqp::composetype`), each through: `atpos`/`bindpos`/`push`/`pop`/`shift`/`unshift`/`setelems`/`elems`, growth through every branch of the policy and the size limit, `splice` (insert, delete, replace, from another kind, from itself), `slice`, `clone`, the multi-dimensional ops, `writeint`/`readint`/`writenum`/`readnum` at every size and endianness, every typed op with every register kind (the mismatches, and the state they leave), the integer and num boundary values, iteration, argument flattening, `join`, `existspos`. Then the six kinds without storage (4-, 2- and 1-bit element types), arrays whose type is composed for the first time while they have elements (and the refused second composes), the cases the cfix fixes made drivable (`cfix.*`), the collector's view (`nqp::force_gc`), hot loops, and megamorphic subs that reach the `MVM_VMArray_at_pos_*` entry points from compiled code. About 10,000 lines of output. |
+| `vmarray-diff.nqp` | The nqp half of the differential program. Twelve slot kinds with storage (OBJ, STR, I64, I32, I16, I8, U64, U32, U16, U8, N64, N32; the sized ones made with `nqp::newtype(..., 'VMArray')` and `nqp::composetype`), each through: `atpos`/`bindpos`/`push`/`pop`/`shift`/`unshift`/`setelems`/`elems`, growth through every branch of the policy and the size limit, `splice` (insert, delete, replace, from another kind, from itself), `slice`, `clone`, the multi-dimensional ops, `writeint`/`readint`/`writenum`/`readnum` at every size and endianness, every typed op with every register kind (the mismatches, and the state they leave), the integer and num boundary values, iteration, argument flattening, `join`, `existspos`. Then the six kinds without storage (4-, 2- and 1-bit element types; their compose is refused now and each of their cases prints the message), arrays whose type is composed for the first time while they have elements (and the refused second composes), the cases the cfix fixes made drivable (`cfix.*`), the collector's view (`nqp::force_gc`), hot loops, and megamorphic subs that reach the `MVM_VMArray_at_pos_*` entry points from compiled code. About 10,000 lines of output. |
 | `vmarray-diff.raku` | The Raku half: what nqp cannot reach. `nqp::atposref_*` and `nqp::multidimref_*` (native references), the atomic operations on a position (`nqp::cas_i`, `nqp::atomicload_i`, ... and the `⚛` operators on an `atomicint` array), and the arrays as Rakudo uses them: `array[int8]` to `array[uint64]`, `array[num32]`, `array[num64]`, `array[str]`, `buf8` to `buf64`, `blob8` to `blob64` (with every `read-*`/`write-*` method), and the reified `IterationBuffer` inside an `Array`. About 2,500 lines. |
 | `vmarray-serial.nqp` | The serialization record: one serialization context per case, an empty, a 3-element, a shifted and a 10,000-element array of each of 16 kinds, printed as hex (`<case>.blob`), with the string heap (`<case>.strings`) and the array as deserialized in the same process (`<case>.roundtrip`). `--read=FILE` deserializes the blobs in another run's output and prints `<case>.read` lines; `sed -n 's/\.roundtrip: /.read: /p' FILE` is what a correct reader prints. |
 | `vmarray-devirt.nqp` | Ten lines of output for one purpose: the "Index out of bounds" errors of `vmarray_at_pos_int64` and `vmarray_bind_pos_int64`, the two functions the JIT calls directly. Only this program's shape was found to reach them (see its header); do not reshape it without measuring again. |
@@ -110,3 +110,16 @@ splices and `writeint`); `recomposed.i8.u8` and `recomposed.i64.n64` are
 replaced by `recomposed.refused.<from>.<to>` (every pair of nine element
 kinds: the message, and the live and a new array used as the old kind) and
 `recomposed.same.kind`; `u4.recomposed.serialize` is `u4.late.serialize`.
+
+Since the open-bugs fixes (traces/llm/bench/ob-fixes.md, "K and M"), compose
+refuses an integer element type of fewer than 8 bits: "MVMArray: Cannot
+compose an array of N-bit integers, element types need at least 8 bits". No
+array of a kind without storage can be made any more. The cases above that
+made one keep their names and now print that message: in `vmarray-diff.nqp`
+the `<kind>.odd.*` cases (the compose is made inside each case until one
+succeeds, plus a new `<kind>.odd.compose` line), the `<kind>.late.*` cases,
+`u4.late.serialize` and the `recomposed.refused.*` pairs with `u4`; in
+`vmarray-serial.nqp` the `u4.0` case, whose type is now made inside the
+case's `try` (blob line `DIED <message>`, roundtrip and read `DIED no blob`).
+The recompose refusal names a type without a debug name `<anon>` (it printed
+`Type  is`).

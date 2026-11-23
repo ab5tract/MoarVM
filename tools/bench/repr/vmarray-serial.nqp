@@ -7,8 +7,9 @@
 # nqp::list_s) and of every typed kind made with nqp::newtype(..., 'VMArray')
 # and nqp::composetype with an 'array' hash naming a sized P6int or P6num
 # element type (int and uint of 8, 16, 32 and 64 bits, num of 32 and 64, and
-# str), plus an empty array of a 4-bit element type, which serializes and
-# then fails to deserialize.
+# str), plus an empty array of a 4-bit element type, which serialized and
+# then failed to deserialize; its compose is refused now, and the case prints
+# that message as its blob.
 #
 # Without arguments it prints, per case,
 #     <case>.blob: <the serialized bytes as hex>
@@ -251,11 +252,12 @@ sub strings_from(str $line) {
 sub write_case(str $kind, $type, str $size) {
     my str $case := $kind ~ '.' ~ $size;
     my str $cls := cls_of($kind);
-    $type := $type() if nqp::isinvokable($type);
     my $r;
     my str $hex := '';
     my @sh := nqp::list_s();
     try {
+        # The type is made inside the try: a refused compose is a DIED line.
+        $type := $type() if nqp::isinvokable($type);
         my $a := build($type, $cls, $size);
         my $sc := nqp::createsc('VA_SERIAL_' ~ $case ~ '_IN');
         nqp::scsetobj($sc, 0, $a);
@@ -297,8 +299,9 @@ sub write_all() {
     }
     # Last, because a failed deserialization is not something to run more
     # cases after: an element type of 4 bits has no storage, the empty array
-    # serializes, and deserialize takes its default arm.
-    write_case('u4', arrtype(inttype(4, 1)), '0');
+    # serialized, and deserialize took its default arm. Compose refuses that
+    # element type now: the blob line is the compose message.
+    write_case('u4', { arrtype(inttype(4, 1)) }, '0');
     say('done: 1');
 }
 
