@@ -46,11 +46,21 @@ void MVM_unicode_normalize_codepoints(MVMThreadContext *tc, const MVMObject *in,
     assert_codepoint_array(tc, in, "Normalization input must be native array of 32-bit integers");
     assert_codepoint_array(tc, out, "Normalization output must be native array of 32-bit integers");
 
-    /* Get input array; if it's empty, we're done already. */
+    /* Get input array; if it's empty, the result is empty. */
     input       = (MVMCodepoint *)((MVMArray *)in)->body.slots.u32 + ((MVMArray *)in)->body.start;
     input_codes = ((MVMArray *)in)->body.elems;
-    if (input_codes == 0)
+    if (input_codes == 0) {
+        /* The output is replaced by the result, as below: free its slots
+         * and leave it empty, with no storage (ssize 0 elements). */
+        MVMArrayBody *empty_out_body = &((MVMArray *)out)->body;
+        if (empty_out_body->slots.any)
+            MVM_free(empty_out_body->slots.any);
+        empty_out_body->slots.any = NULL;
+        empty_out_body->start     = 0;
+        empty_out_body->elems     = 0;
+        empty_out_body->ssize     = 0;
         return;
+    }
 
     /* Guess output size based on input size. */
     result_alloc = input_codes;
