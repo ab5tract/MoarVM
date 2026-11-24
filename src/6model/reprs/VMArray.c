@@ -488,7 +488,7 @@ static void set_size_internal_with(MVMThreadContext *tc, MVMArrayBody *body, MVM
         if (ssize < 8) ssize = 8;
     }
     else {
-        ssize = (n + 0x1000) & ~0xfffUL;
+        ssize = (n + 0x1000) & ~(MVMuint64)0xfff;
         /* a rounded size below n cannot hold the array (e.g. the addition
          * wrapped, for n within 4096 of 2**64): refuse it, as a size over
          * the limit below is */
