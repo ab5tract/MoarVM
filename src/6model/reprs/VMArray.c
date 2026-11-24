@@ -417,14 +417,32 @@ static MVMuint64 slot_budget(size_t elem_size) {
 
 /* Gives the body n elements. zero_exposed_slots says whether a growth
  * within the storage zeroes the slots it exposes; set_size_internal (the
- * default) does, set_size_internal_caller_writes does not (see there). */
+ * default) does, set_size_internal_caller_writes does not (see there).
+ *
+ * The invariant: only the slots of the window [start, start + elems) are
+ * known; every other slot may hold non-zero bytes. Below start: the slots
+ * a shift leaves, and those asplice's offset-0 adjustment moves start
+ * past. Past the window: the spare room of a buffer adopted from outside
+ * (normalize.c, the process and socket reads) and the slots asplice's
+ * offset-0 reset leaves (OB21). So every growth zeroes each slot it brings
+ * into the window, or leaves it to a caller that writes it:
+ * - the move to start 0 zeroes the slots the old window vacated (old elems
+ *   to old start + elems), so with the moved elements everything below the
+ *   old window's end is written;
+ * - growth within the storage zeroes from the old window's end to the new
+ *   window's end (unless the caller writes those slots);
+ * - a reallocation zeroes from the old window's end to the new ssize. It
+ *   runs with start 0: after the move, or because start was 0 (start > 0
+ *   with n + start <= ssize stays within the storage, and an n + start that
+ *   wraps is over the size limit and throws before anything changes), so
+ *   that end is an absolute slot index. */
 static void set_size_internal_with(MVMThreadContext *tc, MVMArrayBody *body, MVMuint64 n, MVMArrayREPRData *repr_data, MVMuint8 zero_exposed_slots) {
     MVMuint64   elems = body->elems;
     MVMuint64   start = body->start;
     MVMuint64   ssize = body->ssize;
     void       *slots = body->slots.any;
-    /* the first slot past the elements, from which growth within the
-     * storage zeroes the slots it exposes (below) */
+    /* the first slot past the elements, from which a growth zeroes the
+     * slots it exposes (below) */
     MVMuint64 const old_window_end = start + elems;
 
     if (n == elems)
@@ -440,7 +458,6 @@ static void set_size_internal_with(MVMThreadContext *tc, MVMArrayBody *body, MVM
         body->start = 0;
         /* fill out any unused slots with NULL pointers or zero values */
         zero_slots(tc, body, elems, start+elems, repr_data->slot_type);
-        elems = ssize; /* we'll use this as a point to clear from later */
     }
     else if (n < elems) {
         /* we're downsizing; clear off extra slots */
@@ -490,9 +507,12 @@ static void set_size_internal_with(MVMThreadContext *tc, MVMArrayBody *body, MVM
             ? MVM_realloc(slots, ssize * repr_data->elem_size)
             : MVM_malloc(ssize * repr_data->elem_size);
 
-    /* fill out any unused slots with NULL pointers or zero values */
+    /* fill out any unused slots with NULL pointers or zero values, from the
+     * old window's end: after a move to start 0 the slots between it and the
+     * old ssize were never zeroed (the old code cleared from the old ssize
+     * there and so brought them into the window) */
     body->slots.any = slots;
-    zero_slots(tc, body, elems, ssize, repr_data->slot_type);
+    zero_slots(tc, body, old_window_end, ssize, repr_data->slot_type);
 
     body->ssize = ssize;
     /* set elems last so no thread tries to access slots before they are available */
@@ -505,7 +525,10 @@ static void set_size_internal(MVMThreadContext *tc, MVMArrayBody *body, MVMuint6
 
 /* set_size_internal for a caller that writes every slot a growth within
  * the storage exposes before it can return or throw (push, unshift): those
- * slots are not zeroed first. Zeroing them cost push 14-37 % in
+ * slots are not zeroed first. That holds because area K leaves no array of
+ * a slot type without storage (12-17): for those, push's store and
+ * unshift's zero_slots would throw after the growth, though they have no
+ * bytes to expose either. Zeroing them cost push 14-37 % in
  * tools/bench/repr/vmarray-push-bench.nqp. A reallocation still zeroes the
  * new room. */
 static void set_size_internal_caller_writes(MVMThreadContext *tc, MVMArrayBody *body, MVMuint64 n, MVMArrayREPRData *repr_data) {
