@@ -1664,17 +1664,26 @@ fn registerKindAccepted(accepted_kinds: []const u16, register_kind: u16) bool {
     return std.mem.findScalar(u16, accepted_kinds, register_kind) != null;
 }
 
-fn pushWithKind(tc: *c.MVMThreadContext, array: A, register_kind: u16) void {
-    E.push(tc, array.st(), array.o, array.body(), std.mem.zeroes(Reg), register_kind);
+/// push with `register_kind`, through the Zig code or through the
+/// library's table (the C REPR under -Dzig-reprs=false).
+fn pushWithKind(tc: *c.MVMThreadContext, array: A, register_kind: u16, through_library: bool) void {
+    const push = if (through_library) array.st().*.REPR.*.pos_funcs.push.? else &E.push;
+    push(tc, array.st(), array.o, array.body(), std.mem.zeroes(Reg), register_kind);
 }
 
-fn bindWithKind(tc: *c.MVMThreadContext, array: A, index: i64, register_kind: u16) void {
-    E.bindPos(tc, array.st(), array.o, array.body(), index, std.mem.zeroes(Reg), register_kind);
+/// bind_pos with `register_kind`, through the Zig code or through the
+/// library's table.
+fn bindWithKind(tc: *c.MVMThreadContext, array: A, index: i64, register_kind: u16, through_library: bool) void {
+    const bind_pos = if (through_library) array.st().*.REPR.*.pos_funcs.bind_pos.? else &E.bindPos;
+    bind_pos(tc, array.st(), array.o, array.body(), index, std.mem.zeroes(Reg), register_kind);
 }
 
 test "a rejected push leaves the array as it was" {
     // ob-repro/OB7-rejected-push.nqp: the C grew the array by one element
-    // before the kind check (row 17a); now the check comes first.
+    // before the kind check (row 17a); now the check comes first. Each case
+    // runs through E and through the library's table. The refused kinds
+    // include a uint64 register into every integer kind (push takes int64
+    // only), which only the C API can pass.
     var vm: Vm = undefined;
     vm.boot();
     defer vm.deinit();
@@ -1690,12 +1699,14 @@ test "a rejected push leaves the array as it was" {
         const roots = moar.rootN(tc, .{ &roomy.o, &full.o });
         defer roots.pop(tc);
         try expectEqual(@as(u64, 8), full.body().ssize);
-        for (all_register_kinds) |register_kind| {
-            if (registerKindAccepted(kind_info.stack_reg_kinds, register_kind)) continue;
-            for ([_]A{ roomy, full }) |array| {
-                const state_before = stateOf(&state_buffer, array, kind);
-                const result = try childThrow(pushWithKind, .{ tc, array, register_kind }, array.body(), kind_info.elem_size);
-                try expectThrew(&result, comptime elements.kindMessage(.push, kind), state_before);
+        for ([_]bool{ false, true }) |through_library| {
+            for (all_register_kinds) |register_kind| {
+                if (registerKindAccepted(kind_info.stack_reg_kinds, register_kind)) continue;
+                for ([_]A{ roomy, full }) |array| {
+                    const state_before = stateOf(&state_buffer, array, kind);
+                    const result = try childThrow(pushWithKind, .{ tc, array, register_kind, through_library }, array.body(), kind_info.elem_size);
+                    try expectThrew(&result, comptime elements.kindMessage(.push, kind), state_before);
+                }
             }
         }
         try expectSamples(&vm, roomy, kind, &.{ 0, 1, 2 });
@@ -1705,7 +1716,8 @@ test "a rejected push leaves the array as it was" {
 test "a rejected bind_pos leaves the array as it was" {
     // ob-repro/OB7-rejected-bindpos.nqp: the C grew the array to
     // `index + 1` before the kind check (row 15a); now the check comes
-    // first, past the end and inside alike.
+    // first, past the end and inside alike. Each case runs through E and
+    // through the library's table.
     var vm: Vm = undefined;
     vm.boot();
     defer vm.deinit();
@@ -1718,12 +1730,14 @@ test "a rejected bind_pos leaves the array as it was" {
         const array_root = moar.root(tc, &array.o);
         defer array_root.pop(tc);
         const past_end_index: i64 = @intCast(array.elems() + 3);
-        for (all_register_kinds) |register_kind| {
-            if (registerKindAccepted(kind_info.reg_kinds, register_kind)) continue;
-            for ([_]i64{ past_end_index, 2 }) |index| {
-                const state_before = stateOf(&state_buffer, array, kind);
-                const result = try childThrow(bindWithKind, .{ tc, array, index, register_kind }, array.body(), kind_info.elem_size);
-                try expectThrew(&result, comptime elements.kindMessage(.bindpos, kind), state_before);
+        for ([_]bool{ false, true }) |through_library| {
+            for (all_register_kinds) |register_kind| {
+                if (registerKindAccepted(kind_info.reg_kinds, register_kind)) continue;
+                for ([_]i64{ past_end_index, 2 }) |index| {
+                    const state_before = stateOf(&state_buffer, array, kind);
+                    const result = try childThrow(bindWithKind, .{ tc, array, index, register_kind, through_library }, array.body(), kind_info.elem_size);
+                    try expectThrew(&result, comptime elements.kindMessage(.bindpos, kind), state_before);
+                }
             }
         }
         try expectSamples(&vm, array, kind, &.{ 0, 1, 2, 3, 4 });
@@ -1746,9 +1760,9 @@ test "bind_pos with a negative index and the wrong kind" {
         const array_root = moar.root(tc, &array.o);
         defer array_root.pop(tc);
         const state_before = stateOf(&state_buffer, array, kind);
-        const resolved_result = try childThrow(bindWithKind, .{ tc, array, -1, refusedStackKind(kind) }, array.body(), kind_info.elem_size);
+        const resolved_result = try childThrow(bindWithKind, .{ tc, array, -1, refusedStackKind(kind), false }, array.body(), kind_info.elem_size);
         try expectThrew(&resolved_result, comptime elements.kindMessage(.bindpos, kind), state_before);
-        const negative_result = try childThrow(bindWithKind, .{ tc, array, -5, refusedStackKind(kind) }, array.body(), kind_info.elem_size);
+        const negative_result = try childThrow(bindWithKind, .{ tc, array, -5, refusedStackKind(kind), false }, array.body(), kind_info.elem_size);
         try expectThrew(&negative_result, "MVMArray: Index out of bounds", state_before);
     }
 }
