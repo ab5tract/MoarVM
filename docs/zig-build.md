@@ -761,12 +761,34 @@ splice from a non-VMArray source, into or out of a kind without storage or
 between kinds whose registers would be reinterpreted, `read_buf`/`write_buf`
 past the elements or at wrapping offsets, `write_buf` on a kind without
 storage and recomposing a type to another element kind are refused with the
-C's messages; a rejected `pop` or `unshift` leaves the array as it was). The
-one deliberate difference left is the allocator rule below: where the C
-asks its allocator for zero bytes for one of the six kinds without storage,
-the Zig array keeps `slots` NULL. `tools/bench/repr/diff.sh` of the two
-switch settings exits 0 (no differing line); its list of lines undefined in
-C (`undefined-lines.txt`) is empty since the self-splice fixes.
+C's messages; a rejected `pop` or `unshift` leaves the array as it was),
+and the fixes of `traces/llm/bench/ob-fixes.md`, made in C and Zig
+together:
+
+- an array of integers narrower than 8 bits is refused at compose
+  (`MVMArray: Cannot compose an array of 4-bit integers, element types
+  need at least 8 bits`), and so is a serialized type naming one; the six
+  kinds without storage (`U4` ... `I1`) still have their constants and
+  their `default:` arms, but no array of them can exist;
+- a type object as the source of a splice or a slice is refused;
+- a rejected `push` or `bind_pos` leaves the array as it was;
+- `write_buf` grows by whole elements;
+- deserialize checks the element count before it allocates;
+- a hole popped or shifted from an object array is `VMNull`, as from
+  `at_pos`;
+- growth never exposes a slot the array did not write or zero.
+
+The one deliberate difference, the allocator rule below (where the C asks
+its allocator for zero bytes for a kind without storage, the Zig array
+keeps `slots` NULL), can no longer be observed, since no such array can be
+made. A gap remains at first compose (`cfix-open-bugs.md` OB11). #2081
+refuses a second compose to another element kind. But a type made with
+`nqp::newtype`, given instances, and only then composed for the first
+time, to `str` or a native kind, reinterprets the instances' object slots.
+That is undefined; neither array guards it. `tools/bench/repr/diff.sh` of
+the two switch settings exits 0 (no differing line). Its list of lines
+undefined in C (`undefined-lines.txt`) is empty since the self-splice
+fixes.
 
 ### How a REPR declares itself
 
@@ -916,7 +938,9 @@ pub inline fn dispatch(slot_type: u8, comptime f: anytype, args: anytype, compti
 ```
 
 `otherwise` says at each call site what the C's `default:` arm does for the
-six kinds without storage (`U4` ... `I1`, listed once in `unstored`).
+six kinds without storage (`U4` ... `I1`, listed once in `unstored`). Those
+arms are unreachable since compose refuses element types narrower than 8
+bits. They stay, so that the dispatch stays total.
 
 Adding a stored kind. The stored kinds must be a dense prefix of the
 `MVM_ARRAY_*` values: `dispatch`'s arm is `inline 0...kinds.len - 1`, the
