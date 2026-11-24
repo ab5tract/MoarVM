@@ -160,5 +160,9 @@ past elems (normalizecodes, the socket and process reads) or the slots a
 splice at offset 0 that removes every element leaves behind came back:
 `ob.adopted.setelems.normalizecodes` (and `.encode`, which reallocates, a
 control), `ob.splice.clear.setelems.<kind>` and
-`ob.splice.clear.bindpos.<kind>`. The C array printed the old elements
-there, so these cases were not driven before.
+`ob.splice.clear.bindpos.<kind>`, and with a push and a shift before a
+growth past ssize (the move to start 0 plus a reallocation, which zeroed
+the new room only from the old ssize until Task 5's fix round 1)
+`ob.splice.clear.shift.setelems.<kind>` and
+`ob.splice.clear.shift.bindpos.<kind>`. The C array printed the old
+elements there, so these cases were not driven before.

@@ -1695,6 +1695,25 @@ sub ob_cases() {
             put($kind, $array, 4, 7);
             d($kind, $array)
         });
+        # The same, then a push and a shift (start 1, elems 0) and a growth
+        # past ssize: the move to start 0 plus the reallocation
+        # (Z-shift-realloc.nqp; Task 5 fix round 1).
+        t("ob.splice.clear.shift.setelems.$kind_name", {
+            my $array := fill($kind, 4);
+            nqp::splice($array, mk($kind), 0, 4);
+            psh($kind, $array, 5);
+            shf($kind, $array);
+            nqp::setelems($array, 20);
+            d($kind, $array)
+        });
+        t("ob.splice.clear.shift.bindpos.$kind_name", {
+            my $array := fill($kind, 4);
+            nqp::splice($array, mk($kind), 0, 4);
+            psh($kind, $array, 5);
+            shf($kind, $array);
+            put($kind, $array, 19, 7);
+            d($kind, $array)
+        });
     }
 }
 
