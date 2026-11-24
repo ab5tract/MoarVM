@@ -90,7 +90,22 @@ pub fn Storage(comptime Source: type) type {
         ///   splice at offset 0 left may hold old bytes; after the move the
         ///   slots below the old window's end are zeroed already); set
         ///   `elems`, done (`ssize` never shrinks).
-        /// - else `grow`.
+        /// - else `grow`, which zeroes from the old window's end (the old
+        ///   `start + elems`) to the new `ssize`.
+        ///
+        /// The invariant (as the C's `set_size_internal_with`): only the
+        /// window's slots are known; below `start` (a shift's slot, asplice's
+        /// offset-0 adjustment) and past the window (an adopted buffer's
+        /// spare room, asplice's offset-0 reset, OB21) slots may hold
+        /// non-zero bytes. Every growth zeroes each slot it brings into the
+        /// window, or leaves it to a caller that writes it: the move zeroes
+        /// what the old window vacated, so everything below the old window's
+        /// end is then written; growth within the storage zeroes from the old
+        /// window's end to the new one; `grow` from the old window's end to
+        /// the new `ssize`. `grow` runs with `start == 0`: after the move, or
+        /// because `start` was 0 (`start > 0` with `n + start <= ssize` stays
+        /// within the storage; an `n + start` that wraps is over the size
+        /// limit and throws before anything changes).
         /// The zeroing throws "MVMArray: Unhandled slot type" for a kind
         /// without storage, as `zero_slots` does.
         ///
@@ -107,7 +122,10 @@ pub fn Storage(comptime Source: type) type {
         /// `setSize` for a caller that writes every slot a growth within
         /// the storage exposes before it can return or throw (push,
         /// unshift): those slots are not zeroed first, as the C's
-        /// `set_size_internal_caller_writes`. Zeroing them cost push 14-37 %
+        /// `set_size_internal_caller_writes`. That holds because area K
+        /// leaves no array of a slot type without storage: for those, push's
+        /// store and unshift's `zeroSlots` would throw after the growth
+        /// (though they have no bytes to expose). Zeroing them cost push 14-37 %
         /// in tools/bench/repr/vmarray-push-bench.nqp. `grow` still zeroes
         /// the new room.
         pub fn setSizeCallerWrites(tc: *c.MVMThreadContext, body: *c.MVMArrayBody, n: u64, repr_data: ?*const c.MVMArrayREPRData) void {
@@ -121,14 +139,11 @@ pub fn Storage(comptime Source: type) type {
             const elems = body.elems;
             const start = body.start;
             const ssize = body.ssize;
-            // The first slot past the elements, from which growth within the
-            // storage zeroes the slots it exposes (below).
+            // The first slot past the elements, from which a growth zeroes
+            // the slots it exposes (below, and in `grow`).
             const old_window_end = start +% elems;
             if (n == elems) return;
 
-            // The slot `grow` zeroes from: past the elements, or past the
-            // old storage once a shift has zeroed the slots it vacated.
-            var clear_from = elems;
             if (start > 0 and n +% start > ssize) {
                 if (elems > 0) {
                     const elem_size = derefReprData(repr_data).elem_size;
@@ -147,7 +162,6 @@ pub fn Storage(comptime Source: type) type {
                 // Before the slot-type read, as the C (421, 423).
                 body.start = 0;
                 zeroSlots(tc, body, elems, start +% elems, derefReprData(repr_data).slot_type);
-                clear_from = ssize;
             } else if (n < elems) {
                 zeroSlots(tc, body, n +% start, start +% elems, derefReprData(repr_data).slot_type);
             }
@@ -162,7 +176,10 @@ pub fn Storage(comptime Source: type) type {
                 body.elems = n;
                 return;
             }
-            grow(tc, body, n, clear_from, derefReprData(repr_data));
+            // From the old window's end: after the move the slots between it
+            // and the old ssize were never zeroed (clearing from the old
+            // ssize there brought them into the window).
+            grow(tc, body, n, old_window_end, derefReprData(repr_data));
         }
 
         /// The reallocation of `setSize`, out of line as the slow path. The

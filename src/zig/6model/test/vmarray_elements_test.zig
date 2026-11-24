@@ -2321,7 +2321,10 @@ test "growth within storage zeroes the exposed slots" {
     //   exposed, 6-7 kept;
     // - start 1, elems 2, grow to 8: start + 8 > ssize, so the elements move
     //   to start 0 first; slot 2 was the old window's (the move zeroes it),
-    //   3-7 are exposed.
+    //   3-7 are exposed;
+    // - start 1, elems 2, grow to 9 (fix round 1): the move, then a
+    //   reallocation to 16 slots; slots 2-15 must be zero (the reallocation
+    //   used to zero only from the old ssize, so 3-7 kept their bytes).
     // Slots are absolute indices (start included).
     var vm: Vm = undefined;
     vm.boot();
@@ -2334,11 +2337,13 @@ test "growth within storage zeroes the exposed slots" {
         start_after: u64,
         first_zero_slot: u64,
         end_zero_slot: u64,
+        ssize_after: u64,
     };
     const growth_cases = [_]GrowthCase{
-        .{ .start = 0, .elems = 3, .grow_to = 6, .start_after = 0, .first_zero_slot = 3, .end_zero_slot = 6 },
-        .{ .start = 1, .elems = 2, .grow_to = 5, .start_after = 1, .first_zero_slot = 3, .end_zero_slot = 6 },
-        .{ .start = 1, .elems = 2, .grow_to = 8, .start_after = 0, .first_zero_slot = 2, .end_zero_slot = 8 },
+        .{ .start = 0, .elems = 3, .grow_to = 6, .start_after = 0, .first_zero_slot = 3, .end_zero_slot = 6, .ssize_after = 8 },
+        .{ .start = 1, .elems = 2, .grow_to = 5, .start_after = 1, .first_zero_slot = 3, .end_zero_slot = 6, .ssize_after = 8 },
+        .{ .start = 1, .elems = 2, .grow_to = 8, .start_after = 0, .first_zero_slot = 2, .end_zero_slot = 8, .ssize_after = 8 },
+        .{ .start = 1, .elems = 2, .grow_to = 9, .start_after = 0, .first_zero_slot = 2, .end_zero_slot = 16, .ssize_after = 16 },
     };
     const slot_count = 8;
     const garbage_byte = 0xa5;
@@ -2366,13 +2371,17 @@ test "growth within storage zeroes the exposed slots" {
                 const elems_after = body.elems;
                 const start_after = body.start;
                 const ssize_after = body.ssize;
+                // A reallocation may have moved the slots.
+                const slot_bytes_after: [*]u8 = @ptrCast(body.slots.any.?);
                 var live_bytes_after: [3 * 8]u8 = undefined;
-                @memcpy(live_bytes_after[0..live_byte_count], slot_bytes[start_after * elem_size ..][0..live_byte_count]);
-                const exposed_are_zero = std.mem.allEqual(u8, slot_bytes[growth_case.first_zero_slot * elem_size .. growth_case.end_zero_slot * elem_size], 0);
-                const rest_is_kept = std.mem.allEqual(u8, slot_bytes[growth_case.end_zero_slot * elem_size .. slot_count * elem_size], garbage_byte);
+                @memcpy(live_bytes_after[0..live_byte_count], slot_bytes_after[start_after * elem_size ..][0..live_byte_count]);
+                const exposed_are_zero = ssize_after == growth_case.ssize_after and
+                    std.mem.allEqual(u8, slot_bytes_after[growth_case.first_zero_slot * elem_size .. growth_case.end_zero_slot * elem_size], 0);
+                const rest_is_kept = growth_case.end_zero_slot >= ssize_after or
+                    std.mem.allEqual(u8, slot_bytes_after[growth_case.end_zero_slot * elem_size .. ssize_after * elem_size], garbage_byte);
                 // Clear every slot before any check can return, so that no
                 // garbage pointer of an OBJ or STR array is left to be seen.
-                @memset(slot_bytes[0 .. slot_count * elem_size], 0);
+                @memset(slot_bytes_after[0 .. ssize_after * elem_size], 0);
                 body.start = 0;
                 body.elems = 0;
 
@@ -2380,7 +2389,7 @@ test "growth within storage zeroes the exposed slots" {
                     std.debug.print("kind {s}, library {}, case {}\n", .{ @tagName(kind), through_library, growth_case });
                     return err;
                 };
-                try expectEqual(@as(u64, slot_count), ssize_after);
+                try expectEqual(growth_case.ssize_after, ssize_after);
                 try expectEqual(growth_case.start_after, start_after);
                 try std.testing.expectEqualSlices(u8, live_bytes_before[0..live_byte_count], live_bytes_after[0..live_byte_count]);
                 expect(exposed_are_zero) catch |err| {
@@ -2553,6 +2562,82 @@ test "OB21: a splice at offset 0 removing every element leaves nothing for growt
             setElemsVia(through_library, tc, array, 3);
             for (kinds.slots(.obj, array.body())[0..3]) |slot| try expect(slot == null);
             try expectHoles(&vm, array, .obj, 0, 3);
+        }
+    }
+}
+
+fn collectFully(vm: *Vm) !void {
+    const tc = vm.tc;
+    c.MVM_gc_enter_from_allocator(tc);
+    c.MVM_gc_enter_from_allocator(tc);
+    if (comptime @hasField(c.MVMInstance, "gc_debug_rss_override")) {
+        @atomicStore(c.AO_t, &vm.instance.gc_promoted_bytes_since_last_full, c.MVM_GC_GEN2_THRESHOLD_MINIMUM, .seq_cst);
+        vm.instance.gc_debug_rss_override = 1;
+        c.MVM_gc_enter_from_allocator(tc);
+        vm.instance.gc_debug_rss_override = 0;
+        try expect(vm.instance.gc_full_collect != 0);
+    }
+}
+
+fn shiftVia(through_library: bool, tc: *c.MVMThreadContext, array: A, comptime kind: Kind) void {
+    const shift = if (through_library) array.st().*.REPR.*.pos_funcs.shift.? else &E.shift;
+    var shifted: Reg = undefined;
+    shift(tc, array.st(), array.o, array.body(), &shifted, kinds.info(kind).stack_reg_kinds[0]);
+}
+
+test "OB21 through a reallocation: a shift before the growth leaves nothing to bring back" {
+    // ob-repro/Z-shift-realloc.nqp (Task 5 fix round 1, found in review):
+    // splice every element away at offset 0, push one and shift it off
+    // (start 1, elems 0, the removed elements still in slots 1-3), then
+    // grow past ssize: the move to start 0 and the reallocation used to
+    // zero only the old window's slot and the room from the old ssize, so
+    // slots 1-3 became elements again. The object array's elements are fresh
+    // nursery objects, collected before the growth (fully under -Dgc-debug=1).
+    var vm: Vm = undefined;
+    vm.boot();
+    defer vm.deinit();
+    const tc = vm.tc;
+    for ([_]bool{ false, true }) |through_library| {
+        errdefer std.debug.print("library {}\n", .{through_library});
+        {
+            var array = vm.new(.i64);
+            const array_root = moar.root(tc, &array.o);
+            defer array_root.pop(tc);
+            var empty_source = vm.new(.i64);
+            const empty_source_root = moar.root(tc, &empty_source.o);
+            defer empty_source_root.pop(tc);
+            for ([_]i64{ 11, 22, 33, 44 }) |value| array.push(tc, .i64, .{ .i64 = value });
+            spliceVia(through_library, tc, array, empty_source, 0, 4);
+            pushVia(through_library, tc, array, .i64, .{ .i64 = 5 });
+            shiftVia(through_library, tc, array, .i64);
+            try expectEqual(@as(u64, 1), array.body().start);
+            try expectEqual(@as(u64, 8), array.body().ssize);
+            setElemsVia(through_library, tc, array, 20);
+            try expect(array.body().ssize > 8);
+            try expectHoles(&vm, array, .i64, 0, 20);
+        }
+        {
+            var array = vm.new(.obj);
+            const array_root = moar.root(tc, &array.o);
+            defer array_root.pop(tc);
+            var empty_source = vm.new(.obj);
+            const empty_source_root = moar.root(tc, &empty_source.o);
+            defer empty_source_root.pop(tc);
+            // Before the fix the growth exposes freed objects: never leave them.
+            defer clearAllSlots(array, kinds.info(.obj).elem_size);
+            for (0..4) |_| {
+                const element = vm.new(.obj);
+                array.push(tc, .obj, .{ .o = element.o });
+            }
+            spliceVia(through_library, tc, array, empty_source, 0, 4);
+            pushVia(through_library, tc, array, .obj, .{ .o = vm.instance.VMNull });
+            shiftVia(through_library, tc, array, .obj);
+            try expectEqual(@as(u64, 1), array.body().start);
+            try collectFully(&vm);
+            setElemsVia(through_library, tc, array, 20);
+            try expect(array.body().ssize > 8);
+            for (kinds.slots(.obj, array.body())[0..20]) |slot| try expect(slot == null);
+            try expectHoles(&vm, array, .obj, 0, 20);
         }
     }
 }
