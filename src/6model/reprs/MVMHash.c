@@ -197,7 +197,12 @@ static void deserialize(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, vo
             if (!MVM_str_hash_key_is_valid(tc, key)) {
                 MVM_str_hash_key_throw_invalid(tc, key);
             }
-            MVMObject *value = MVM_serialization_read_ref(tc, reader);
+            MVMObject *value;
+            /* Reading a reference may block on another SC's mutex, and a
+             * collection run meanwhile must see the key. */
+            MVMROOT(tc, key) {
+                value = MVM_serialization_read_ref(tc, reader);
+            }
             MVMHashEntry *entry = MVM_str_hash_insert_nocheck(tc, hashtable, key);
             MVM_ASSIGN_REF(tc, &(root->header), entry->value, value);
         } while (++i < elems);
