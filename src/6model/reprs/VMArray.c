@@ -665,21 +665,30 @@ static void set_elems(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void
 }
 
 /* The register kind push takes for each slot type with an arm in its
- * store, and the word its refusal names, indexed by slot type. */
+ * store, and the word its refusal names, indexed by slot type. The
+ * entries are placed by the slot type constants, and the table must have
+ * one entry for each of the twelve slot types with storage, which are
+ * MVM_ARRAY_OBJ (0) to MVM_ARRAY_U8 (11) in VMArray.h; push's bounds test
+ * relies on that, and the typedef below fails to compile if it changes
+ * (the array-size idiom of MVM_STATIC_ASSERT in jit/expr.h, under a name
+ * of its own so that it does not redefine that macro's typedef). */
 static const struct { MVMuint16 kind; const char *name; } push_register_kinds[] = {
-    { MVM_reg_obj,   "object" }, /* MVM_ARRAY_OBJ */
-    { MVM_reg_str,   "string" }, /* MVM_ARRAY_STR */
-    { MVM_reg_int64, "int" },    /* MVM_ARRAY_I64 */
-    { MVM_reg_int64, "int" },    /* MVM_ARRAY_I32 */
-    { MVM_reg_int64, "int" },    /* MVM_ARRAY_I16 */
-    { MVM_reg_int64, "int" },    /* MVM_ARRAY_I8 */
-    { MVM_reg_num64, "num" },    /* MVM_ARRAY_N64 */
-    { MVM_reg_num64, "num" },    /* MVM_ARRAY_N32 */
-    { MVM_reg_int64, "int" },    /* MVM_ARRAY_U64 */
-    { MVM_reg_int64, "int" },    /* MVM_ARRAY_U32 */
-    { MVM_reg_int64, "int" },    /* MVM_ARRAY_U16 */
-    { MVM_reg_int64, "int" },    /* MVM_ARRAY_U8 */
+    [MVM_ARRAY_OBJ] = { MVM_reg_obj,   "object" },
+    [MVM_ARRAY_STR] = { MVM_reg_str,   "string" },
+    [MVM_ARRAY_I64] = { MVM_reg_int64, "int" },
+    [MVM_ARRAY_I32] = { MVM_reg_int64, "int" },
+    [MVM_ARRAY_I16] = { MVM_reg_int64, "int" },
+    [MVM_ARRAY_I8]  = { MVM_reg_int64, "int" },
+    [MVM_ARRAY_N64] = { MVM_reg_num64, "num" },
+    [MVM_ARRAY_N32] = { MVM_reg_num64, "num" },
+    [MVM_ARRAY_U64] = { MVM_reg_int64, "int" },
+    [MVM_ARRAY_U32] = { MVM_reg_int64, "int" },
+    [MVM_ARRAY_U16] = { MVM_reg_int64, "int" },
+    [MVM_ARRAY_U8]  = { MVM_reg_int64, "int" },
 };
+typedef char push_register_kinds_cover_obj_to_u8[
+    (MVM_ARRAY_OBJ == 0 && MVM_ARRAY_U8 == 11
+        && sizeof(push_register_kinds) / sizeof(push_register_kinds[0]) == MVM_ARRAY_U8 + 1) ? 1 : -1];
 
 void MVM_VMArray_push(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data, MVMRegister value, MVMuint16 kind) {
     MVMArrayBody     *body      = (MVMArrayBody *)data;
