@@ -2388,6 +2388,16 @@ static MVMint32 consume_ins(MVMThreadContext *tc, MVMJitGraph *jg,
         MVMint16 value = ins->operands[2].reg.orig;
         MVMSpeshFacts *facts = MVM_spesh_get_facts(tc, jg->sg, ins->operands[3]);
         if (facts->flags & MVM_SPESH_FACT_KNOWN_VALUE) {
+            MVMuint64 const known_flags = (MVMuint64)facts->value.i;
+            if ((known_flags & 3) == 3 || (known_flags >> 2) > 3) {
+                /* only sizes 1, 2, 4 and 8 with a valid byte order are
+                 * compiled; other flags are left to the interpreter's op,
+                 * which checks them */
+                MVM_spesh_graph_add_comment(tc, iter->graph, iter->ins,
+                                "BAIL: op <%s>, - invalid flags (%"PRIu64"), left to the interpreter",
+                                ins->info->name, known_flags);
+                return 0;
+            }
             if ((facts->value.i & 3) != MVM_SWITCHENDIAN) {
                 unsigned char const size  = 1 << (facts->value.i >> 2);
 
@@ -2413,6 +2423,8 @@ static MVMint32 consume_ins(MVMThreadContext *tc, MVMJitGraph *jg,
                                              { MVM_JIT_LITERAL,     size } };
                     jg_append_call_c(tc, jg, op_to_func(tc, op), 5, args, MVM_JIT_RV_VOID, -1);
                 }
+                /* the interpreter's op hits the SC write barrier after the write */
+                jg_sc_wb(tc, jg, ins->operands[0]);
             }
             else {
                 MVM_spesh_graph_add_comment(tc, iter->graph, iter->ins,
@@ -2435,6 +2447,16 @@ static MVMint32 consume_ins(MVMThreadContext *tc, MVMJitGraph *jg,
         MVMint16 off   = ins->operands[2].reg.orig;
         MVMSpeshFacts *facts = MVM_spesh_get_facts(tc, jg->sg, ins->operands[3]);
         if (facts->flags & MVM_SPESH_FACT_KNOWN_VALUE) {
+            MVMuint64 const known_flags = (MVMuint64)facts->value.i;
+            if ((known_flags & 3) == 3 || (known_flags >> 2) > 3) {
+                /* only sizes 1, 2, 4 and 8 with a valid byte order are
+                 * compiled; other flags are left to the interpreter's op,
+                 * which checks them */
+                MVM_spesh_graph_add_comment(tc, iter->graph, iter->ins,
+                                "BAIL: op <%s>, - invalid flags (%"PRIu64"), left to the interpreter",
+                                ins->info->name, known_flags);
+                return 0;
+            }
             if ((facts->value.i & 3) != MVM_SWITCHENDIAN) {
                 unsigned char const size  = 1 << (facts->value.i >> 2);
 

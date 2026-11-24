@@ -105,6 +105,15 @@ static MVMObject * fastcreate(MVMThreadContext *tc, MVMuint8 *cur_op) {
     return obj;
 }
 
+/* The size in bytes that the flags of the buffer ops ask for,
+ * 1 << (flags >> 2). 0 stands for a size over 128 bytes: it does not fit an
+ * unsigned char, and the shift of an int by 31 or more is undefined. The ops
+ * refuse 0 as they refuse the other sizes over 8. */
+static unsigned char buffer_op_size_from_flags(MVMuint64 flags) {
+    MVMuint64 const size_shift = flags >> 2;
+    return size_shift < 8 ? (unsigned char)(1 << size_shift) : 0;
+}
+
 static MVMuint64 switch_endian(MVMuint64 val, unsigned char size) {
     if (size == 1) {
         return val;
@@ -5291,10 +5300,10 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                 MVMint64      const off   = (MVMuint64)GET_REG(cur_op, 2).i64;
                 MVMuint64           value = (MVMuint64)GET_REG(cur_op, 4).u64;
                 MVMuint64     const flags = (MVMuint64)GET_REG(cur_op, 6).u64;
-                unsigned char const size  = 1 << (flags >> 2);
+                unsigned char const size  = buffer_op_size_from_flags(flags);
                 if (!IS_CONCRETE(buf))
                     MVM_exception_throw_adhoc(tc, "Cannot write to a %s type object", MVM_6model_get_debug_name(tc, buf));
-                if ((flags & 3) == 3 || size > 8) {
+                if ((flags & 3) == 3 || size == 0 || size > 8) {
                     MVM_exception_throw_adhoc(tc, "Invalid flags (%"PRIu64") or size (%hhu) value for writeint", flags, size);
                 }
                 if ((flags & 3) == MVM_SWITCHENDIAN) {
@@ -5314,9 +5323,13 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                 MVMObject *buf  = GET_REG(cur_op, 0).o;
                 MVMint64  off   = (MVMuint64)GET_REG(cur_op, 2).i64;
                 MVMuint64 flags = (MVMuint64)GET_REG(cur_op, 6).u64;
-                unsigned char size = 1 << (flags >> 2);
+                unsigned char size = buffer_op_size_from_flags(flags);
                 if (!IS_CONCRETE(buf))
                     MVM_exception_throw_adhoc(tc, "Cannot write to a %s type object", MVM_6model_get_debug_name(tc, buf));
+                /* as readnum: a num is 4 or 8 bytes. readnum does not refuse
+                 * flags 3 (it reads in native order), so neither does this. */
+                if (size != 4 && size != 8)
+                    MVM_exception_throw_adhoc(tc, "Cannot write a num of %d bytes", size);
                 switch (size) {
                     case 4: {
                         float_memory num32;
@@ -5374,11 +5387,11 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                 MVMObject*    const buf   = GET_REG(cur_op, 2).o;
                 MVMint64      const off   = (MVMuint64)GET_REG(cur_op, 4).i64;
                 MVMuint64     const flags = (MVMuint64)GET_REG(cur_op, 6).u64;
-                unsigned char const size  = 1 << (flags >> 2);
+                unsigned char const size  = buffer_op_size_from_flags(flags);
                 MVMuint64 val;
                 if (!IS_CONCRETE(buf))
                     MVM_exception_throw_adhoc(tc, "Cannot read from a %s type object", MVM_6model_get_debug_name(tc, buf));
-                if ((flags & 3) == 3 || size > 8) {
+                if ((flags & 3) == 3 || size == 0 || size > 8) {
                     MVM_exception_throw_adhoc(tc, "Invalid flags value for %s",
                         (op == MVM_OP_readint ? "readint" : "readuint"));
                 }
@@ -5404,7 +5417,7 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                 MVMObject*    const buf   = GET_REG(cur_op, 2).o;
                 MVMint64      const off   = (MVMuint64)GET_REG(cur_op, 4).i64;
                 MVMuint64     const flags = (MVMuint64)GET_REG(cur_op, 6).u64;
-                unsigned char const size  = 1 << (flags >> 2);
+                unsigned char const size  = buffer_op_size_from_flags(flags);
                 if (!IS_CONCRETE(buf))
                     MVM_exception_throw_adhoc(tc, "Cannot read from a %s type object", MVM_6model_get_debug_name(tc, buf));
                 switch (size) {
