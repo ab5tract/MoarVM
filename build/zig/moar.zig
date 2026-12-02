@@ -59,6 +59,7 @@ pub const include_paths = [_][]const u8{
 pub const system_include_paths = [_][]const u8{
     "3rdparty/mimalloc",
     "3rdparty/zmij",
+    "3rdparty/ffc.h",
     "3rdparty/dynasm",
     "3rdparty/cmp",
     "3rdparty",

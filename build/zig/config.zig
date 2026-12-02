@@ -255,7 +255,7 @@ pub fn backendEntries(b: *std.Build, in: Inputs, paths: InstallPaths, cflags: []
         .{ .key = "jit_arch", .value = jitArch(in.opts) },
         .{ .key = "jit_platform", .value = jitPlatform(in.opts) },
         .{ .key = "translate_newline_output", .value = boolStr(in.facts.translate_newline_output) },
-        .{ .key = "hllincludes", .value = "moar libuv libtommath dyncall mimalloc zmij" },
+        .{ .key = "hllincludes", .value = "moar libuv libtommath dyncall mimalloc zmij ffc.h" },
     };
     return b.allocator.dupe(Entry, &entries) catch @panic("OOM");
 }

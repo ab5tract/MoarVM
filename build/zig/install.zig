@@ -21,6 +21,7 @@ pub fn addAll(
     libmoar.installHeadersDirectory(b.path("3rdparty/dyncall/dynload"), "dyncall", .{});
     libmoar.installHeadersDirectory(b.path("3rdparty/mimalloc/include"), "mimalloc", .{});
     libmoar.installHeader(b.path("3rdparty/zmij/zmij-c.h"), "zmij/zmij-c.h");
+    libmoar.installHeader(b.path("3rdparty/ffc.h/ffc.h"), "ffc.h/ffc.h");
 
     const install = b.getInstallStep();
     install.dependOn(&b.addInstallFileWithDir(b.path("tools/libmoar.so-gdb.py"), .lib, "libmoar.so-gdb.py").step);
