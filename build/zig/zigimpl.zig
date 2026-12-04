@@ -36,7 +36,10 @@ fn configDirName(config_h: []const u8) []const u8 {
     return if (dir.len == 0) "." else dir;
 }
 
-pub fn add(b: *std.Build, opts: Options, config: ConfigSource) Impl {
+/// `zig_repr_names` are the names of the [zig-reprs] lines this build
+/// compiles (`sources.reprNames` of the applied lists; empty when the REPRs
+/// stay C): src/zig/root.zig imports a REPR's file only if its name is here.
+pub fn add(b: *std.Build, opts: Options, config: ConfigSource, zig_repr_names: []const []const u8) Impl {
     const t: Translator = .init(b.dependency("translate_c", .{}), .{
         .c_source_file = b.path("src/zig/moar_c.h"),
         .target = opts.target,
@@ -68,8 +71,9 @@ pub fn add(b: *std.Build, opts: Options, config: ConfigSource) Impl {
     zig_opts.addOption(bool, "uni_swiss", opts.uni_swiss);
     // Read by src/zig/root.zig: the gc/ files are imported only with -Dzig-gc.
     zig_opts.addOption(bool, "zig_gc", opts.zig_gc);
-    // Likewise: the 6model/reprs/ files are imported only with -Dzig-reprs.
-    zig_opts.addOption(bool, "zig_reprs", opts.zig_reprs);
+    // Likewise: a 6model/reprs/ file is imported only if -Dzig-reprs
+    // selected it; this is the list of the selected REPRs' names.
+    zig_opts.addOption([]const []const u8, "zig_reprs", zig_repr_names);
     const root_mod = b.createModule(.{
         .root_source_file = b.path("src/zig/root.zig"),
         .target = opts.target,
@@ -98,16 +102,40 @@ pub fn addObjectsStep(b: *std.Build, impl: Impl) *std.Build.Step {
     return step;
 }
 
-/// Every [zig] file, with `zig_gc` every [zig-gc] file and with
-/// `zig_reprs` every [zig-reprs] file, must be imported by
-/// src/zig/root.zig, or its exports are never emitted and the link fails
-/// with undefined symbols later.
-pub fn checkRootImports(b: *std.Build, lists: sources.Lists, zig_gc: bool, zig_reprs: bool) void {
+/// Every [zig] file and, with `zig_gc`, every [zig-gc] file must be
+/// imported by src/zig/root.zig, or its exports are never emitted and the
+/// link fails with undefined symbols later. A [zig-reprs] file must be
+/// imported there under the test of its own name,
+///     if (reprSelected("<name>")) _ = @import("<file>");
+/// so that -Dzig-reprs can leave it out; that whole line is looked for,
+/// for the lines -Dzig-reprs selected (`lists` is `sources.applyZig`'s
+/// result, so its `zig_reprs` holds those only).
+pub fn checkRootImports(b: *std.Build, lists: sources.Lists, zig_gc: bool) void {
     const root = root_files.readRootFile(b, "src/zig/root.zig") orelse
         std.process.fatal("cannot read src/zig/root.zig: FileNotFound", .{});
     checkImports(b, root, "zig", lists.zig);
     if (zig_gc) checkImports(b, root, "zig-gc", lists.zig_gc);
-    if (zig_reprs) checkImports(b, root, "zig-reprs", lists.zig_reprs);
+    for (lists.zig_reprs) |entry| {
+        const needle = reprImportLine(b.allocator, entry) catch |err| switch (err) {
+            error.OutOfMemory => @panic("OOM"),
+            error.NotUnderSrcZig => std.process.fatal("build/sources.list: [zig-reprs] file {s} must live under src/zig/", .{entry.zig}),
+        };
+        if (std.mem.find(u8, root, needle) == null)
+            std.process.fatal("src/zig/root.zig does not have the line\n    {s}\nadd it so the REPR's exports are emitted when -Dzig-reprs selects it", .{needle});
+    }
+}
+
+/// The line src/zig/root.zig must have for the [zig-reprs] line `entry`:
+/// for `src/zig/6model/reprs/VMArray.zig`,
+///     if (reprSelected("VMArray")) _ = @import("6model/reprs/VMArray.zig");
+fn reprImportLine(allocator: std.mem.Allocator, entry: sources.ZigEntry) error{ OutOfMemory, NotUnderSrcZig }![]const u8 {
+    const prefix = "src/zig/";
+    if (!std.mem.startsWith(u8, entry.zig, prefix)) return error.NotUnderSrcZig;
+    return std.fmt.allocPrint(
+        allocator,
+        "if (reprSelected(\"{s}\")) _ = @import(\"{s}\");",
+        .{ sources.reprName(entry), entry.zig[prefix.len..] },
+    );
 }
 
 fn checkImports(b: *std.Build, root: []const u8, section: []const u8, entries: []const sources.ZigEntry) void {
@@ -119,6 +147,16 @@ fn checkImports(b: *std.Build, root: []const u8, section: []const u8, entries: [
         if (std.mem.find(u8, root, needle) == null)
             std.process.fatal("src/zig/root.zig does not {s}; add it so the file's exports are emitted", .{needle});
     }
+}
+
+test "reprImportLine: the import under the test of the REPR's own name" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings(
+        "if (reprSelected(\"VMArray\")) _ = @import(\"6model/reprs/VMArray.zig\");",
+        try reprImportLine(arena.allocator(), .{ .zig = "src/zig/6model/reprs/VMArray.zig", .replaces = &.{} }),
+    );
+    try std.testing.expectError(error.NotUnderSrcZig, reprImportLine(arena.allocator(), .{ .zig = "lib/X.zig", .replaces = &.{} }));
 }
 
 test "configDirName strips gen/config.h" {

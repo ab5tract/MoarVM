@@ -30,16 +30,23 @@ pub fn build(b: *std.Build) void {
     const facts = platform.facts(&opts.target.result);
     const ver = version.detect(b);
     const raw_lists = sources.load(b, "build/sources.list");
-    const lists = if (opts.zig_impl) sources.applyZig(b.allocator, raw_lists, opts.zig_gc, opts.zig_reprs) catch |err|
-        std.process.fatal("cannot apply the [zig] section: {t}", .{err}) else raw_lists;
-    if (opts.zig_impl) zigimpl.checkRootImports(b, lists, opts.zig_gc, opts.zig_reprs);
+    const lists = if (opts.zig_impl) sources.applyZig(b.allocator, raw_lists, opts.zig_gc, opts.zig_reprs) catch |err| switch (err) {
+        error.ZigReprsUnknownName => std.process.fatal("{s}", .{sources.unknownReprNameMessage(b.allocator, raw_lists, opts.zig_reprs) catch @panic("OOM")}),
+        else => std.process.fatal("cannot apply the [zig] section: {t}", .{err}),
+    } else raw_lists;
+    if (opts.zig_impl) zigimpl.checkRootImports(b, lists, opts.zig_gc);
+    // The REPRs this build has in Zig, by name, for src/zig/root.zig.
+    const zig_repr_names: []const []const u8 = if (opts.zig_impl)
+        sources.reprNames(b.allocator, lists.zig_reprs) catch @panic("OOM")
+    else
+        &.{};
 
     const config_h = config.configHeader(b, .{ .opts = opts, .facts = facts, .version = ver });
 
     const zig_impl: ?zigimpl.Impl = if (opts.zig_impl) zigimpl.add(b, opts, if (opts.config_h) |p|
         .{ .existing = zigimpl.configDir(b, p) }
     else
-        .{ .generated = config_h }) else null;
+        .{ .generated = config_h }, zig_repr_names) else null;
     if (zig_impl) |impl| _ = zigimpl.addObjectsStep(b, impl);
 
     const tp = thirdparty.addAll(b, opts, facts);
@@ -149,7 +156,7 @@ pub fn build(b: *std.Build) void {
             // microbenchmark's ladder test, hence build_options), and the
             // GC port on a booted VM (only with -Dzig-gc: with the C
             // collector there is no port to test), and the REPR vtable
-            // builder (with -Dzig-reprs on or off: it compares the linked
+            // builder (whatever -Dzig-reprs selects: it compares the linked
             // array table against the C table's recorded dump).
             const roots = [_]struct { []const u8, []const u8, []const std.Build.Module.Import }{
                 .{ "src/zig/moar.zig", "shim-test", &.{} },
@@ -193,7 +200,7 @@ pub fn build(b: *std.Build) void {
     // says. With the Zig groups off the `moar` module is still needed for
     // the benchmark's keys and types, so the translation is set up here too.
     if (opts.config_h == null) {
-        const bench_impl = zig_impl orelse zigimpl.add(b, opts, .{ .generated = config_h });
+        const bench_impl = zig_impl orelse zigimpl.add(b, opts, .{ .generated = config_h }, zig_repr_names);
         const bench = zigimpl.addHashBench(b, opts, bench_impl, libmoar, config_h, moar.cflags(b, opts), bench_options, stats_options);
         const run = b.addRunArtifact(bench);
         run.addPassthruArgs();

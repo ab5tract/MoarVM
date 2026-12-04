@@ -8,10 +8,12 @@
 //! replaces those C files when the Zig implementations are built.
 //! The `[zig-gc]` section has the same line grammar and holds the garbage
 //! collector's files, applied only when `-Dzig-gc` is on as well.
-//! The `[zig-reprs]` section, same grammar again, holds the REPRs' files,
-//! applied only when `-Dzig-reprs` is on as well.
+//! The `[zig-reprs]` section, same grammar again, holds the REPRs' files;
+//! `-Dzig-reprs` selects which of its lines are applied (all, none, or the
+//! ones named: a line's name is its Zig file's base name without `.zig`).
 const std = @import("std");
 const root_files = @import("root_files.zig");
+const ReprSelection = @import("options.zig").ReprSelection;
 
 pub const ZigEntry = struct {
     zig: []const u8,
@@ -36,6 +38,7 @@ pub const Error = error{
     BadZigLine,
     ZigReplacesUnknownFile,
     ZigReplacesTwice,
+    ZigReprsUnknownName,
     OutOfMemory,
 };
 
@@ -167,15 +170,78 @@ fn without(allocator: std.mem.Allocator, lists: Lists, list: []const []const u8)
     return try out.toOwnedSlice(allocator);
 }
 
+/// The name `-Dzig-reprs` knows a [zig-reprs] line by: the base name of
+/// its Zig file without `.zig` ("VMArray" for
+/// `src/zig/6model/reprs/VMArray.zig`).
+pub fn reprName(entry: ZigEntry) []const u8 {
+    const last_slash = std.mem.findScalarLast(u8, entry.zig, '/');
+    const base_name = if (last_slash) |slash_index| entry.zig[slash_index + 1 ..] else entry.zig;
+    const extension = ".zig";
+    return if (std.mem.endsWith(u8, base_name, extension)) base_name[0 .. base_name.len - extension.len] else base_name;
+}
+
+/// The names of `entries`, in their order.
+pub fn reprNames(allocator: std.mem.Allocator, entries: []const ZigEntry) Error![]const []const u8 {
+    const names = try allocator.alloc([]const u8, entries.len);
+    for (entries, names) |entry, *name| name.* = reprName(entry);
+    return names;
+}
+
+/// The first name of `selection` that no entry of `entries` has, or null.
+fn unknownReprName(entries: []const ZigEntry, selection: ReprSelection) ?[]const u8 {
+    const selected_names = switch (selection) {
+        .all, .none => return null,
+        .names => |names| names,
+    };
+    for (selected_names) |selected_name| {
+        for (entries) |entry| {
+            if (std.mem.eql(u8, reprName(entry), selected_name)) break;
+        } else return selected_name;
+    }
+    return null;
+}
+
+/// The [zig-reprs] entries `selection` keeps, in the section's order
+/// whatever order the names were given in (so that the same set of REPRs
+/// gives the same build). A name that matches no entry is
+/// `error.ZigReprsUnknownName`.
+fn selectReprs(allocator: std.mem.Allocator, entries: []const ZigEntry, selection: ReprSelection) Error![]const ZigEntry {
+    const selected_names = switch (selection) {
+        .all => return entries,
+        .none => return &.{},
+        .names => |names| names,
+    };
+    if (unknownReprName(entries, selection) != null) return error.ZigReprsUnknownName;
+    var selected: std.ArrayList(ZigEntry) = .empty;
+    for (entries) |entry| {
+        if (contains(selected_names, reprName(entry))) try selected.append(allocator, entry);
+    }
+    return try selected.toOwnedSlice(allocator);
+}
+
+/// What `build.zig` prints for `error.ZigReprsUnknownName`: the first name
+/// of `selection` that matches no [zig-reprs] line of `raw`, and the names
+/// that exist.
+pub fn unknownReprNameMessage(allocator: std.mem.Allocator, raw: Lists, selection: ReprSelection) Error![]const u8 {
+    const unknown_name = unknownReprName(raw.zig_reprs, selection) orelse "";
+    const known_names = try std.mem.join(allocator, ", ", try reprNames(allocator, raw.zig_reprs));
+    return std.fmt.allocPrint(
+        allocator,
+        "-Dzig-reprs: no [zig-reprs] line of build/sources.list is named '{s}' (known names: {s})",
+        .{ unknown_name, known_names },
+    );
+}
+
 /// The lists as the build compiles them when the Zig implementations are
 /// on: every C file named on a [zig] line is dropped from its section, and
 /// with `zig_gc` every C file named on a [zig-gc] line too. Without
-/// `zig_gc` the [zig-gc] entries are neither applied nor returned. The
-/// same holds for `zig_reprs` and the [zig-reprs] lines.
-pub fn applyZig(allocator: std.mem.Allocator, raw: Lists, zig_gc: bool, zig_reprs: bool) Error!Lists {
+/// `zig_gc` the [zig-gc] entries are neither applied nor returned. Of the
+/// [zig-reprs] lines, the ones `zig_reprs` selects are applied and
+/// returned (see `selectReprs`); the C files of the others stay.
+pub fn applyZig(allocator: std.mem.Allocator, raw: Lists, zig_gc: bool, zig_reprs: ReprSelection) Error!Lists {
     var lists = raw;
     if (!zig_gc) lists.zig_gc = &.{};
-    if (!zig_reprs) lists.zig_reprs = &.{};
+    lists.zig_reprs = try selectReprs(allocator, raw.zig_reprs, zig_reprs);
     return .{
         .core = try without(allocator, lists, lists.core),
         .platform_posix = try without(allocator, lists, lists.platform_posix),
@@ -256,7 +322,7 @@ test "parse: [zig] lines name a zig file and the C files it replaces" {
     try std.testing.expectEqual(@as(usize, 2), lists.core.len);
     try std.testing.expectEqual(@as(usize, 1), lists.platform_posix.len);
 
-    const applied = try applyZig(arena.allocator(), lists, true, true);
+    const applied = try applyZig(arena.allocator(), lists, true, .all);
     try std.testing.expectEqual(@as(usize, 1), applied.core.len);
     try std.testing.expectEqualStrings("src/core/a.c", applied.core[0]);
     try std.testing.expectEqual(@as(usize, 0), applied.platform_posix.len);
@@ -316,13 +382,13 @@ test "applyZig without gc keeps the gc C files" {
         \\[zig-gc]
         \\src/zig/gc/x.zig: src/gc/x.c
     );
-    const without_gc = try applyZig(arena.allocator(), lists, false, false);
+    const without_gc = try applyZig(arena.allocator(), lists, false, .none);
     try std.testing.expectEqual(@as(usize, 1), without_gc.core.len);
     try std.testing.expectEqualStrings("src/gc/x.c", without_gc.core[0]);
     try std.testing.expectEqual(@as(usize, 1), without_gc.zig.len);
     try std.testing.expectEqual(@as(usize, 0), without_gc.zig_gc.len);
 
-    const with_gc = try applyZig(arena.allocator(), lists, true, true);
+    const with_gc = try applyZig(arena.allocator(), lists, true, .all);
     try std.testing.expectEqual(@as(usize, 0), with_gc.core.len);
     try std.testing.expectEqual(@as(usize, 1), with_gc.zig.len);
     try std.testing.expectEqual(@as(usize, 1), with_gc.zig_gc.len);
@@ -372,13 +438,13 @@ test "applyZig without reprs keeps the REPR C files" {
         \\[zig-reprs]
         \\src/zig/6model/reprs/X.zig: src/6model/reprs/X.c
     );
-    const without_reprs = try applyZig(arena.allocator(), lists, true, false);
+    const without_reprs = try applyZig(arena.allocator(), lists, true, .none);
     try std.testing.expectEqual(@as(usize, 1), without_reprs.core.len);
     try std.testing.expectEqualStrings("src/6model/reprs/X.c", without_reprs.core[0]);
     try std.testing.expectEqual(@as(usize, 1), without_reprs.zig_gc.len);
     try std.testing.expectEqual(@as(usize, 0), without_reprs.zig_reprs.len);
 
-    const with_reprs = try applyZig(arena.allocator(), lists, true, true);
+    const with_reprs = try applyZig(arena.allocator(), lists, true, .all);
     try std.testing.expectEqual(@as(usize, 0), with_reprs.core.len);
     try std.testing.expectEqual(@as(usize, 1), with_reprs.zig_reprs.len);
     try std.testing.expectEqualStrings("src/zig/6model/reprs/X.zig", with_reprs.zig_reprs[0].zig);
@@ -388,4 +454,75 @@ test "validate: a C file replaced in [zig-gc] and [zig-reprs] is ZigReplacesTwic
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     try std.testing.expectError(error.ZigReplacesTwice, parse(arena.allocator(), "[core]\nsrc/gc/x.c\n[main]\nsrc/main.c\n[zig-gc]\nsrc/zig/gc/x.zig: src/gc/x.c\n[zig-reprs]\nsrc/zig/6model/reprs/X.zig: src/gc/x.c\n"));
+}
+
+test "applyZig with a selection of REPR names keeps the other REPRs' C files" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const lists = try parse(arena.allocator(),
+        \\[core]
+        \\src/6model/reprs/X.c
+        \\src/6model/reprs/Y.c
+        \\[main]
+        \\src/main.c
+        \\[zig-reprs]
+        \\src/zig/6model/reprs/X.zig: src/6model/reprs/X.c
+        \\src/zig/6model/reprs/Y.zig: src/6model/reprs/Y.c
+    );
+    const all = try applyZig(arena.allocator(), lists, true, .all);
+    try std.testing.expectEqual(@as(usize, 0), all.core.len);
+    try std.testing.expectEqual(@as(usize, 2), all.zig_reprs.len);
+
+    const none = try applyZig(arena.allocator(), lists, true, .none);
+    try std.testing.expectEqual(@as(usize, 2), none.core.len);
+    try std.testing.expectEqual(@as(usize, 0), none.zig_reprs.len);
+
+    const only_y = try applyZig(arena.allocator(), lists, true, .{ .names = &.{"Y"} });
+    try std.testing.expectEqual(@as(usize, 1), only_y.core.len);
+    try std.testing.expectEqualStrings("src/6model/reprs/X.c", only_y.core[0]);
+    try std.testing.expectEqual(@as(usize, 1), only_y.zig_reprs.len);
+    try std.testing.expectEqualStrings("src/zig/6model/reprs/Y.zig", only_y.zig_reprs[0].zig);
+
+    // The entries come back in the section's order, whatever order the names were given in.
+    const both_reversed = try applyZig(arena.allocator(), lists, true, .{ .names = &.{ "Y", "X" } });
+    try std.testing.expectEqual(@as(usize, 0), both_reversed.core.len);
+    try std.testing.expectEqual(@as(usize, 2), both_reversed.zig_reprs.len);
+    try std.testing.expectEqualStrings("src/zig/6model/reprs/X.zig", both_reversed.zig_reprs[0].zig);
+    try std.testing.expectEqualStrings("src/zig/6model/reprs/Y.zig", both_reversed.zig_reprs[1].zig);
+
+    try std.testing.expectError(error.ZigReprsUnknownName, applyZig(arena.allocator(), lists, true, .{ .names = &.{"Z"} }));
+    try std.testing.expectError(error.ZigReprsUnknownName, applyZig(arena.allocator(), lists, true, .{ .names = &.{ "Y", "Z" } }));
+}
+
+test "reprName and reprNames: the Zig file's base name without .zig" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("VMArray", reprName(.{ .zig = "src/zig/6model/reprs/VMArray.zig", .replaces = &.{} }));
+    try std.testing.expectEqualStrings("X", reprName(.{ .zig = "X.zig", .replaces = &.{} }));
+    const names = try reprNames(arena.allocator(), &.{
+        .{ .zig = "src/zig/6model/reprs/X.zig", .replaces = &.{} },
+        .{ .zig = "src/zig/6model/reprs/Y.zig", .replaces = &.{} },
+    });
+    try std.testing.expectEqual(@as(usize, 2), names.len);
+    try std.testing.expectEqualStrings("X", names[0]);
+    try std.testing.expectEqualStrings("Y", names[1]);
+}
+
+test "unknownReprNameMessage names the first unknown name and lists the known ones" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const lists = try parse(arena.allocator(),
+        \\[core]
+        \\src/6model/reprs/X.c
+        \\src/6model/reprs/Y.c
+        \\[main]
+        \\src/main.c
+        \\[zig-reprs]
+        \\src/zig/6model/reprs/X.zig: src/6model/reprs/X.c
+        \\src/zig/6model/reprs/Y.zig: src/6model/reprs/Y.c
+    );
+    try std.testing.expectEqualStrings(
+        "-Dzig-reprs: no [zig-reprs] line of build/sources.list is named 'Nope' (known names: X, Y)",
+        try unknownReprNameMessage(arena.allocator(), lists, .{ .names = &.{ "Y", "Nope", "Z" } }),
+    );
 }

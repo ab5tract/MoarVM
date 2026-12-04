@@ -227,8 +227,15 @@ src/zig/gc/debug.zig: src/gc/debug.c
 src/zig/gc/orchestrate.zig: src/gc/orchestrate.c
 
 [zig-reprs]
-# The REPRs' Zig files, same line grammar as [zig]: applied with the Zig
-# implementations and the Zig collector when -Dzig-reprs=true (the
-# default); with zig build -Dzig-reprs=false these REPRs stay C while the
-# [zig] and [zig-gc] files stay Zig.
+# The REPRs' Zig files, same line grammar as [zig], one REPR per line. They
+# need the Zig implementations and the Zig collector. zig build -Dzig-reprs=
+# selects which lines are applied:
+#   true (the default)   every line;
+#   false                none: these REPRs stay C while the [zig] and
+#                        [zig-gc] files stay Zig;
+#   NAME[,NAME...]       the lines named (-Dzig-reprs=VMArray), a name
+#                        being the Zig file's base name without .zig; the
+#                        other REPRs stay C. A name that matches no line is
+#                        a build error.
+# Each line also needs its import in src/zig/root.zig.
 src/zig/6model/reprs/VMArray.zig: src/6model/reprs/VMArray.c

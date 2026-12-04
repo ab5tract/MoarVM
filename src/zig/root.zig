@@ -2,8 +2,28 @@
 //! [zig] section of build/sources.list must be referenced here so that its
 //! `export fn`s are emitted; the build checks this. The [zig-gc] files are
 //! imported only with -Dzig-gc (the default); without it src/gc stays C.
-//! The [zig-reprs] files are imported only with -Dzig-reprs (the default
-//! with the Zig collector); without it those REPRs stay C.
+//! A [zig-reprs] file is imported only if -Dzig-reprs selected its REPR
+//! (the default with the Zig collector selects all of them, `false` none,
+//! a list of names those named); a REPR not selected stays C.
+const std = @import("std");
+const zig_options = @import("zig_options");
+
+/// Whether this build has the REPR `repr_name` in Zig: true when
+/// `repr_name` is one of the names in `zig_options.zig_reprs`, the list
+/// build.zig makes from the [zig-reprs] lines -Dzig-reprs selected (a
+/// line's name is its Zig file's base name without `.zig`). Evaluated at
+/// compile time in the block below, so an unselected REPR's file is never
+/// compiled: with `zig_reprs` = { "VMArray" }, `reprSelected("VMArray")` is
+/// true and VMArray.zig's exports are emitted; with an empty `zig_reprs`
+/// (-Dzig-reprs=false) it is false and the array's symbols come from
+/// VMArray.c.
+fn reprSelected(comptime repr_name: []const u8) bool {
+    for (zig_options.zig_reprs) |selected_name| {
+        if (std.mem.eql(u8, selected_name, repr_name)) return true;
+    }
+    return false;
+}
+
 comptime {
     _ = @import("platform/time.zig");
     _ = @import("core/intcache.zig");
@@ -12,7 +32,7 @@ comptime {
     _ = @import("core/hash/fixkey_exports.zig");
     _ = @import("core/hash/index_exports.zig");
     _ = @import("core/hash/uni_exports.zig");
-    if (@import("zig_options").zig_gc) {
+    if (zig_options.zig_gc) {
         _ = @import("gc/worklist.zig");
         _ = @import("gc/allocation.zig");
         _ = @import("gc/gen2.zig");
@@ -24,7 +44,7 @@ comptime {
         _ = @import("gc/debug.zig");
         _ = @import("gc/orchestrate.zig");
     }
-    if (@import("zig_options").zig_reprs) {
-        _ = @import("6model/reprs/VMArray.zig");
-    }
+    // One line per [zig-reprs] line of build/sources.list, in this form
+    // (the build looks for the line of every selected REPR).
+    if (reprSelected("VMArray")) _ = @import("6model/reprs/VMArray.zig");
 }
