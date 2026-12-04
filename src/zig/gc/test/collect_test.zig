@@ -133,12 +133,17 @@ fn freedOnFullRun() !void {
 
 const pushes_per_thread = 1000;
 
+/// The tags below are stored in a slot of pointer type, so each is a
+/// multiple of the pointer's alignment: an odd number is not a value that
+/// pointer type can hold (a safe build panics on it).
+const tag_alignment = @alignOf(*c.MVMCollectable);
+
 fn pushMany(tc: Tc, tag_base: usize) void {
     for (0..pushes_per_thread) |k| {
         const work: *c.MVMGCPassedWork = @ptrCast(@alignCast(c.MVM_calloc(1, @sizeOf(c.MVMGCPassedWork))));
         // A tag in the first item slot; num_items stays 0, so nothing would
         // be marked from these blocks if a collection did see them.
-        work.items[0] = @ptrFromInt(tag_base + k + 1);
+        work.items[0] = @ptrFromInt((tag_base + k + 1) * tag_alignment);
         collect.pushWorkToThreadInTray(tc, 1, work);
     }
 }
@@ -161,7 +166,7 @@ test "work pushed to a thread's in-tray from two threads is all there" {
     tc.gc_in_tray = null;
     while (head) |h| {
         const next = h.next;
-        const tag = @intFromPtr(h.items[0]);
+        const tag = @intFromPtr(h.items[0]) / tag_alignment;
         try std.testing.expect(tag >= 1 and tag <= seen.len);
         try std.testing.expect(!seen[tag - 1]);
         seen[tag - 1] = true;
