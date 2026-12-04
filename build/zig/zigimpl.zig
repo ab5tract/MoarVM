@@ -107,9 +107,10 @@ pub fn addObjectsStep(b: *std.Build, impl: Impl) *std.Build.Step {
 /// link fails with undefined symbols later. A [zig-reprs] file must be
 /// imported there under the test of its own name,
 ///     if (reprSelected("<name>")) _ = @import("<file>");
-/// so that -Dzig-reprs can leave it out; that whole line is looked for,
-/// for the lines -Dzig-reprs selected (`lists` is `sources.applyZig`'s
-/// result, so its `zig_reprs` holds those only).
+/// so that -Dzig-reprs can leave it out; a line of root.zig that is exactly
+/// that (see `hasLine`) is looked for, for the lines -Dzig-reprs selected
+/// (`lists` is `sources.applyZig`'s result, so its `zig_reprs` holds those
+/// only).
 pub fn checkRootImports(b: *std.Build, lists: sources.Lists, zig_gc: bool) void {
     const root = root_files.readRootFile(b, "src/zig/root.zig") orelse
         std.process.fatal("cannot read src/zig/root.zig: FileNotFound", .{});
@@ -120,9 +121,20 @@ pub fn checkRootImports(b: *std.Build, lists: sources.Lists, zig_gc: bool) void 
             error.OutOfMemory => @panic("OOM"),
             error.NotUnderSrcZig => std.process.fatal("build/sources.list: [zig-reprs] file {s} must live under src/zig/", .{entry.zig}),
         };
-        if (std.mem.find(u8, root, needle) == null)
+        if (!hasLine(root, needle))
             std.process.fatal("src/zig/root.zig does not have the line\n    {s}\nadd it so the REPR's exports are emitted when -Dzig-reprs selects it", .{needle});
     }
+}
+
+/// Whether `text` has a line that is `wanted_line` and nothing else, apart
+/// from spaces, tabs and a carriage return around it. So an indented line
+/// counts, and a commented-out one or one with more text after it does not.
+fn hasLine(text: []const u8, wanted_line: []const u8) bool {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw_line| {
+        if (std.mem.eql(u8, std.mem.trim(u8, raw_line, " \t\r"), wanted_line)) return true;
+    }
+    return false;
 }
 
 /// The line src/zig/root.zig must have for the [zig-reprs] line `entry`:
@@ -157,6 +169,18 @@ test "reprImportLine: the import under the test of the REPR's own name" {
         try reprImportLine(arena.allocator(), .{ .zig = "src/zig/6model/reprs/VMArray.zig", .replaces = &.{} }),
     );
     try std.testing.expectError(error.NotUnderSrcZig, reprImportLine(arena.allocator(), .{ .zig = "lib/X.zig", .replaces = &.{} }));
+}
+
+test "hasLine: the whole line, indented or not, and nothing else on it" {
+    const wanted_line = "if (reprSelected(\"VMArray\")) _ = @import(\"6model/reprs/VMArray.zig\");";
+    try std.testing.expect(hasLine("comptime {\n" ++ wanted_line ++ "\n}\n", wanted_line));
+    try std.testing.expect(hasLine("comptime {\n    " ++ wanted_line ++ "\n}\n", wanted_line));
+    try std.testing.expect(hasLine("comptime {\r\n\t" ++ wanted_line ++ " \r\n}\r\n", wanted_line));
+    try std.testing.expect(hasLine(wanted_line, wanted_line));
+    try std.testing.expect(!hasLine("comptime {\n    // " ++ wanted_line ++ "\n}\n", wanted_line));
+    try std.testing.expect(!hasLine("comptime {\n    " ++ wanted_line ++ " // later\n}\n", wanted_line));
+    try std.testing.expect(!hasLine("comptime {\n    " ++ wanted_line ++ " _ = 1;\n}\n", wanted_line));
+    try std.testing.expect(!hasLine("comptime {\n}\n", wanted_line));
 }
 
 test "configDirName strips gen/config.h" {

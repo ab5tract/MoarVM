@@ -39,6 +39,7 @@ pub const Error = error{
     ZigReplacesUnknownFile,
     ZigReplacesTwice,
     ZigReprsUnknownName,
+    ZigReprsDuplicateName,
     OutOfMemory,
 };
 
@@ -59,6 +60,15 @@ const section_names = std.StaticStringMap(Section).initComptime(.{
 const c_sections = [_]Section{ .core, .platform_posix, .jit, .jit_x64, .jit_stub, .main };
 
 pub fn parse(allocator: std.mem.Allocator, text: []const u8) Error!Lists {
+    const lists = try parseLines(allocator, text);
+    try validateZig(lists);
+    return lists;
+}
+
+/// The sections of `text` as they are written, not yet checked by
+/// `validateZig` (`load` checks them itself, to name a duplicate REPR name
+/// in its message).
+fn parseLines(allocator: std.mem.Allocator, text: []const u8) Error!Lists {
     var buckets = [_]std.ArrayList([]const u8){ .empty, .empty, .empty, .empty, .empty, .empty };
     var zig_entries: std.ArrayList(ZigEntry) = .empty;
     var zig_gc_entries: std.ArrayList(ZigEntry) = .empty;
@@ -83,7 +93,7 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8) Error!Lists {
         }
     }
 
-    const lists: Lists = .{
+    return .{
         .core = try buckets[@backingInt(Section.core)].toOwnedSlice(allocator),
         .platform_posix = try buckets[@backingInt(Section.platform_posix)].toOwnedSlice(allocator),
         .jit = try buckets[@backingInt(Section.jit)].toOwnedSlice(allocator),
@@ -94,8 +104,6 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8) Error!Lists {
         .zig_gc = try zig_gc_entries.toOwnedSlice(allocator),
         .zig_reprs = try zig_reprs_entries.toOwnedSlice(allocator),
     };
-    try validateZig(lists);
-    return lists;
 }
 
 fn parseZigLine(allocator: std.mem.Allocator, line: []const u8) Error!ZigEntry {
@@ -127,8 +135,11 @@ fn contains(list: []const []const u8, file: []const u8) bool {
 }
 
 /// Every replaced C file must be listed in some C section, and only once
-/// across all [zig], [zig-gc] and [zig-reprs] lines together.
+/// across all [zig], [zig-gc] and [zig-reprs] lines together. No two
+/// [zig-reprs] lines may have the same name (`reprName`), which the same
+/// base name in two directories would give: -Dzig-reprs selects by name.
 fn validateZig(lists: Lists) Error!void {
+    if (duplicateReprName(lists.zig_reprs) != null) return error.ZigReprsDuplicateName;
     for (0..lists.zig.len + lists.zig_gc.len + lists.zig_reprs.len) |i| {
         const entry = zigEntry(lists, i);
         for (entry.replaces) |file| {
@@ -185,6 +196,33 @@ pub fn reprNames(allocator: std.mem.Allocator, entries: []const ZigEntry) Error!
     const names = try allocator.alloc([]const u8, entries.len);
     for (entries, names) |entry, *name| name.* = reprName(entry);
     return names;
+}
+
+/// The name of the first entry of `entries` that an earlier entry has too,
+/// or null.
+fn duplicateReprName(entries: []const ZigEntry) ?[]const u8 {
+    for (entries, 0..) |entry, entry_index| {
+        const entry_name = reprName(entry);
+        for (entries[0..entry_index]) |earlier_entry| {
+            if (std.mem.eql(u8, reprName(earlier_entry), entry_name)) return entry_name;
+        }
+    }
+    return null;
+}
+
+/// What `load` prints for `error.ZigReprsDuplicateName`: the name, and the
+/// Zig files of the lines that have it.
+fn duplicateReprNameMessage(allocator: std.mem.Allocator, entries: []const ZigEntry) Error![]const u8 {
+    const duplicate_name = duplicateReprName(entries) orelse "";
+    var files_with_name: std.ArrayList([]const u8) = .empty;
+    for (entries) |entry| {
+        if (std.mem.eql(u8, reprName(entry), duplicate_name)) try files_with_name.append(allocator, entry.zig);
+    }
+    return std.fmt.allocPrint(
+        allocator,
+        "build/sources.list: more than one [zig-reprs] line is named '{s}' ({s}); -Dzig-reprs selects a line by that name, so each needs its own",
+        .{ duplicate_name, try std.mem.join(allocator, ", ", files_with_name.items) },
+    );
 }
 
 /// The first name of `selection` that no entry of `entries` has, or null.
@@ -259,8 +297,13 @@ pub fn applyZig(allocator: std.mem.Allocator, raw: Lists, zig_gc: bool, zig_repr
 pub fn load(b: *std.Build, sub_path: []const u8) Lists {
     const text = root_files.readRootFile(b, sub_path) orelse
         std.process.fatal("cannot read {s}: FileNotFound", .{sub_path});
-    return parse(b.allocator, text) catch |err|
+    const lists = parseLines(b.allocator, text) catch |err|
         std.process.fatal("cannot parse {s}: {t}", .{ sub_path, err });
+    validateZig(lists) catch |err| switch (err) {
+        error.ZigReprsDuplicateName => std.process.fatal("{s}", .{duplicateReprNameMessage(b.allocator, lists.zig_reprs) catch @panic("OOM")}),
+        else => std.process.fatal("cannot parse {s}: {t}", .{ sub_path, err }),
+    };
+    return lists;
 }
 
 test "parse: sections, comments, blanks and surrounding whitespace" {
@@ -492,6 +535,48 @@ test "applyZig with a selection of REPR names keeps the other REPRs' C files" {
 
     try std.testing.expectError(error.ZigReprsUnknownName, applyZig(arena.allocator(), lists, true, .{ .names = &.{"Z"} }));
     try std.testing.expectError(error.ZigReprsUnknownName, applyZig(arena.allocator(), lists, true, .{ .names = &.{ "Y", "Z" } }));
+}
+
+test "applyZig with a name given twice returns its entry once" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const lists = try parse(arena.allocator(),
+        \\[core]
+        \\src/6model/reprs/X.c
+        \\src/6model/reprs/Y.c
+        \\[main]
+        \\src/main.c
+        \\[zig-reprs]
+        \\src/zig/6model/reprs/X.zig: src/6model/reprs/X.c
+        \\src/zig/6model/reprs/Y.zig: src/6model/reprs/Y.c
+    );
+    const y_twice = try applyZig(arena.allocator(), lists, true, .{ .names = &.{ "Y", "Y" } });
+    try std.testing.expectEqual(@as(usize, 1), y_twice.core.len);
+    try std.testing.expectEqualStrings("src/6model/reprs/X.c", y_twice.core[0]);
+    try std.testing.expectEqual(@as(usize, 1), y_twice.zig_reprs.len);
+    try std.testing.expectEqualStrings("src/zig/6model/reprs/Y.zig", y_twice.zig_reprs[0].zig);
+}
+
+test "validate: two [zig-reprs] lines with one REPR name are ZigReprsDuplicateName" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // The same base name in two directories: -Dzig-reprs=X could not tell them apart.
+    const text =
+        \\[core]
+        \\src/6model/reprs/X.c
+        \\src/6model/reprs/Y.c
+        \\[main]
+        \\src/main.c
+        \\[zig-reprs]
+        \\src/zig/6model/reprs/X.zig: src/6model/reprs/X.c
+        \\src/zig/6model/other/X.zig: src/6model/reprs/Y.c
+    ;
+    try std.testing.expectError(error.ZigReprsDuplicateName, parse(arena.allocator(), text));
+    const unchecked_lists = try parseLines(arena.allocator(), text);
+    try std.testing.expectEqualStrings(
+        "build/sources.list: more than one [zig-reprs] line is named 'X' (src/zig/6model/reprs/X.zig, src/zig/6model/other/X.zig); -Dzig-reprs selects a line by that name, so each needs its own",
+        try duplicateReprNameMessage(arena.allocator(), unchecked_lists.zig_reprs),
+    );
 }
 
 test "reprName and reprNames: the Zig file's base name without .zig" {
