@@ -98,8 +98,10 @@ fn allocateZeroed(tc: Tc, size: usize) view.Col {
 }
 
 /// Allocates a new STable, based on the specified thread context, REPR and
-/// meta-object. (allocation.c:53-68)
-pub fn allocateStable(tc: Tc, repr: *const c.MVMREPROps, how: Object) STable {
+/// meta-object. (allocation.c:53-68) `how` may be null: bootstrap creates
+/// its first types before any meta-object exists (bootstrap.c:19, 291, 298)
+/// and the C roots and stores the NULL like any other value.
+pub fn allocateStable(tc: Tc, repr: *const c.MVMREPROps, how: ?Object) STable {
     // MVMROOT(tc, how) { ... }
     var rooted_how = how;
     const r = moar.root(tc, &rooted_how);
