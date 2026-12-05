@@ -22,10 +22,9 @@
 //! What the C does is kept, including what looks like an accident; each
 //! such place names its entry of traces/llm/bench/p6-differences.md (C1 to
 //! C9, D1 to D15; D15 is at `compose`). P6num is not P6int with another
-//! type: its `compose`
-//! leaves the width alone where P6int's resets it (C2), its deserializer
-//! accepts the integer widths (C4), and its unbox rewrite fires for a width
-//! of 0 (C8).
+//! type: its `compose` leaves the width alone where P6int's resets it (C2),
+//! its deserializer accepts the integer widths (C4), and its unbox rewrite
+//! fires for a width of 0 (C8).
 //!
 //! Pointers. `data` is where the value lies: the body of a box, or a place
 //! inside the body of another object (a P6opaque attribute, a CStruct

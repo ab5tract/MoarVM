@@ -216,8 +216,9 @@ pub fn storageSpecGetter(
 /// in each box function and in `mk_storage_spec`. It is not the only place
 /// that looks at `bits`: int.zig's `directReadOpFor` is a second generated
 /// chain, by exact width; the spesh hooks compare `bits` with 64 (P6num's
-/// also with 0); `storageSpecGetter` tests it for 0; and `compose` and the
-/// deserializers check it against the accepted widths (`isOneOf`).
+/// also with 0); `storageSpecGetter` tests it for 0; `compose` and the
+/// deserializers check it against the accepted widths (`isOneOf`); and
+/// `compose` makes the storage spec only when it is not 0.
 ///
 /// `stored` is a REPR's table of stored widths: `stored.exact` lists the
 /// rows chosen when `bits` is exactly the row's `bits`, and

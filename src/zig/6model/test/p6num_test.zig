@@ -270,11 +270,11 @@ fn expectSetAndGet(tc: *c.MVMThreadContext, num_type: *Object, bits: i64) !void 
         try expectEqual(readBack(edge, stored), bitsOf(num.getNum(tc, st, zig_box, bodyOf(zig_box))));
         try expectEqual(readBack(edge, stored), bitsOf(library.get_num.?(tc, st, zig_box, bodyOf(zig_box))));
 
-        // Inside another body, where the value is unaligned and has
+        // Inside another body, at aligned and unaligned offsets, with
         // neighbours: only the width's bytes of the window change, at any
         // offset, and a read takes only those bytes (the ones after them
-        // are the marker, which a wider read would return). The functions do not use the root; the serializer
-        // passes NULL.
+        // are the marker, which a wider read would return). The functions
+        // do not use the root; the serializer passes NULL.
         for (window_offsets) |window_offset| {
             errdefer std.debug.print("window at {d}\n", .{window_offset});
             var zig_buffer: [24]u8 = @splat(marker);

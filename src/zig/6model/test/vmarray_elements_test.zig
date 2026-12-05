@@ -586,7 +586,7 @@ test "writeBuf and readBuf copy bytes for the integer kinds" {
     }
 }
 
-/// Review Focus 2: the C's rule for an integer element, written out: a
+/// The C's rule for an integer element, written out: a
 /// bind keeps the low bits of the 64-bit register (`(MVMint8)value.i64`),
 /// a read sign-extends a signed element and zero-extends an unsigned one.
 fn cStoreRead(comptime T: type, v: i64) u64 {
@@ -2245,7 +2245,7 @@ fn popOrShiftVia(through_library: bool, comptime operation: enum { pop, shift },
 test "pop and shift return VMNull for a hole" {
     // ob-repro/OB19-holes.nqp, OB19-hole-to-sub.nqp: a hole (a NULL slot of
     // an object array, made by setelems growth) read as VMNull through
-    // at_pos but came back NULL from pop and shift. Review Focus 5: the
+    // at_pos but came back NULL from pop and shift. Also checked: the
     // result stored into a gen2 array, then collections (run under
     // -Dgc-debug=1 too).
     var vm: Vm = undefined;
@@ -2290,7 +2290,7 @@ test "pop and shift return VMNull for a hole" {
 }
 
 test "write_buf into spare room of an adopted buffer" {
-    // Review Focus 4: a buffer adopted from outside (nqp::encode and the
+    // A buffer adopted from outside (nqp::encode and the
     // other sites of traces/llm/bench/va-adoption-audit.md) whose room past
     // elems was never written; a write_buf past the end with a byte count
     // that is not a multiple of the element size grows within that room,

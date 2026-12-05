@@ -211,7 +211,7 @@ test "set_str and get_str with a string and with the null string, on a box and i
         try expect(str.getStr(tc, st, null, bodyOf(zig_box)) == value);
     }
 
-    // Inside another body, where the slot is unaligned and has
+    // Inside another body, at aligned and unaligned offsets, with
     // neighbours: only the slot's eight bytes change, at any offset, and a
     // read takes those bytes.
     for (window_offsets) |window_offset| {

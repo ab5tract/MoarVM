@@ -30,7 +30,9 @@ pub const OneBuffer = struct {
 
 /// A writer as serialization.c sets one up: an `MVM_malloc`ed buffer that
 /// `MVM_serialization_write_*` grows with `MVM_realloc`. It starts at 16
-/// bytes, so a test that writes two 64-bit numbers already grows it.
+/// bytes and grows when a write would pass its end, so a test that writes
+/// more than 16 bytes (three 64-bit numbers, or two 9-byte integers) grows
+/// it; two 64-bit numbers fill it exactly and do not.
 pub const GrowBuffer = struct {
     write_buffer: [*c]u8,
     write_offset: c.MVMuint32,
