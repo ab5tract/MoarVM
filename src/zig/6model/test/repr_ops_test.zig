@@ -322,18 +322,20 @@ test "a C function can fill a slot" {
 }
 
 test "a C REPR that uses the default macros dumps every such slot as default" {
-    // P6int.c writes MVM_REPR_DEFAULT_ATTR_FUNCS, _POS_FUNCS, _ASS_FUNCS and
-    // MVM_REPR_DEFAULT_ELEMS. `dumpOps` calls a slot `default` only when it
-    // holds the function `default_functions` gives that very path, so two
+    // P6bigint.c writes MVM_REPR_DEFAULT_ATTR_FUNCS, _POS_FUNCS, _ASS_FUNCS
+    // and MVM_REPR_DEFAULT_ELEMS. `dumpOps` calls a slot `default` only when
+    // it holds the function `default_functions` gives that very path, so two
     // same-typed defaults swapped there (push and unshift, pop and shift)
     // would show here as `own`. Its box_funcs mix its own functions with
-    // defaults, as checked below.
+    // defaults, as checked below. (P6int.c, which this test used until the
+    // Zig P6int, has the same shape; with `-Dzig-reprs` its table is built
+    // by `repr.Ops` from `default_functions` and would prove nothing here.)
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc = instance.*.main_thread;
-    const text = try dump(c.MVMP6int_initialize(tc));
+    const text = try dump(c.MVMP6bigint_initialize(tc));
     defer std.testing.allocator.free(text);
-    const own_box = [_][]const u8{ "box_funcs.set_int", "box_funcs.get_int", "box_funcs.set_uint", "box_funcs.get_uint" };
+    const own_box = [_][]const u8{ "box_funcs.set_int", "box_funcs.get_int", "box_funcs.set_uint", "box_funcs.get_uint", "box_funcs.get_boxed_ref" };
     var checked: usize = 0;
     var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
     while (lines.next()) |line| {
@@ -348,7 +350,7 @@ test "a C REPR that uses the default macros dumps every such slot as default" {
             if (std.mem.eql(u8, o, path)) break "own";
         } else "default";
         std.testing.expectEqualStrings(want, class) catch |e| {
-            std.debug.print("P6int {s}\n", .{path});
+            std.debug.print("P6bigint {s}\n", .{path});
             return e;
         };
         checked += 1;
@@ -402,9 +404,12 @@ test "the linked library's P6int, P6num and P6str tables have the C tables' shap
 //
 // The declarations two other REPRs would give `repr.Ops`, with bodies that
 // do nothing: P6int (a leaf with box functions and no storage) and MVMCode
-// (reference fields in its body). Each table must dump as the linked C
-// REPR's table does, slot for slot: `own` where the C has its own function,
+// (reference fields in its body). Each table must dump as the C REPR's
+// table does, slot for slot: `own` where the C has its own function,
 // `default` where it has a `MVM_REPR_DEFAULT_*` one, `null` where NULL.
+// MVMCode's C table is the linked library's; P6int's is its recorded dump
+// (`p6int_vtable_c.tsv`), since the linked library's P6int can be the Zig
+// one, whose table `repr.Ops` built.
 
 const Tc = [*c]c.MVMThreadContext;
 const St = [*c]c.MVMSTable;
@@ -489,9 +494,11 @@ test "P6int and MVMCode, declared for repr.Ops, get their C tables' shape" {
     const tc = instance.*.main_thread;
     const p6int = comptime repr.Ops(P6int);
     const code = comptime repr.Ops(MVMCode);
-    try expectSameShape(c.MVMP6int_initialize(tc), &p6int);
+    const p6int_dump = try dump(&p6int);
+    defer std.testing.allocator.free(p6int_dump);
+    try std.testing.expectEqualStrings(@embedFile("p6int_vtable_c.tsv"), p6int_dump);
     try expectSameShape(c.MVMCode_initialize(tc), &code);
     // The C function in the allocate slot is the very one, as serialization.c
     // expects.
-    try std.testing.expectEqual(c.MVMP6int_initialize(tc).*.allocate, p6int.allocate);
+    try std.testing.expectEqual(addr(&c.MVM_gc_allocate_object), addr(p6int.allocate.?));
 }

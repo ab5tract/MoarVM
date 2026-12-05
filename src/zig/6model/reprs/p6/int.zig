@@ -1,0 +1,540 @@
+//! The P6int REPR's functions: the native integer box (`MVMP6int`,
+//! src/6model/reprs/P6int.h), as src/6model/reprs/P6int.c does them. The
+//! table and the exports are in ../P6int.zig; what P6int shares with P6num
+//! and P6str is in shared.zig.
+//!
+//! A P6int type has a width, `bits` in its REPR data, and its boxes hold
+//! one integer in a union of eight members (`value.i64` to `value.u8`).
+//! The C repeats one four-armed `switch (repr_data->bits)` in `copy_to` and
+//! the four box functions, and writes its spesh rewrites once per
+//! signedness. Here:
+//!
+//! - `stored_widths` states the four stored widths once, each with its
+//!   signed and its unsigned union member, and `storage` says which `bits`
+//!   chooses which: 64, 32 and 16 their own, every other value the 8-bit
+//!   one;
+//! - `storeArm`, `loadArm`, `copyArm` and `alignArm` are each one body,
+//!   generic over the width (and the first two over the signedness),
+//!   reached through `shared.byWidth`, the one generated switch;
+//! - `boxRewrite` is one body for `box_i` and `box_u`, `unboxRewrite` one
+//!   for `unbox_i`, `decont_i`, `unbox_u` and `decont_u`.
+//!
+//! What the C does is kept, including what looks like an accident; each
+//! such place names its entry of traces/llm/bench/p6-differences.md (C1 to
+//! C9, D1 to D15).
+//!
+//! Pointers. `data` is where the value lies: the body of a box, or a place
+//! inside the body of another object (a P6opaque attribute, a CStruct
+//! member) at whatever offset that object's layout gives. It is therefore
+//! read and written as an unaligned union (`valueAt`), and the bytes past
+//! the width are not touched. The STable's REPR data is loaded as the C
+//! loads it and read without a NULL test, except in `get_storage_spec`,
+//! the one function whose C tests it: every P6int STable a program can
+//! reach has REPR data (C6), and without it this faults at the first read
+//! as the C does. `root` is not used by any function here and may be NULL.
+//!
+//! Nothing here is exported, so the unit tests link this file beside
+//! libmoar.
+const std = @import("std");
+const moar = @import("moar");
+const c = moar.c;
+const shared = @import("shared.zig");
+
+const Tc = shared.Tc;
+const St = shared.St;
+const Obj = shared.Obj;
+const Reader = shared.Reader;
+const Writer = shared.Writer;
+const Signedness = std.builtin.Signedness;
+
+/// The object, its body, the union in the body and the REPR data, all
+/// defined once, in P6int.h.
+const Instance = c.MVMP6int;
+const Body = c.MVMP6intBody;
+const Value = @FieldType(Body, "value");
+const ReprData = c.MVMP6intREPRData;
+
+// ---- the layouts ---------------------------------------------------------------
+
+// Generates nothing: what the code below and its C readers rely on. The
+// value is the body's first and only field, an eight-byte union, 24 bytes
+// into the object, and the REPR data is two 16-bit fields and the storage
+// spec (nativecall.c and P6opaque.c read it: D12). `layout_probe.c` gives
+// the C compiler's values for the same, which test/p6int_test.zig compares
+// with translate-c's.
+comptime {
+    std.debug.assert(@sizeOf(Body) == 8);
+    std.debug.assert(@offsetOf(Body, "value") == 0);
+    std.debug.assert(@sizeOf(Value) == 8);
+    std.debug.assert(@sizeOf(Instance) == 32);
+    std.debug.assert(shared.valueOffset(Instance) == 24);
+    std.debug.assert(@sizeOf(ReprData) == 16);
+    std.debug.assert(@offsetOf(ReprData, "bits") == 0);
+    std.debug.assert(@offsetOf(ReprData, "is_unsigned") == 2);
+    std.debug.assert(@offsetOf(ReprData, "storage_spec") == 4);
+    std.debug.assert(@FieldType(ReprData, "bits") == c.MVMint16);
+    std.debug.assert(@FieldType(ReprData, "is_unsigned") == c.MVMint16);
+}
+
+// ---- the stored widths -----------------------------------------------------------
+
+/// One stored width: how many bits, and the names of the union members
+/// that hold a signed and an unsigned integer of that width. The names are
+/// also the suffixes of the `sp_get_*` instructions that read them.
+pub const Width = struct {
+    bits: comptime_int,
+    signed: []const u8,
+    unsigned: []const u8,
+
+    /// The name of the member for `signedness`: `"i32"` or `"u32"` for the
+    /// 32-bit row.
+    pub fn member(comptime width: Width, comptime signedness: Signedness) []const u8 {
+        return switch (signedness) {
+            .signed => width.signed,
+            .unsigned => width.unsigned,
+        };
+    }
+
+    /// That member's type in the header: `MVMint32` or `MVMuint32` for the
+    /// 32-bit row.
+    pub fn Member(comptime width: Width, comptime signedness: Signedness) type {
+        return @FieldType(Value, width.member(signedness));
+    }
+
+    /// The instruction that reads that member of a box directly:
+    /// `MVM_OP_sp_get_i32` or `MVM_OP_sp_get_u32` for the 32-bit row.
+    fn directReadOp(comptime width: Width, comptime signedness: Signedness) c.MVMuint16 {
+        return @field(c, "MVM_OP_sp_get_" ++ width.member(signedness));
+    }
+};
+
+/// The four widths a box is stored in, widest first as the C's switches
+/// list them.
+pub const stored_widths = [_]Width{
+    .{ .bits = 64, .signed = "i64", .unsigned = "u64" },
+    .{ .bits = 32, .signed = "i32", .unsigned = "u32" },
+    .{ .bits = 16, .signed = "i16", .unsigned = "u16" },
+    .{ .bits = 8, .signed = "i8", .unsigned = "u8" },
+};
+
+/// Which `bits` is stored in which width, for `shared.byWidth`: 64, 32 and
+/// 16 in their own, and every other value in 8 bits, the C's `default:`
+/// arm. That covers the legal 8, 4, 2 and 1 and also a width a failed
+/// compose left in the REPR data (3, 128, 0, a negative number: D1, D4).
+pub const storage = .{
+    .exact = stored_widths[0..3],
+    .otherwise = stored_widths[3],
+};
+
+// Generates nothing: the table against the header. Each row's two members
+// exist, are integers of the row's width and of the signedness the row
+// says, and the union has no member the table does not name, so a member
+// added to P6int.h fails the build here.
+comptime {
+    for (stored_widths) |width| {
+        for ([_]Signedness{ .signed, .unsigned }) |signedness| {
+            const member_info = @typeInfo(width.Member(signedness)).int;
+            if (member_info.bits != width.bits or member_info.signedness != signedness)
+                @compileError("int.zig: value." ++ width.member(signedness) ++ " is not the integer the width table says");
+        }
+    }
+    if (@typeInfo(Value).@"union".field_names.len != 2 * stored_widths.len)
+        @compileError("int.zig: MVMP6intBody's union has a member the width table does not name");
+}
+
+/// The 64-bit integer a box function takes or returns for `signedness`:
+/// `MVMint64` for `set_int` and `get_int`, `MVMuint64` for `set_uint` and
+/// `get_uint`.
+fn Wide(comptime signedness: Signedness) type {
+    return switch (signedness) {
+        .signed => c.MVMint64,
+        .unsigned => c.MVMuint64,
+    };
+}
+
+// ---- reading the pointers ------------------------------------------------------
+
+/// The union at `data` (the C's `((MVMP6intBody *)data)->value`), with no
+/// alignment assumed: see "Pointers" above.
+inline fn valueAt(data: ?*anyopaque) [*c]align(1) Value {
+    return @ptrCast(data);
+}
+
+/// The STable's REPR data as the C loads it, `(MVMP6intREPRData *)
+/// st->REPR_data`; see "Pointers" above for NULL.
+inline fn reprDataOf(st: St) [*c]ReprData {
+    return @ptrCast(@alignCast(st.*.REPR_data));
+}
+
+// ---- the box functions and copy_to -----------------------------------------------
+
+/// The store of `set_int` and `set_uint` for one width: `value` narrowed
+/// to the width (the C's `(MVMint32)value`: the low bits are kept) into the
+/// member of that width and signedness. Only that member's bytes are
+/// written.
+fn storeArm(comptime width: Width, comptime signedness: Signedness, data: ?*anyopaque, value: Wide(signedness)) void {
+    @field(valueAt(data).*, width.member(signedness)) = @truncate(value);
+}
+
+/// The read of `get_int` and `get_uint` for one width: the member of that
+/// width and signedness, widened to 64 bits, so sign-extended by `get_int`
+/// and zero-extended by `get_uint`.
+fn loadArm(comptime width: Width, comptime signedness: Signedness, data: ?*anyopaque) Wide(signedness) {
+    return @field(valueAt(data).*, width.member(signedness));
+}
+
+/// `copy_to` for one width: the signed member of that width from one body
+/// to the other, as the C copies it.
+fn copyArm(comptime width: Width, source: ?*anyopaque, destination: ?*anyopaque) void {
+    @field(valueAt(destination).*, width.signed) = @field(valueAt(source).*, width.signed);
+}
+
+/// The alignment `mk_storage_spec` writes for one width, the C's
+/// `ALIGNOF(MVMint32)`.
+fn alignArm(comptime width: Width) c.MVMuint16 {
+    return @alignOf(width.Member(.signed));
+}
+
+/// `set_int` (`.signed`, exported as `MVMP6int_set_int`, P6int.c 79-87) and
+/// `set_uint` (`.unsigned`, P6int.c 59-67): one function per signedness
+/// that stores `value` in the width the type's `bits` chooses (`storage`),
+/// through the member of that signedness. The type's own signedness plays
+/// no part: an unsigned type's value written by `set_int` has the same
+/// bytes (D2). `setter(.unsigned)` is the function
+///
+/// ```zig
+/// fn set(tc: Tc, st: St, root: Obj, data: ?*anyopaque, value: c.MVMuint64) callconv(.c) void {
+///     const bits = reprDataOf(st).*.bits;
+///     if (bits == 64) return storeArm(<64-bit row>, .unsigned, data, value); // value.u64 = value
+///     if (bits == 32) return storeArm(<32-bit row>, .unsigned, data, value); // value.u32 = @truncate(value)
+///     if (bits == 16) return storeArm(<16-bit row>, .unsigned, data, value); // value.u16 = @truncate(value)
+///     return storeArm(<8-bit row>, .unsigned, data, value);                  // value.u8 = @truncate(value)
+/// }
+/// ```
+///
+/// and `setter(.signed)` the same with `MVMint64` and the `i` members.
+/// Written twice with one argument, it names one function: the table's
+/// slot and the export are the same address.
+pub fn setter(comptime signedness: Signedness) fn (Tc, St, Obj, ?*anyopaque, Wide(signedness)) callconv(.c) void {
+    return struct {
+        fn set(tc: Tc, st: St, root: Obj, data: ?*anyopaque, value: Wide(signedness)) callconv(.c) void {
+            _ = tc;
+            _ = root;
+            shared.byWidth(void, storage, reprDataOf(st).*.bits, storeArm, .{ signedness, data, value });
+        }
+    }.set;
+}
+
+/// `get_int` (`.signed`, exported as `MVMP6int_get_int`, P6int.c 89-97) and
+/// `get_uint` (`.unsigned`, P6int.c 69-77): one function per signedness
+/// that reads the width the type's `bits` chooses, sign-extended by
+/// `get_int` and zero-extended by `get_uint` whatever the type's own
+/// signedness (D2). It expands as `setter` does, with `loadArm` in the
+/// arms: `getter(.signed)` returns `value.i64`, `value.i32`, `value.i16`
+/// or `value.i8` as an `MVMint64`.
+pub fn getter(comptime signedness: Signedness) fn (Tc, St, Obj, ?*anyopaque) callconv(.c) Wide(signedness) {
+    return struct {
+        fn get(tc: Tc, st: St, root: Obj, data: ?*anyopaque) callconv(.c) Wide(signedness) {
+            _ = tc;
+            _ = root;
+            return shared.byWidth(Wide(signedness), storage, reprDataOf(st).*.bits, loadArm, .{ signedness, data });
+        }
+    }.get;
+}
+
+/// `copy_to` (P6int.c 47-57): the value in the width the type's `bits`
+/// chooses, from `source` to `destination`. The destination's bytes past
+/// the width are left as they are.
+pub fn copyTo(tc: Tc, st: St, source: ?*anyopaque, destination_root: Obj, destination: ?*anyopaque) callconv(.c) void {
+    _ = tc;
+    _ = destination_root;
+    shared.byWidth(void, storage, reprDataOf(st).*.bits, copyArm, .{ source, destination });
+}
+
+/// `MVMP6int_is_unsigned` (P6int.c 99-101): the 16 bits the REPR data holds
+/// for `unsigned`, not a truth value: 256 for a type composed with 256
+/// (C3). Its one caller is nativecall.c (D12).
+pub fn isUnsigned(st: St) callconv(.c) c.MVMint16 {
+    return reprDataOf(st).*.is_unsigned;
+}
+
+// ---- the storage spec ------------------------------------------------------------
+
+/// The spec of a type without REPR data or with `bits` 0 (P6int.c 108-115):
+/// 64 bits, signed.
+pub const default_storage_spec: c.MVMStorageSpec = .{
+    .inlineable = c.MVM_STORAGE_SPEC_INLINED,
+    .bits = @bitSizeOf(c.MVMint64),
+    .@"align" = @alignOf(c.MVMint64),
+    .boxed_primitive = c.MVM_STORAGE_SPEC_BP_INT,
+    .can_box = c.MVM_STORAGE_SPEC_CAN_BOX_INT,
+    .is_unsigned = 0,
+};
+
+/// `mk_storage_spec` (P6int.c 9-23): fills `spec` from the REPR data's two
+/// 16-bit fields, which the C passes as `MVMuint16`. `bits` is written as
+/// it is, so a width a failed compose left arrives in the spec (D13).
+/// `is_unsigned` decides the boxed primitive as a 16-bit truth value and is
+/// then narrowed to the spec's 8 bits: 256 gives an unsigned boxed
+/// primitive with `is_unsigned` 0 (C3). The alignment is that of the width
+/// `bits` is stored in (`storage`).
+fn makeStorageSpec(bits: c.MVMint16, is_unsigned: c.MVMint16, spec: *c.MVMStorageSpec) void {
+    spec.inlineable = c.MVM_STORAGE_SPEC_INLINED;
+    spec.boxed_primitive = if (is_unsigned != 0) c.MVM_STORAGE_SPEC_BP_UINT64 else c.MVM_STORAGE_SPEC_BP_INT;
+    spec.can_box = c.MVM_STORAGE_SPEC_CAN_BOX_INT;
+    spec.bits = @bitCast(bits);
+    spec.is_unsigned = @truncate(@as(c.MVMuint16, @bitCast(is_unsigned)));
+    spec.@"align" = shared.byWidth(c.MVMuint16, storage, bits, alignArm, .{});
+}
+
+/// `get_storage_spec` (P6int.c 119-124): the type's own spec, or
+/// `default_storage_spec` without REPR data or with `bits` 0 (C6).
+pub const getStorageSpec = shared.storageSpecGetter(ReprData, &default_storage_spec);
+
+// ---- compose ---------------------------------------------------------------------
+
+/// The C type codes `compose` accepts for `bits` (P6int.h, P6int.c 139-152)
+/// and the C type each stands for, for `shared.bitsOfCTypeCode`: the width
+/// is that type's on the build's platform. The bool code is the size of
+/// `MVM_BOOL` where the configuration defines it and of `char` where not.
+const c_type_codes = .{
+    .{ c.MVM_P6INT_C_TYPE_CHAR, c_char },
+    .{ c.MVM_P6INT_C_TYPE_SHORT, c_short },
+    .{ c.MVM_P6INT_C_TYPE_INT, c_int },
+    .{ c.MVM_P6INT_C_TYPE_LONG, c_long },
+    .{ c.MVM_P6INT_C_TYPE_LONGLONG, c_longlong },
+    .{ c.MVM_P6INT_C_TYPE_SIZE_T, usize },
+    .{ c.MVM_P6INT_C_TYPE_BOOL, if (@hasDecl(c, "MVM_BOOL")) c.MVM_BOOL else c_char },
+    .{ c.MVM_P6INT_C_TYPE_ATOMIC, c.AO_t },
+};
+
+/// The format of both width checks' throw; `compose` passes the stored
+/// field and `deserialize_repr_data` a copy read before the data is freed,
+/// each the narrowed value with its sign (D11).
+const unsupported_size_format = "MVMP6int: Unsupported int size (%dbit)";
+
+/// `compose` (P6int.c 127-167): reads `{ integer => { bits, unsigned } }`
+/// into the REPR data and makes the storage spec again. In the C's order
+/// and with its effects:
+///
+/// - `bits` is narrowed to the REPR data's 16 bits and stored, then a C
+///   type code is replaced by its width and stored, and only then is the
+///   width checked, so a refused width stays in the REPR data while the
+///   spec is the old one (C1, D4); 65536 + 16 is accepted as 16, 65535 is
+///   the code -1;
+/// - `integer` without `bits` (or with a null under it) resets the width to
+///   64 (C2);
+/// - `unsigned` is narrowed to 16 bits and replaces the old value only when
+///   the key is there: it is sticky (C3, D3). After a refused width it is
+///   not read at all;
+/// - without the `integer` key nothing is read or checked. Then, in every
+///   case that did not throw, the spec is made from what the REPR data
+///   holds unless `bits` is 0, a width an earlier failed compose left
+///   included (D13).
+pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
+    const repr_data = reprDataOf(st);
+    // The C copies the string constants; they do not change.
+    const str_consts = &tc.*.instance.*.str_consts;
+
+    const info = c.MVM_repr_at_key_o(tc, info_hash, str_consts.integer);
+    if (c.MVM_is_null(tc, info) == 0) {
+        const bits_object = c.MVM_repr_at_key_o(tc, info, str_consts.bits);
+        const is_unsigned_object = c.MVM_repr_at_key_o(tc, info, str_consts.unsigned_str);
+
+        if (c.MVM_is_null(tc, bits_object) == 0) {
+            repr_data.*.bits = @truncate(c.MVM_repr_get_int(tc, bits_object));
+            repr_data.*.bits = shared.bitsOfCTypeCode(c_type_codes, repr_data.*.bits);
+            if (!shared.isOneOf(&shared.integer_widths, repr_data.*.bits))
+                c.MVM_exception_throw_adhoc(tc, unsupported_size_format, @as(c_int, repr_data.*.bits));
+        } else {
+            repr_data.*.bits = @bitCast(default_storage_spec.bits);
+        }
+
+        if (c.MVM_is_null(tc, is_unsigned_object) == 0)
+            repr_data.*.is_unsigned = @truncate(c.MVM_repr_get_int(tc, is_unsigned_object));
+    }
+    if (repr_data.*.bits != 0)
+        makeStorageSpec(repr_data.*.bits, repr_data.*.is_unsigned, &repr_data.*.storage_spec);
+}
+
+// ---- serialization ---------------------------------------------------------------
+
+/// `deserialize_stable_size` (P6int.c 170-172): `st->size =
+/// sizeof(MVMP6int)`.
+pub const deserializeStableSize = shared.deserializeStableSize(Instance);
+
+/// `serialize_repr_data` (P6int.c 175-179): the width, then the signedness,
+/// each as the 16-bit value the REPR data holds.
+pub fn serializeReprData(tc: Tc, st: St, writer: Writer) callconv(.c) void {
+    const repr_data = reprDataOf(st);
+    c.MVM_serialization_write_int(tc, writer, repr_data.*.bits);
+    c.MVM_serialization_write_int(tc, writer, repr_data.*.is_unsigned);
+}
+
+/// `deserialize` (P6int.c 201-203): the integer read is stored by
+/// `set_int`, so narrowed to the type's width.
+pub const deserialize = shared.boxDeserializer(c.MVM_serialization_read_int, setter(.signed));
+
+/// `serialize` (P6int.c 205-207): what `get_int` reads is written, the
+/// value sign-extended from the type's width, for an unsigned type too
+/// (D2).
+pub const serialize = shared.boxSerializer(c.MVM_serialization_write_int, getter(.signed));
+
+// ---- the functions that allocate -------------------------------------------------
+
+/// The type-level hooks that allocate or free REPR data, over the REPR's
+/// allocator: `Source` is a struct type with `pub fn get()
+/// std.mem.Allocator` (../P6int.zig returns `moar.mvm_allocator`, the unit
+/// tests `std.testing.allocator`). A namespace of functions with their
+/// vtable slots' types, plus `typeObjectFor`, which builds the
+/// `type_object_for` function for a given table. It has no state.
+pub fn TypeHooks(comptime Source: type) type {
+    return struct {
+        const Data = shared.ReprDataStore(Source, ReprData);
+
+        /// The REPR data of a new type (P6int.c 32-36): 64 bits, signed,
+        /// with the spec made.
+        fn newReprData() *ReprData {
+            const repr_data = Data.create();
+            repr_data.bits = @bitSizeOf(c.MVMint64);
+            repr_data.is_unsigned = 0;
+            makeStorageSpec(repr_data.bits, repr_data.is_unsigned, &repr_data.storage_spec);
+            return repr_data;
+        }
+
+        /// The `type_object_for` function of the REPR whose table is
+        /// `this_repr` (P6int.c 27-44): `shared.typeObjectFor` with P6int's
+        /// object struct and `newReprData`. ../P6int.zig passes the address
+        /// of its own table.
+        pub fn typeObjectFor(comptime this_repr: *const c.MVMREPROps) fn (Tc, Obj) callconv(.c) Obj {
+            return shared.typeObjectFor(this_repr, Instance, newReprData);
+        }
+
+        /// `deserialize_repr_data` (P6int.c 182-199): new REPR data
+        /// (allocated before the reads, as the C), the width and the
+        /// signedness read and narrowed to 16 bits each, then the width
+        /// checked: 65536 + 16 arrives as 16 and is accepted (D14). A
+        /// refused width frees the data and throws with the narrowed value,
+        /// and the STable is left without REPR data. Otherwise the spec is
+        /// made and the data stored. Unlike `compose` this accepts no C
+        /// type code (D7).
+        pub fn deserializeReprData(tc: Tc, st: St, reader: Reader) callconv(.c) void {
+            const repr_data = Data.create();
+
+            repr_data.bits = @truncate(c.MVM_serialization_read_int(tc, reader));
+            repr_data.is_unsigned = @truncate(c.MVM_serialization_read_int(tc, reader));
+
+            if (!shared.isOneOf(&shared.integer_widths, repr_data.bits)) {
+                const refused_bits = repr_data.bits;
+                Data.destroy(repr_data);
+                c.MVM_exception_throw_adhoc(tc, unsupported_size_format, @as(c_int, refused_bits));
+            }
+
+            makeStorageSpec(repr_data.bits, repr_data.is_unsigned, &repr_data.storage_spec);
+
+            st.*.REPR_data = repr_data;
+        }
+
+        /// `gc_free_repr_data` (P6int.c 104-106).
+        pub const gcFreeReprData = Data.gcFreeReprData;
+    };
+}
+
+// ---- the specializer ---------------------------------------------------------------
+
+/// The box rewrite, one body for `box_i` (`.signed`) and `box_u`
+/// (`.unsigned`) (P6int.c 212-237 and 238-263, the same text but for the
+/// letter). For a 64-bit type without a finalizer the instruction becomes
+///
+///     sp_fastbox_i target, sizeof(MVMP6int), <spesh slot of the STable>,
+///                  offsetof(MVMP6int, body.value), value
+///
+/// (`sp_fastbox_u` for `box_u`), or, when the type is in the int cache,
+/// `sp_fastbox_i_ic` (`sp_fastbox_u_ic`) with a sixth operand, the type's
+/// cache slot: 0 for BOOTInt, the next ones for the `int_box` types of
+/// HLL configurations (D9). The comment is "box_i into a <the type's debug
+/// name>" ("box_u into a ..."). The type register's use by the instruction
+/// is deleted and the target is known to be a concrete object of the type.
+/// The calls are in the C's order, so the spesh slot gets the same number.
+/// Every other type is left alone: 32, 16 and 8 bits and below, a width a
+/// failed compose left, and a 64-bit type with a finalizer (D8).
+///
+/// The size operand is `st->size` narrowed to the 16-bit literal, as the C
+/// stores it; the sixth operand is written for both forms, as the C writes
+/// it (-1 for a type outside the cache, which `sp_fastbox_i` does not
+/// read).
+fn boxRewrite(comptime signedness: Signedness, tc: Tc, st: St, graph: shared.Graph, ins: shared.Ins) void {
+    const letter = switch (signedness) {
+        .signed => "i",
+        .unsigned => "u",
+    };
+    const fastbox_op: c.MVMuint16 = @field(c, "MVM_OP_sp_fastbox_" ++ letter);
+    const fastbox_int_cache_op: c.MVMuint16 = @field(c, "MVM_OP_sp_fastbox_" ++ letter ++ "_ic");
+
+    if (reprDataOf(st).*.bits == 64 and (st.*.mode_flags & c.MVM_FINALIZE_TYPE) == 0) {
+        const int_cache_type_index = c.MVM_intcache_type_index(tc, st.*.WHAT);
+        const target_facts = c.MVM_spesh_get_facts(tc, graph, ins.*.operands[0]);
+        const orig_operands = ins.*.operands;
+
+        c.MVM_spesh_graph_add_comment(tc, graph, ins, "box_" ++ letter ++ " into a %s", c.MVM_6model_get_stable_debug_name(tc, st));
+
+        ins.*.info = c.MVM_op_get_op(if (int_cache_type_index < 0) fastbox_op else fastbox_int_cache_op);
+        ins.*.operands = @ptrCast(@alignCast(c.MVM_spesh_alloc(tc, graph, 6 * @sizeOf(c.MVMSpeshOperand))));
+        ins.*.operands[0] = orig_operands[0];
+        ins.*.operands[1].lit_i16 = @bitCast(@as(c.MVMuint16, @truncate(st.*.size)));
+        ins.*.operands[2].lit_i16 = c.MVM_spesh_add_spesh_slot(tc, graph, @ptrCast(st));
+        ins.*.operands[3].lit_i16 = comptime shared.valueOffset(Instance);
+        ins.*.operands[4] = orig_operands[1];
+        ins.*.operands[5].lit_i16 = @truncate(int_cache_type_index);
+        c.MVM_spesh_usages_delete_by_reg(tc, graph, orig_operands[2], ins);
+        target_facts.*.flags |= c.MVM_SPESH_FACT_KNOWN_TYPE | c.MVM_SPESH_FACT_CONCRETE;
+        target_facts.*.type = st.*.WHAT;
+    }
+}
+
+/// The `sp_get_*` instruction that reads a box of exactly `bits` bits for
+/// `signedness`, or null when no stored width has that many (P6int.c
+/// 266-270 and 289-293). Unlike the box functions this goes by the exact
+/// width: 8 bits has its instruction, while 4, 2 and 1 bits and a width a
+/// failed compose left have none, although all of them are stored as one
+/// byte (D8). For `.signed` it expands to
+///
+/// ```zig
+/// if (bits == 64) return c.MVM_OP_sp_get_i64;
+/// if (bits == 32) return c.MVM_OP_sp_get_i32;
+/// if (bits == 16) return c.MVM_OP_sp_get_i16;
+/// if (bits == 8) return c.MVM_OP_sp_get_i8;
+/// return null;
+/// ```
+inline fn directReadOpFor(comptime signedness: Signedness, bits: c.MVMint16) ?c.MVMuint16 {
+    inline for (stored_widths) |width| {
+        if (bits == width.bits) return comptime width.directReadOp(signedness);
+    }
+    return null;
+}
+
+/// The unbox rewrite, one body for `unbox_i` and `decont_i` (`.signed`)
+/// and for `unbox_u` and `decont_u` (`.unsigned`) (P6int.c 264-286 and
+/// 287-309): a type of exactly 64, 32, 16 or 8 bits gets
+/// `shared.lowerToDirectRead` with the `sp_get_*` of its width and that
+/// signedness; every other type is left alone. A finalizer does not
+/// matter here.
+fn unboxRewrite(comptime signedness: Signedness, tc: Tc, st: St, graph: shared.Graph, ins: shared.Ins) void {
+    if (directReadOpFor(signedness, reprDataOf(st).*.bits)) |direct_read_op|
+        shared.lowerToDirectRead(Instance, tc, st, graph, ins, direct_read_op);
+}
+
+/// The REPR's `spesh` (P6int.c 209-311): `box_i` and `box_u` go to
+/// `boxRewrite`, `unbox_i`, `decont_i`, `unbox_u` and `decont_u` to
+/// `unboxRewrite`, each with the signedness of the instruction, not of the
+/// type; every other instruction is left as it is.
+pub fn spesh(tc: Tc, st: St, graph: shared.Graph, basic_block: shared.BasicBlock, ins: shared.Ins) callconv(.c) void {
+    _ = basic_block;
+    switch (shared.opcodeOf(ins.*.info)) {
+        c.MVM_OP_box_i => boxRewrite(.signed, tc, st, graph, ins),
+        c.MVM_OP_box_u => boxRewrite(.unsigned, tc, st, graph, ins),
+        c.MVM_OP_unbox_i, c.MVM_OP_decont_i => unboxRewrite(.signed, tc, st, graph, ins),
+        c.MVM_OP_unbox_u, c.MVM_OP_decont_u => unboxRewrite(.unsigned, tc, st, graph, ins),
+        else => {},
+    }
+}

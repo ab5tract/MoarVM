@@ -37,3 +37,30 @@ size_t moar_probe_offsetof_array_repr_data_elem_type(void) { return offsetof(MVM
  * opcode through a mirror and checks these against it. */
 size_t moar_probe_offsetof_opinfo_opcode(void) { return offsetof(MVMOpInfo, opcode); }
 size_t moar_probe_sizeof_opinfo_opcode(void) { return sizeof(((MVMOpInfo *)0)->opcode); }
+/* MVMOpInfo's name, which the P6 family's spesh hooks print in a comment
+ * (src/zig/6model/reprs/p6/shared.zig mirrors opcode and name). */
+size_t moar_probe_offsetof_opinfo_name(void) { return offsetof(MVMOpInfo, name); }
+size_t moar_probe_sizeof_opinfo_name(void) { return sizeof(((MVMOpInfo *)0)->name); }
+/* P6int's body, object and REPR data (P6int.h), which the Zig P6int
+ * (src/zig/6model/reprs/p6/int.zig) uses through translate-c, and the
+ * alignment mk_storage_spec gives each stored width. That is moar.h's
+ * ALIGNOF, which, HAVE_ALIGNOF being defined nowhere, measures the padding
+ * of struct { char c; t _h; } by arithmetic on a null pointer; the
+ * sanitizer of a safe test build traps that here, so the probe asks for
+ * the same padding with offsetof. */
+#define MOAR_PROBE_ALIGNOF(t) offsetof(struct { char c; t _h; }, _h)
+size_t moar_probe_sizeof_p6int_body(void) { return sizeof(MVMP6intBody); }
+size_t moar_probe_sizeof_p6int(void) { return sizeof(MVMP6int); }
+size_t moar_probe_sizeof_p6int_repr_data(void) { return sizeof(MVMP6intREPRData); }
+size_t moar_probe_offsetof_p6int_body_value(void) { return offsetof(MVMP6int, body.value); }
+size_t moar_probe_offsetof_p6int_repr_data_bits(void) { return offsetof(MVMP6intREPRData, bits); }
+size_t moar_probe_offsetof_p6int_repr_data_is_unsigned(void) { return offsetof(MVMP6intREPRData, is_unsigned); }
+size_t moar_probe_offsetof_p6int_repr_data_storage_spec(void) { return offsetof(MVMP6intREPRData, storage_spec); }
+size_t moar_probe_alignof_int(int bits) {
+    switch (bits) {
+    case 64: return MOAR_PROBE_ALIGNOF(MVMint64);
+    case 32: return MOAR_PROBE_ALIGNOF(MVMint32);
+    case 16: return MOAR_PROBE_ALIGNOF(MVMint16);
+    default: return MOAR_PROBE_ALIGNOF(MVMint8);
+    }
+}

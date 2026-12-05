@@ -47,4 +47,5 @@ comptime {
     // One line per [zig-reprs] line of build/sources.list, in this form
     // (the build looks for the line of every selected REPR).
     if (reprSelected("VMArray")) _ = @import("6model/reprs/VMArray.zig");
+    if (reprSelected("P6int")) _ = @import("6model/reprs/P6int.zig");
 }
