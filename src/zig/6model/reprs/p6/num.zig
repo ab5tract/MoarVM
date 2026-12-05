@@ -217,9 +217,12 @@ pub const getStorageSpec = shared.storageSpecGetter(ReprData, &default_storage_s
 // ---- compose ---------------------------------------------------------------------
 
 /// The C type codes `compose` accepts for `bits` (P6num.h, P6num.c 100-104)
-/// and the C type each stands for, for `shared.bitsOfCTypeCode`: the width
-/// is that type's on the build's platform, so the long double code is 128
-/// bits on x86-64, which the check then refuses (C5).
+/// and the C type each stands for, for `shared.bitsOfCTypeCode`: -1 `float`,
+/// -2 `double`, -3 `long double` (D6). The width is that type's on the
+/// build's platform, so the long double code is 128 bits on x86-64, which
+/// the check then refuses (C5). Any other negative value is no code: it
+/// goes to the width check as it is and is in the message with its sign
+/// (D6).
 const c_type_codes = .{
     .{ c.MVM_P6NUM_C_TYPE_FLOAT, f32 },
     .{ c.MVM_P6NUM_C_TYPE_DOUBLE, f64 },
@@ -244,7 +247,15 @@ const composable_widths = [_]c.MVMint16{ 32, 64 };
 /// - without the `float` key nothing is read or checked. Then, in every
 ///   case that did not throw, the spec is made from what the REPR data
 ///   holds unless `bits` is 0, a width an earlier failed compose left
-///   included (D13).
+///   included (D13);
+/// - a throw while `bits` is read (`MVM_repr_get_int` on an object that
+///   does not unbox to an integer) comes before anything is stored and
+///   leaves the type as it was (D4): P6num has one key, so there is no
+///   state between two stores as in P6int;
+/// - nothing guards against a second compose. A box made before it is
+///   read, written and copied through the new width from then on: one
+///   made at 64 bits and read after a compose to 32 gives the first four
+///   bytes of its num64 as a num32 (D5).
 pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
     const repr_data = shared.reprDataOf(ReprData, st);
     // The C copies the string constants; they do not change.

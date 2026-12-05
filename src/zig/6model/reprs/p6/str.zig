@@ -24,9 +24,15 @@
 //! inside the body of another object (a P6opaque attribute), and then
 //! `root`, the object the barrier is applied to, is that other object. The
 //! slot is read and written with no alignment assumed (`shared.valueAt`).
-//! The one exception is `gcMark`: the collector's worklist holds aligned
-//! slot addresses, and every slot a P6str is marked at is aligned (a box's
-//! body; a P6opaque attribute at the storage spec's alignment). `root` is
+//! The one function here that takes `data` as aligned is `gcMark`: the
+//! collector's worklist holds aligned slot addresses (`moar.worklistAdd`
+//! casts to one itself), and every caller of a P6str's `gc_mark` passes an
+//! aligned slot. Three pass an object's body: the collector
+//! (src/zig/gc/collect.zig 632-633 in the default build, src/gc/collect.c
+//! 411-412 with `-Dzig-gc=false`) and the heap snapshot
+//! (src/profiler/heapsnapshot.c 476-477, which goes by `gc_mark` because
+//! P6str has no `describe_refs`). The fourth, src/6model/reprs/P6opaque.c
+//! 126, passes a flattened attribute at the storage spec's alignment. `root` is
 //! dereferenced by the barrier, as in the C, and is an object wherever the
 //! C calls these functions; `getStr` does not use it.
 //!

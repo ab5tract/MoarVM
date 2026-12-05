@@ -442,10 +442,16 @@ test "compose leaves the REPR data the library's compose leaves" {
     const Step = struct {
         shape: Shape = .float_hash,
         bits: ?i64 = null,
-        /// What the REPR data must hold after the step, where the row is
-        /// here to pin a value and not only the agreement.
-        expected_bits: ?i16 = null,
+        /// What the REPR data must hold after the step: the width, and with
+        /// it the storage spec of that width, written out below. The
+        /// agreement with the linked library pins nothing in the default
+        /// build, where the library's compose is this same Zig function.
+        expected_bits: i16,
     };
+    // The spec of a width, by hand from P6num.c 6-17: a num32 is aligned to
+    // 4 and a num64 to 8; everything else is the same for both.
+    const ExpectedSpec = struct { bits: u16, alignment: u16 };
+    const expected_specs = [_]ExpectedSpec{ .{ .bits = 32, .alignment = 4 }, .{ .bits = 64, .alignment = 8 } };
     const sequences = [_][]const Step{
         // Both legal widths, there and back.
         &.{ .{ .bits = 32, .expected_bits = 32 }, .{ .bits = 64, .expected_bits = 64 }, .{ .bits = 32, .expected_bits = 32 } },
@@ -461,12 +467,12 @@ test "compose leaves the REPR data the library's compose leaves" {
         },
         // `float` without `bits` leaves the width alone (C2: P6int would
         // reset its own to 64).
-        &.{ .{ .bits = 32 }, .{ .expected_bits = 32 } },
+        &.{ .{ .bits = 32, .expected_bits = 32 }, .{ .expected_bits = 32 } },
         // No `float` key, a null under it, a null in place of the hash, an
         // `integer` key in its place: nothing is read and the spec is made
         // again from what is there.
         &.{
-            .{ .bits = 32 },
+            .{ .bits = 32, .expected_bits = 32 },
             .{ .shape = .empty_hash, .expected_bits = 32 },
             .{ .shape = .vm_null, .expected_bits = 32 },
             .{ .shape = .float_null, .expected_bits = 32 },
@@ -503,7 +509,17 @@ test "compose leaves the REPR data the library's compose leaves" {
             num.compose(tc, zig_type.st, info);
             c.MVM_repr_compose(tc, library_type, info);
             try expectSameReprData(reprDataOf(library_type), reprDataOf(zig_type));
-            if (step.expected_bits) |expected_bits| try expectEqual(expected_bits, reprDataOf(zig_type).bits);
+            try expectEqual(step.expected_bits, reprDataOf(zig_type).bits);
+            const expected_spec = for (expected_specs) |candidate_spec| {
+                if (candidate_spec.bits == step.expected_bits) break candidate_spec;
+            } else return error.TestRowHasNoExpectedSpec;
+            const composed_spec = &reprDataOf(zig_type).storage_spec;
+            try expectEqual(@as(u16, c.MVM_STORAGE_SPEC_INLINED), composed_spec.inlineable);
+            try expectEqual(expected_spec.bits, composed_spec.bits);
+            try expectEqual(expected_spec.alignment, composed_spec.@"align");
+            try expectEqual(@as(u16, c.MVM_STORAGE_SPEC_BP_NUM), composed_spec.boxed_primitive);
+            try expectEqual(@as(u16, c.MVM_STORAGE_SPEC_CAN_BOX_NUM), composed_spec.can_box);
+            try expectEqual(@as(u8, 0), composed_spec.is_unsigned);
         }
     }
 }

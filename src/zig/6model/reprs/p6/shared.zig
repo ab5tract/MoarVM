@@ -113,7 +113,9 @@ pub fn valueOffset(comptime Instance: type) c.MVMint16 {
 /// and with `null` the two `repr_data` lines are absent. The table is a
 /// parameter because it is built from this function (the C refers to its
 /// static `P6int_this_repr`): a REPR passes the address of its own table,
-/// `pub const type_object_for = Hooks.typeObjectFor(&table);`.
+/// `pub const type_object_for = shared.typeObjectFor(&table, Instance, Hooks.newReprData);`
+/// in P6int's and P6num's declarations, and with `null` as the last
+/// argument in P6str's.
 pub fn typeObjectFor(
     comptime this_repr: *const c.MVMREPROps,
     comptime Instance: type,
