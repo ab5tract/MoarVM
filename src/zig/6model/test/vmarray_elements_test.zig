@@ -1,7 +1,9 @@
 //! Tests of the array's element operations (`reprs/vmarray/elements.zig`)
 //! and its collector hooks (`reprs/vmarray/mark.zig`) on a booted VM. The
 //! arrays are allocated by the linked library (`MVM_repr_alloc_init`), whose
-//! VMArray is the C one or, with `-Dzig-reprs` (the default), the Zig one;
+//! VMArray is the Zig one where `-Dzig-reprs` selects VMArray (the default
+//! does) and the C one otherwise (`-Dzig-reprs=false`, or a list of names
+//! without it);
 //! the Zig functions are called directly on them, with the storage over
 //! `moar.mvm_allocator`, so the library frees what the Zig code allocated.
 //! `Vm`, `A`, `E`, `sample` and `filled` are public for
@@ -1562,10 +1564,13 @@ fn twinApply(vm: *Vm, a: A, from: A, comptime k: Kind, step: TwinStep, lib: bool
 }
 
 test "the linked library's array and E keep elems, start and ssize alike, step by step" {
-    // With -Dzig-reprs=false the library's array is the C one, so this
-    // compares the C's growth, shifting and splicing with the Zig's on two
-    // arrays given the same steps; in the default build the library's
-    // array is this Zig array and the comparison is Zig against Zig.
+    // Where the selection leaves VMArray out (-Dzig-reprs=false) the
+    // library's array is the C one, so this compares the C's growth,
+    // shifting and splicing with the Zig's on two arrays given the same
+    // steps; in the default build, and in every build whose selection
+    // names VMArray (-Dzig-reprs=VMArray, the P6 family's control, is
+    // one), the library's array is this Zig array and the comparison is
+    // Zig against Zig.
     var vm: Vm = undefined;
     vm.boot();
     defer vm.deinit();
@@ -1665,7 +1670,8 @@ fn registerKindAccepted(accepted_kinds: []const u16, register_kind: u16) bool {
 }
 
 /// push with `register_kind`, through the Zig code or through the
-/// library's table (the C REPR under -Dzig-reprs=false).
+/// library's table (the C REPR where the selection leaves VMArray out,
+/// as -Dzig-reprs=false does).
 fn pushWithKind(tc: *c.MVMThreadContext, array: A, register_kind: u16, through_library: bool) void {
     const push = if (through_library) array.st().*.REPR.*.pos_funcs.push.? else &E.push;
     push(tc, array.st(), array.o, array.body(), std.mem.zeroes(Reg), register_kind);
@@ -2036,7 +2042,8 @@ test "recompose message names an anonymous type <anon>" {
 }
 
 /// `write_buf` of `bytes` at element `offset`, through the library's table
-/// (`through_library`: with -Dzig-reprs=false the C array) or `E`.
+/// (`through_library`: the C array where the selection leaves VMArray out,
+/// as -Dzig-reprs=false does) or `E`.
 fn writeBufVia(through_library: bool, tc: *c.MVMThreadContext, array: A, bytes: []u8, offset: i64) void {
     const write_buf = if (through_library) array.st().*.REPR.*.pos_funcs.write_buf.? else &E.writeBuf;
     write_buf(tc, array.st(), array.o, array.body(), bytes.ptr, offset, bytes.len);
@@ -2315,8 +2322,9 @@ test "write_buf into spare room of an adopted buffer" {
     }
 }
 
-/// `set_elems` through the library's table (`through_library`: with
-/// -Dzig-reprs=false the C array) or `E`.
+/// `set_elems` through the library's table (`through_library`: the C array
+/// where the selection leaves VMArray out, as -Dzig-reprs=false does) or
+/// `E`.
 fn setElemsVia(through_library: bool, tc: *c.MVMThreadContext, array: A, size: u64) void {
     const set_elems = if (through_library) array.st().*.REPR.*.pos_funcs.set_elems.? else &E.setElems;
     set_elems(tc, array.st(), array.o, array.body(), size);

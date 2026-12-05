@@ -35,8 +35,9 @@
 //!    require it), so the new kind takes value 12 and the six without
 //!    storage move up to 13 ... 18, in src/6model/reprs/VMArray.h, which
 //!    also gets the new member of `MVMArrayBody.slots`. The header is
-//!    shared: the C array (VMArray.c, the `-Dzig-reprs=false` control) needs
-//!    the kind's arm in each of its switches too.
+//!    shared: the C array (VMArray.c, which a build compiles when its
+//!    `-Dzig-reprs` selection leaves VMArray out, `-Dzig-reprs=false` for
+//!    one) needs the kind's arm in each of its switches too.
 //! 2. Here: the tag in `Kind` with value 12 and its row in `kinds`. The
 //!    comptime block after the table checks the row against the header.
 //!    `unstored` names the six by their constants and follows the

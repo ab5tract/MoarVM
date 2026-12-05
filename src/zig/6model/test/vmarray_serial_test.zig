@@ -297,11 +297,13 @@ test "serialize writes the library's bytes and deserialize reads them back, for 
         mine.init();
         defer mine.deinit();
         Ser.serialize(tc, a.st(), a.body(), &mine.writer);
-        // The linked library's own serialize writes the same bytes. With
-        // -Dzig-reprs=false that is the C array, so this compares the Zig
-        // with the C; in the default build the library's array is this Zig
-        // array, so there the comparison is Zig against Zig, and the C
-        // comparison is the -Dzig-reprs=false run of this test.
+        // The linked library's own serialize writes the same bytes. Where
+        // the selection leaves VMArray out (-Dzig-reprs=false) that is the
+        // C array, so this compares the Zig with the C; where it names
+        // VMArray (the default, and -Dzig-reprs=VMArray, the P6 family's
+        // control) the library's array is this Zig array, so there the
+        // comparison is Zig against Zig, and the comparison with the C is
+        // the -Dzig-reprs=false run of this test.
         var lib: GrowBuffer = undefined;
         lib.init();
         defer lib.deinit();
