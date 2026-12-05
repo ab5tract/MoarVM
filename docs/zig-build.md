@@ -768,9 +768,10 @@ and `root.zig` has one line per REPR:
 `reprSelected` is evaluated at compile time, so the file of a REPR that is
 not selected is not compiled: none of its declarations is analysed and
 nothing of it reaches the object. It is still parsed, as every file an
-`@import` names is, so a syntax error in it stops the build for every value
-of the switch (`-Dzig-reprs=false` included), while a type error in it
-shows only in a build that selects it. The exported symbol set is the same
+`@import` names is, so an error Zig finds in the file alone, without
+analysing a declaration (a syntax error, or an unused local variable),
+stops the build for every value of the switch (`-Dzig-reprs=false`
+included), while a type error in it shows only in a build that selects it. The exported symbol set is the same
 for every value of the switch (3,037 names at the default options).
 
 The errors, all at configure time (`zig build` stops before it compiles
@@ -785,10 +786,10 @@ anything; the names are the Zig errors in `build/zig/options.zig` and
 | `ZigReprsDuplicateName` | `build/sources.list` itself has two `[zig-reprs]` lines with one name (the same base name in two directories), whatever the switch says | `build/sources.list: more than one [zig-reprs] line is named 'X' (<file>, <file>); -Dzig-reprs selects a line by that name, so each needs its own` |
 | (no error name) | a selected line whose import line is missing from `root.zig`, or is commented out, or has other text on it | three lines, shown below the table |
 
-The last one as the build prints it (the line it wants on a line of its
-own, after four spaces):
+The last one as the build prints it (after `error: `, as every message in
+the table; the line it wants on a line of its own, after four spaces):
 
-    src/zig/root.zig does not have the line
+    error: src/zig/root.zig does not have the line
         if (reprSelected("X")) _ = @import("6model/reprs/X.zig");
     add it so the REPR's exports are emitted when -Dzig-reprs selects it
 
