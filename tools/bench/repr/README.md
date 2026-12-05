@@ -49,7 +49,7 @@ one REPR, or two of the three REPRs, behave differently are listed in
 | `p6-diff.raku` | The Raku half: `type.*` (Rakudo's native types and NativeCall's types with C type codes: spec and `nativesizeof`), `cstruct.*` (a CStruct class with a member of every native type between guard bytes, bound and read through both the signed and the unsigned operations; members with C type codes), `ref.*` (`nqp::getattrref_i`, `_u`, `_n`, `_s` on the attributes of an ordinary class, assigned and read through), `atomic.*`, `box.*` (Rakudo's Num and Str, whose value is a P6num and a P6str inside a P6opaque object), `native.variadic.*` (a P6int object as a variadic argument of the C library's `snprintf`: the one caller of `MVMP6int_is_unsigned`; the call is made, but the function's answer does not change what arrives, see the program), `loop.*`. It needs NativeCall: `diff.sh` passes `-I<rakudo>/lib` when the `rakudo-m` it runs has a `lib/NativeCall.rakumod` beside it. |
 | `p6-serial.nqp` | The serialization record: one serialization context per case with a type and boxes of it (every P6int width and signedness, both P6num widths, a P6str type), boxes of nqp's own types, a list of boot-type boxes (written inline by the serializer), a P6opaque object with an attribute of every kind, and types a failed compose left at a width the deserializers reject or (P6num, the integer widths 1, 2, 4, 8 and 16) accept. Output and `--read=FILE` as in `vmarray-serial.nqp`; before it describes a context the reader asks for every object, collects, writes the nursery over and collects again (the deserialized objects are old and their strings young: P6str's `deserialize` and the inline boot box's `MVMP6str_set_str` need their write barriers for the description to come out). |
 | `spesh-census.py` | `spesh-census.py SPESH_LOG PROGRAM_FILE`: reduces the specialiser's log of one run (`MVM_SPESH_LOG`) to the census of the program's own routines, one line per box, unbox, decont and attribute instruction that the specialiser left or produced, with the comment the REPR's hook wrote on an instruction it rewrote, and `not rewritten, type <name>` on one a hook was asked about and left alone. `diff.sh --programs=p6` runs it; "The spesh census" below. |
-| `p6-box-bench.nqp` | Not a differential program: the throughput of box, unbox and attribute bind and read, one line per kind (`<kind> <seconds>`). `traces/llm/bench/p6-bench-driver.sh BASE HEAD ROUNDS` runs it on two prefixes, interleaved and pinned to one CPU; the control against itself, and how far a kind's time moves from run to run, is in `traces/llm/bench/p6-bench-control.md`. |
+| `p6-box-bench.nqp` | Not a differential program: the throughput of box, unbox and attribute bind and read, one line per kind (`<kind> <seconds>`). `traces/llm/bench/p6-bench-driver.sh BASE HEAD ROUNDS` runs it on two prefixes, interleaved and pinned to one CPU; the control against itself, and how far a kind's time moves from run to run (5 to 10 percent, pinned), is in `traces/llm/bench/p6-bench-control.md`. Because of that, the comparison of the Zig REPRs with the C ones (`traces/llm/bench/p6-bench.md`; `traces/llm/bench/p6-bench-raw/bar.py CONTROL_DIR RUN_DIR` reads a run against the per-kind bar) also has the sums of kinds (`traces/llm/bench/p6-bench-raw/group-spread.py DIRECTORY`) and, per kind, the user-space instruction count of one process under `perf stat`, which repeats to a few hundredths of a percent: `traces/llm/bench/p6-bench-instructions.sh OUT_DIR BASE HEAD RUNS`. A kind is named on the command line to run it alone (`nqp-m tools/bench/repr/p6-box-bench.nqp attr_i8_read`). |
 
 In these programs a box that is read is first put into an array and taken
 out again (`hide`), and the loops call one small routine per operation. The
@@ -136,7 +136,13 @@ default 16 MB), collect again and only then read. Which deliberate defect in
 P6 family set (five programs and the cross-read of `p6-serial.nqp`),
 `--programs=all` both. The exit codes are the same for every set; 3 can only
 come from the VMArray set (the P6 set has no line in `undefined-lines.txt`).
-The control of the P6 family campaign against itself, both sets:
+The P6 family's comparison, the control (`-Dzig-reprs=VMArray`: the three
+box REPRs in C) against the default build (all of them in Zig), both sets:
+
+    P=$PWD/.superpowers/p6
+    tools/bench/repr/diff.sh --programs=all --base=$P/p6-c-base --head=$P/p6-n-base --out=<fresh directory>
+
+and the control against itself:
 
     P=$PWD/.superpowers/p6/p6-c-base
     P6_ALLOW_SAME_SIDE=1 tools/bench/repr/diff.sh --programs=all --base=$P --head=$P --out=<fresh directory>

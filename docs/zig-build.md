@@ -31,7 +31,7 @@ Options (`zig build --help` lists them):
 | `-Dnursery-size=` | `16777216` | `MVM_NURSERY_SIZE`, the maximum nursery size in bytes; small values stress the collector |
 | `-Dzig-impl=` | `true` | compile the Zig implementations from the `[zig]` section of `build/sources.list` instead of the C files they replace |
 | `-Dzig-gc=` | `true` | also compile the Zig garbage collector from the `[zig-gc]` section; `false` keeps `src/gc` in C while the other Zig implementations stay Zig (the control of every GC comparison); needs `-Dzig-impl=true`, and giving it with `-Dzig-impl=false` is a configure error (see "Garbage collector") |
-| `-Dzig-reprs=` | `true` with the Zig collector | also compile the Zig REPRs from the `[zig-reprs]` section of `build/sources.list` instead of the C files they replace; `false` keeps those REPRs in C while the collector and the other Zig implementations stay Zig (the control of every REPR comparison). It defaults to `false` when `-Dzig-impl` or `-Dzig-gc` is `false`, and `-Dzig-reprs=true` with either of them off is a configure error: the Zig REPRs call the Zig collector directly. It holds `VMArray.zig` (in place of `VMArray.c`); see "REPRs" below |
+| `-Dzig-reprs=` | `true` with the Zig collector | which Zig REPRs of the `[zig-reprs]` section of `build/sources.list` to compile instead of the C files they replace. Three forms: `true`, every line of the section; `false`, none, so those REPRs stay C while the collector and the other Zig implementations stay Zig; or REPR names separated by commas (`-Dzig-reprs=VMArray,P6int`), which builds the named REPRs in Zig and leaves the others C. It defaults to `false` when `-Dzig-impl` or `-Dzig-gc` is `false`, and anything but `false` with either of them off is a configure error: the Zig REPRs call the Zig collector directly. The section holds `VMArray`, `P6int`, `P6num` and `P6str`; see "REPRs" below for the names, the errors and the controls of a comparison |
 | `-Dconfig-h=` | unset | path to an existing `gen/config.h` (the Perl build's `src/gen/config.h`) to build the Zig implementations against; only `zig build zig-objects` is supported with it |
 
 Always pass an absolute `--prefix`: it is baked into the binary's RUNPATH,
@@ -714,39 +714,82 @@ A REPR (a 6model representation: the vtable `MVMREPROps` of
 `src/6model/6model.h` and the functions behind it) can be written in Zig
 behind the same C symbols and struct layouts. The first is VMArray
 (`traces/llm/specs/2026-11-16-zig-vmarray-repr-design.md`; evidence in
-`traces/llm/plans/2026-11-16-zig-vmarray-repr.md`, "Outcome"). The pieces:
+`traces/llm/plans/2026-11-16-zig-vmarray-repr.md`, "Outcome"). The three
+native box REPRs followed, P6int, P6num and P6str
+(`traces/llm/specs/2026-12-04-zig-p6-family-reprs-design.md`; evidence in
+`traces/llm/plans/2026-12-04-zig-p6-family-reprs.md`, "Outcome"); see "The
+P6 family" below. The pieces:
 
 | file | what it holds |
 |---|---|
 | `src/zig/6model/repr.zig` | `Ops(R)`, the vtable builder, and `dumpOps`; nothing REPR-specific |
 | `src/zig/6model/reprs/VMArray.zig` | the array's declaration, its one allocator, the table and the ten exports of `VMArray.h`; no logic |
 | `src/zig/6model/reprs/vmarray/*.zig` | the array: `kinds.zig` (the slot kinds and `dispatch`), `storage.zig`, `elements.zig`, `mark.zig`, `serial.zig`, `spesh.zig`; export-free, so the tests can link them beside libmoar |
+| `src/zig/6model/reprs/P6int.zig`, `P6num.zig`, `P6str.zig` | per REPR: its allocator (P6str has none), the address of its table and the exports of its header; no logic |
+| `src/zig/6model/reprs/p6/*.zig` | the family: `int.zig`, `num.zig` and `str.zig` (each REPR's functions, declaration and table) and `shared.zig` (what two or three of them have in common); export-free |
 | `src/zig/6model/test/` | the `repr-test` root of `zig build unit-test` |
 
 ### The switch
 
 `build/sources.list` has a `[zig-reprs]` section, the same line grammar as
-`[zig]`:
+`[zig]`, one REPR per line:
 
     [zig-reprs]
     src/zig/6model/reprs/VMArray.zig: src/6model/reprs/VMArray.c
+    src/zig/6model/reprs/P6int.zig: src/6model/reprs/P6int.c
+    src/zig/6model/reprs/P6num.zig: src/6model/reprs/P6num.c
+    src/zig/6model/reprs/P6str.zig: src/6model/reprs/P6str.c
 
-With `-Dzig-reprs=true` (the default with the Zig collector) the C file is
-left out of the C sources and `src/zig/root.zig` imports the Zig one:
+A line's **name** is the base name of its Zig file without `.zig`
+(`VMArray`, `P6int`, `P6num`, `P6str`). `-Dzig-reprs` selects lines:
+
+| value | selects | what is built |
+|---|---|---|
+| not given | every line when `-Dzig-impl` and `-Dzig-gc` are both on (the default), none otherwise | |
+| `true` | every line | all four REPRs in Zig |
+| `false` | no line | all four in C; the collector and the `[zig]` files stay Zig |
+| `NAME[,NAME...]` | the lines named | those REPRs in Zig, the others in C: `-Dzig-reprs=VMArray` is the Zig array beside the three C box REPRs, `-Dzig-reprs=VMArray,P6int` adds the Zig P6int |
+
+For a selected line the C file is left out of the C sources and
+`src/zig/root.zig` imports the Zig one; for a line not selected the C file
+is compiled and the Zig one is never compiled. The build hands the selected
+names to the Zig code as `zig_options.zig_reprs` (a `[]const []const u8`),
+and `root.zig` has one line per REPR:
 
 ```zig
-    if (@import("zig_options").zig_reprs) {
-        _ = @import("6model/reprs/VMArray.zig");
-    }
+    // One line per [zig-reprs] line of build/sources.list, in this form
+    // (the build looks for the line of every selected REPR).
+    if (reprSelected("VMArray")) _ = @import("6model/reprs/VMArray.zig");
+    if (reprSelected("P6int")) _ = @import("6model/reprs/P6int.zig");
+    if (reprSelected("P6num")) _ = @import("6model/reprs/P6num.zig");
+    if (reprSelected("P6str")) _ = @import("6model/reprs/P6str.zig");
 ```
 
-With `-Dzig-reprs=false` the C file is compiled and the Zig one is not
-imported: the collector and the other Zig implementations stay Zig, so that
-build of the same commit is the control of every REPR comparison. The
-exported symbol set is the same either way (2,850 names at the default
-options). A new REPR is a new line in the section and a new import in that
-block; the build's root-reference check (`build/zig/zigimpl.zig`) fails if
-the import is missing.
+`reprSelected` is evaluated at compile time, so the file of a REPR that is
+not selected is not analysed at all. The exported symbol set is the same
+for every value of the switch (3,037 names at the default options).
+
+The errors, all at configure time (`zig build` stops before it compiles
+anything; the names are the Zig errors in `build/zig/options.zig` and
+`build/zig/sources.zig`):
+
+| error | when | message |
+|---|---|---|
+| `ZigReprsNeedsZigGc` | `true` or a list of names with `-Dzig-impl=false` or `-Dzig-gc=false` (`false` is always accepted) | `-Dzig-reprs needs -Dzig-impl=true and -Dzig-gc=true (the Zig REPRs call the Zig collector)` |
+| `ZigReprsEmptyName` | an empty name in the list: `-Dzig-reprs=`, `-Dzig-reprs=VMArray,`, `-Dzig-reprs=,P6int` | `-Dzig-reprs has an empty REPR name; give true, false, or REPR names separated by commas (-Dzig-reprs=VMArray)` |
+| `ZigReprsUnknownName` | a name that matches no line; names are compared exactly, so `vmarray` and a name with a space after the comma are unknown | `-Dzig-reprs: no [zig-reprs] line of build/sources.list is named 'Nope' (known names: VMArray, P6int, P6num, P6str)` |
+| `ZigReprsDuplicateName` | `build/sources.list` itself has two `[zig-reprs]` lines with one name (the same base name in two directories), whatever the switch says | `build/sources.list: more than one [zig-reprs] line is named 'X' (<file>, <file>); -Dzig-reprs selects a line by that name, so each needs its own` |
+| (no error name) | a selected line whose import line is missing from `root.zig`, or is commented out, or has other text on it | ``src/zig/root.zig does not have the line `if (reprSelected("X")) _ = @import("6model/reprs/X.zig");` add it so the REPR's exports are emitted when -Dzig-reprs selects it`` |
+
+A name given twice in the list (`-Dzig-reprs=VMArray,VMArray`) is accepted
+and selects the line once.
+
+**The control of a comparison** is the same commit built with the list that
+leaves out the REPR under test. `-Dzig-reprs=false` is the control for the
+array (everything in the section is C). For the P6 family the control is
+`-Dzig-reprs=VMArray`, so that a difference between head and control is
+the family's and not the array's; and `-Dzig-reprs=VMArray,P6num` and its
+like find which REPR of the family a difference belongs to.
 
 ### Fidelity to the C array
 
@@ -786,7 +829,8 @@ refuses a second compose to another element kind. But a type made with
 `nqp::newtype`, given instances, and only then composed for the first
 time, to `str` or a native kind, reinterprets the instances' object slots.
 That is undefined; neither array guards it. `tools/bench/repr/diff.sh` of
-the two switch settings exits 0 (no differing line). Its list of lines
+the C array (`-Dzig-reprs=false`) against the Zig one exits 0 (no differing
+line). Its list of lines
 undefined in C (`undefined-lines.txt`) is empty since the self-splice
 fixes.
 
@@ -954,8 +998,9 @@ value, 18; it goes in as 12 and the six move up by one. In order:
 1. `src/6model/reprs/VMArray.h`: define the new constant as 12, renumber
    `MVM_ARRAY_U4` ... `MVM_ARRAY_I1` to 13 ... 18, and add the union member
    to `MVMArrayBody.slots` (before `any`). The header is shared, so the C
-   array (`VMArray.c`, the `-Dzig-reprs=false` control) needs the new kind's
-   arm in each of its switches too, or the control and the Zig array part.
+   array (`VMArray.c`, which a build compiles when its `-Dzig-reprs`
+   selection leaves `VMArray` out) needs the new kind's arm in each of its
+   switches too, or the C array and the Zig array part.
 2. `vmarray/kinds.zig`: the new tag in `enum Kind` with value 12, and an
    `entry(.{ ... })` row as the thirteenth row of `kinds`. `unstored` names
    the six by their constants, so it follows the renumbering by itself.
@@ -1036,21 +1081,161 @@ raw vtable functions (`rawAlloc`, `rawRemap`, `rawFree`) rather than
 qualifies; a length-sensitive one (an arena, a size-class pool, a
 nursery-lifetime allocator) needs those adoption sites changed first.
 
+### The P6 family: P6int, P6num and P6str
+
+The three native box REPRs (`src/6model/reprs/P6int.c`, `P6num.c`,
+`P6str.c`: the integer, the floating-point and the string box, which are
+also what a native attribute of a P6opaque class and a native member of a
+CStruct are read and written through) are one port. Each does what its C
+file does, including what looks like an accident: every place where the
+widths of one REPR, or two of the three REPRs, differ in the C is listed in
+`traces/llm/bench/p6-differences.md` (C1 to C9, D1 to D15) and named in the
+code where it is kept. Defects of the C that the port keeps are in
+`traces/llm/bench/cfix-open-bugs.md` (OB28 to OB36).
+
+**The files.** The top file of a REPR (`reprs/P6int.zig`) holds no logic:
+the allocator of its REPR data, the address of its table, its
+`*_initialize` and the exports of its header. The functions, the
+declaration and the table are in `reprs/p6/int.zig`, `num.zig` and
+`str.zig`, which export nothing, so `repr-test` links them beside libmoar
+and calls them directly.
+
+**One body per operation, over the width.** P6int.c repeats a four-armed
+`switch (repr_data->bits)` in `copy_to` and its four box functions, P6num.c
+a two-armed one in three functions. Here each REPR states its stored widths
+once:
+
+```zig
+/// The four widths a box is stored in, widest first as the C's switches
+/// list them.
+pub const stored_widths = [_]Width{
+    .{ .bits = 64, .signed = "i64", .unsigned = "u64" },
+    .{ .bits = 32, .signed = "i32", .unsigned = "u32" },
+    .{ .bits = 16, .signed = "i16", .unsigned = "u16" },
+    .{ .bits = 8, .signed = "i8", .unsigned = "u8" },
+};
+
+/// Which `bits` is stored in which width: 64, 32 and 16 in their own, and
+/// every other value in 8 bits, the C's `default:` arm.
+pub const storage = .{
+    .exact = stored_widths[0..3],
+    .otherwise = stored_widths[3],
+};
+```
+
+(the strings are the names of the members of the body's union in
+`P6int.h`; a comptime block checks each row against the header). Each
+operation is one function generic over a row, and `shared.byWidth` is the
+one runtime switch: `byWidth(void, storage, bits, storeArm, .{ signedness,
+data, value })` expands to
+
+```zig
+if (bits == 64) return storeArm(<the 64-bit row>, signedness, data, value);
+if (bits == 32) return storeArm(<the 32-bit row>, signedness, data, value);
+if (bits == 16) return storeArm(<the 16-bit row>, signedness, data, value);
+return storeArm(<the 8-bit row>, signedness, data, value);
+```
+
+with each arm inlined. P6num's table has two rows (`n64`, `n32`), 32 bits
+exact and everything else stored as 64. P6int's spesh hook has one body for
+its two box rewrites and one for its four unbox rewrites.
+
+**The shared pieces** (`reprs/p6/shared.zig`). A piece is there only where
+the C text of two or three of the REPRs is the same up to a type or a
+constant. Each is generic at compile time over the REPR's own types, adds
+no runtime parameter and no indirection, and a piece that returns a
+function generates one function per REPR, which the REPR puts in its
+declaration. How each is used:
+
+| piece | what a REPR writes | used by |
+|---|---|---|
+| `typeObjectFor` | `pub const type_object_for = shared.typeObjectFor(&table, Instance, Hooks.newReprData);` in the declaration; `null` as the last argument for a REPR without REPR data | all three (P6str with `null`) |
+| `deserializeStableSize` | `pub const deserializeStableSize = shared.deserializeStableSize(Instance);` | all three |
+| `ReprDataStore` | `const Data = shared.ReprDataStore(Source, ReprData);`, then `Data.create()`, `Data.destroy(repr_data)` and the slot function `Data.gcFreeReprData`, over the allocator the top file names | P6int, P6num |
+| `storageSpecGetter` | `pub const getStorageSpec = shared.storageSpecGetter(ReprData, &default_storage_spec);` | P6int, P6num (P6str has one static spec) |
+| `byWidth` | the switch above, with the REPR's `storage` | P6int, P6num |
+| `bitsOfCTypeCode`, `isOneOf`, `integer_widths` | in `compose` and `deserialize_repr_data`, with the REPR's own list of C type codes and of accepted widths | P6int, P6num |
+| `boxDeserializer`, `boxSerializer` | `pub const deserialize = shared.boxDeserializer(c.MVM_serialization_read_int, setter(.signed));` | P6int, P6num (P6str stores through the write barrier itself) |
+| `valueAt`, `reprDataOf`, `valueOffset` | the C's `((Body *)data)->value` with no alignment assumed, `(Data *)st->REPR_data`, and the offset of the value in an object | all three (`reprDataOf`: P6int, P6num) |
+| `lowerToDirectRead` | the unbox rewrite into `sp_get_*` with the value's offset | all three, each under its own condition |
+| `boxIntoNewObject` | the box rewrite into `sp_fastcreate` and a bind | P6num, P6str (P6int's is one `sp_fastbox_*` instruction and stays its own) |
+| `exportSymbols` | `comptime { shared.exportSymbols("P6str.zig", exports, @import("zig_options").lto); }` in the top file, `exports` being its list of `.{ "MVMP6str_set_str", &str.setStr }` pairs: one `@export` per symbol, each checked against the header's declaration | all three |
+
+The header comment of `shared.zig` has the same table with what each REPR
+passes. Where two of the three differ in the C, each keeps its own code:
+P6num's `compose` leaves the width alone where P6int's resets it, its
+deserializer accepts the integer widths, its unbox rewrite fires for a
+width of 0; P6str has a mark, a write barrier on every store and no REPR
+data.
+
+**Pointers.** The `data` pointer of a box function may point into the body
+of another object, at whatever offset that object's layout gives, so the
+value is read and written unaligned and only the bytes of the width are
+touched. `root` is NULL in the serializers' getter calls and the
+meta-object is NULL at boot; neither is dereferenced. The one function that
+takes `data` as aligned is P6str's `gcMark`, because the collector's
+worklist holds aligned slot addresses.
+
+**The allocator.** `P6int.zig` and `P6num.zig` each name one allocator of
+their REPR data (`moar.mvm_allocator`), as `VMArray.zig` does for the
+array; the unit tests build the same declaration over
+`std.testing.allocator`. P6str allocates nothing outside the collector's
+heap.
+
+**The evidence** is the same kind as the array's: `repr-test`
+(`p6int_test.zig`, `p6num_test.zig`, `p6str_test.zig`, each table against
+the recorded C dump `p6*_vtable_c.tsv`); the differential programs of
+`tools/bench/repr/` (`diff.sh --programs=p6`), with the spesh census that
+holds the three spesh hooks to the C's rewrites; the serialization
+cross-read; and the gates of the plan's Outcome, against the control
+`-Dzig-reprs=VMArray`. What the port cost beside the array is in
+`traces/llm/bench/p6-cost.md`.
+
 ### Adding the next REPR
 
-Write `src/zig/6model/reprs/<Name>.zig` with the declaration struct, the
-`repr.Ops` table, its `*_initialize` and its exports; put the code in an
-export-free directory beside it so `repr-test` can test it against the
-linked library; add the `[zig-reprs]` line and the import in `root.zig`;
-record the C table with `dumpOps` from a `-Dzig-reprs=false` build and
-assert the Zig table dumps the same. The layouts stay in the C headers.
-Pin what the Zig relies on: member types at compile time, as
-`vmarray/kinds.zig` checks that each `slots` union member points at its
-row's element type; sizes and offsets against the C compiler's layout, as
-the `repr-test` test "the kind table matches the C header"
-(`vmarray_storage_test.zig`) compares `@sizeOf`/`@offsetOf` with the
-probe functions of `src/zig/test/layout_probe.c`, compiled by the C
-compiler.
+In order:
+
+1. Record what the C REPR does before any Zig exists: differential programs
+   under `tools/bench/repr/` whose output is repeatable on the C build, and
+   the C table as `dumpOps` prints it
+   (`src/zig/6model/test/<name>_vtable_c.tsv`), taken from a build in which
+   the REPR is still C. Once the `[zig-reprs]` line exists that is a build
+   whose selection leaves the REPR out.
+2. Write `src/zig/6model/reprs/<Name>.zig` with the allocator (if the REPR
+   owns memory outside the collector's heap), the address of the table, its
+   `*_initialize` and its exports (`shared.exportSymbols`, or the loop of
+   `VMArray.zig`); put the functions, the declaration struct and the
+   `repr.Ops` table in an export-free directory or file beside it, so that
+   `repr-test` can test them against the linked library and assert that the
+   Zig table dumps as the recorded C table.
+3. Add the line to the `[zig-reprs]` section of `build/sources.list`:
+
+       src/zig/6model/reprs/<Name>.zig: src/6model/reprs/<Name>.c
+
+   and the import to the block in `src/zig/root.zig`, exactly in this form
+   on a line of its own (the build compares the trimmed line):
+
+   ```zig
+       if (reprSelected("<Name>")) _ = @import("6model/reprs/<Name>.zig");
+   ```
+
+   `<Name>` is the Zig file's base name and is what `-Dzig-reprs` knows the
+   REPR by, so it must differ from every other line's. Without the root
+   line, a build that selects the REPR stops at configure time with the
+   message above.
+4. The layouts stay in the C headers. Pin what the Zig relies on: member
+   types at compile time, as `vmarray/kinds.zig` checks that each `slots`
+   union member points at its row's element type and `p6/int.zig` checks
+   its width table against the union of `P6int.h`; sizes and offsets
+   against the C compiler's layout, as the `repr-test` tests compare
+   `@sizeOf`/`@offsetOf` with the probe functions of
+   `src/zig/test/layout_probe.c`, compiled by the C compiler. A probe
+   measures alignment with `offsetof`, not with `moar.h`'s `ALIGNOF`
+   (`cfix-open-bugs.md` OB35).
+5. Compare: the control is the list without the new REPR
+   (`-Dzig-reprs=VMArray,P6int,P6num,P6str` against the default once a
+   fifth REPR exists), same commit, `tools/bench/repr/diff.sh`, the unit
+   tests in both selections and under `-Doptimize=safe -Dstrip=false`.
 
 ## Not yet supported
 
