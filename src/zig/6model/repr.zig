@@ -13,11 +13,14 @@
 //!   `c.MVMREPROps`. The four nested tables (`attr_funcs`, `box_funcs`,
 //!   `pos_funcs`, `ass_funcs`) are given as nested struct types whose public
 //!   declarations are named after the nested fields. `name` is a
-//!   `[:0]const u8` (a string literal will do) and `ID` an integer.
+//!   `[:0]const u8` or a pointer to a 0-terminated array of `u8` (which is
+//!   what a string literal is) and `ID` an integer that fits the field.
 //! - A function slot is declared as a Zig function with the C calling
 //!   convention (`fn (...) callconv(.c) ...`) or as a pointer to a C
-//!   function (`&c.MVM_gc_allocate_object`); either way its type must be
-//!   exactly the field's function type.
+//!   function (`&c.MVM_gc_allocate_object`); either way the function's
+//!   type must be exactly the field's function type. A value that already
+//!   has the field's own type, the optional pointer (`?*const fn ...`), is
+//!   accepted too (`fits` has the whole rule).
 //! - A function slot may also be declared `null` (`pub const elems = null;`):
 //!   it is then null although the field has a default function. Two C
 //!   tables do that: MVMContinuation.c's `elems` and P6opaque.c's
@@ -109,7 +112,9 @@ const eval_quota = 100_000;
 
 // Generates nothing: each entry of `default_functions` must name a leaf
 // field (`LeafType` fails otherwise) and its pointer must coerce to that
-// field's type (`@as` fails otherwise).
+// field's type (`@as` fails otherwise). The entries have different types,
+// and a plain `for` goes over them all the same: the block is evaluated at
+// compile time, so the loop is unrolled there and needs no `inline`.
 comptime {
     for (default_functions) |entry| _ = @as(LeafType(entry[0]), entry[1]);
 }
@@ -228,23 +233,24 @@ fn declares(comptime D: type, comptime name: []const u8) bool {
 /// null when `Ops(R)` can be built, otherwise the first problem found, in
 /// this order (the names are paths, `pos_funcs.push` for a nested slot):
 ///
+/// - `"<R>: a REPR is declared as a struct type, not <kind>"`: `R` itself
+///   is not a struct (an enum, a union, `u8`, ...);
 /// - `"<R>: unknown REPR function '<name>'"`: a public declaration of `R`
 ///   (or of one of its nested tables) that names no field, in declaration
 ///   order;
-/// - `"<R>: a REPR is declared as a struct type, not <kind>"`: `R` itself
-///   is not a struct (an enum, a union, `u8`, ...);
 /// - `"<R>: '<name>' has the wrong type; the field is <type>"`: a
 ///   declaration that `Ops` could not store in its field, in field order
 ///   (for `name` the type given is `[:0]const u8`, what to declare); a
 ///   nested table declared as anything but a struct type gives
 ///   `"... the field is a struct of <table type>'s functions"`;
-/// - `"<R>: missing required '<name>'"`: the first name of `required` that
-///   `R` does not declare;
-/// - `"<R>: required '<name>' cannot be null"`: the first of the four
-///   required function slots (`type_object_for`, `allocate`,
-///   `get_storage_spec`, `compose`) that `R` declares as `null`. A `null`
-///   `name` or `ID` never gets this message: null does not fit a string or
-///   an integer field, so the wrong-type check reports it first
+/// - then the names of `required`, one after the other in that list's
+///   order, each for both of these before the next name:
+///   `"<R>: missing required '<name>'"` when `R` does not declare it, and
+///   `"<R>: required '<name>' cannot be null"` when `R` declares it as
+///   `null`. Only the four required function slots (`type_object_for`,
+///   `allocate`, `get_storage_spec`, `compose`) can get the second: null
+///   does not fit a string or an integer field, so a `null` `name` or `ID`
+///   is reported by the wrong-type check before this
 ///   (`"'name' has the wrong type; the field is [:0]const u8"`).
 pub fn declError(comptime R: type) ?[]const u8 {
     // The checks compare field and declaration names byte by byte at compile
@@ -315,8 +321,10 @@ fn isStructType(comptime v: anytype) bool {
 
 /// Whether the declared value `v` can fill a field of type `F`:
 /// - a function slot (`?*const fn ...`): a function of exactly that type
-///   (the calling convention included), a pointer of that type, or `null`;
-/// - `name` (`[*c]const u8`): a `[:0]const u8` or a string literal;
+///   (the calling convention included), a pointer of that type, a value of
+///   the field's own optional pointer type, or `null`;
+/// - `name` (`[*c]const u8`): a `[:0]const u8`, or a pointer to one
+///   0-terminated array of `u8` (a string literal is one);
 /// - `ID` (an integer): an integer whose value fits `F`.
 fn fits(comptime F: type, comptime v: anytype) bool {
     const V = @TypeOf(v);
