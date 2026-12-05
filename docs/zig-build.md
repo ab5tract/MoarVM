@@ -766,7 +766,11 @@ and `root.zig` has one line per REPR:
 ```
 
 `reprSelected` is evaluated at compile time, so the file of a REPR that is
-not selected is not analysed at all. The exported symbol set is the same
+not selected is not compiled: none of its declarations is analysed and
+nothing of it reaches the object. It is still parsed, as every file an
+`@import` names is, so a syntax error in it stops the build for every value
+of the switch (`-Dzig-reprs=false` included), while a type error in it
+shows only in a build that selects it. The exported symbol set is the same
 for every value of the switch (3,037 names at the default options).
 
 The errors, all at configure time (`zig build` stops before it compiles
@@ -775,11 +779,18 @@ anything; the names are the Zig errors in `build/zig/options.zig` and
 
 | error | when | message |
 |---|---|---|
-| `ZigReprsNeedsZigGc` | `true` or a list of names with `-Dzig-impl=false` or `-Dzig-gc=false` (`false` is always accepted) | `-Dzig-reprs needs -Dzig-impl=true and -Dzig-gc=true (the Zig REPRs call the Zig collector)` |
-| `ZigReprsEmptyName` | an empty name in the list: `-Dzig-reprs=`, `-Dzig-reprs=VMArray,`, `-Dzig-reprs=,P6int` | `-Dzig-reprs has an empty REPR name; give true, false, or REPR names separated by commas (-Dzig-reprs=VMArray)` |
+| `ZigReprsNeedsZigGc` | `true`, a list of names or the empty value (`-Dzig-reprs=`) with `-Dzig-impl=false` or `-Dzig-gc=false`: the collector is checked before the value is split into names (`false` is always accepted) | `-Dzig-reprs needs -Dzig-impl=true and -Dzig-gc=true (the Zig REPRs call the Zig collector)` |
+| `ZigReprsEmptyName` | with the Zig collector, an empty name in the list: `-Dzig-reprs=`, `-Dzig-reprs=VMArray,`, `-Dzig-reprs=,P6int` | `-Dzig-reprs has an empty REPR name; give true, false, or REPR names separated by commas (-Dzig-reprs=VMArray)` |
 | `ZigReprsUnknownName` | a name that matches no line; names are compared exactly, so `vmarray` and a name with a space after the comma are unknown | `-Dzig-reprs: no [zig-reprs] line of build/sources.list is named 'Nope' (known names: VMArray, P6int, P6num, P6str)` |
 | `ZigReprsDuplicateName` | `build/sources.list` itself has two `[zig-reprs]` lines with one name (the same base name in two directories), whatever the switch says | `build/sources.list: more than one [zig-reprs] line is named 'X' (<file>, <file>); -Dzig-reprs selects a line by that name, so each needs its own` |
-| (no error name) | a selected line whose import line is missing from `root.zig`, or is commented out, or has other text on it | ``src/zig/root.zig does not have the line `if (reprSelected("X")) _ = @import("6model/reprs/X.zig");` add it so the REPR's exports are emitted when -Dzig-reprs selects it`` |
+| (no error name) | a selected line whose import line is missing from `root.zig`, or is commented out, or has other text on it | three lines, shown below the table |
+
+The last one as the build prints it (the line it wants on a line of its
+own, after four spaces):
+
+    src/zig/root.zig does not have the line
+        if (reprSelected("X")) _ = @import("6model/reprs/X.zig");
+    add it so the REPR's exports are emitted when -Dzig-reprs selects it
 
 A name given twice in the list (`-Dzig-reprs=VMArray,VMArray`) is accepted
 and selects the line once.
