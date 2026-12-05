@@ -6,9 +6,10 @@
 # box, unbox and decont of the empty string, short strings, a string with
 # combining characters, long strings of each internal form and the null
 # string; isstr; clone; string attributes inside a P6opaque object; boxes
-# held across collections, and old objects given new strings (the mark and
-# the write barrier); and the same operations in loops long enough to be
-# specialised and compiled.
+# held across collections, and old objects given new strings in each of the
+# two ways that reach P6str (the mark, and the write barriers of set_str and
+# copy_to), each read back after the nursery has been written over; and the
+# same operations in loops long enough to be specialised and compiled.
 # Every output line is
 #     <case name>: <result>
 # and a caught exception prints
@@ -279,6 +280,38 @@ sub digest_of_boxes(@boxes) {
     nqp::elems(@boxes) ~ ' boxes sha1=' ~ nqp::sha1(nqp::join('|', @texts))
 }
 
+# A reference the collector was not told about (no mark, or no write barrier)
+# keeps pointing at the place its string had before the collection, and that
+# place keeps its bytes until something else is allocated there: a read
+# straight after a collection still finds the string. So the cases below that
+# are named `overwritten` collect, allocate several nurseries' worth of
+# objects (the nursery is 16 MB unless the build says otherwise; 140,000
+# objects of 60 attributes are about 70 MB), collect again and only then
+# read. Each object is stored into a slot, so that the specialiser cannot
+# drop the allocation as unused. (traces/llm/bench/p6-differential.md records
+# which change to P6str.c each case catches.)
+my @junk_attributes := nqp::list();
+my int $junk_attribute_number := 0;
+while $junk_attribute_number < 60 {
+    nqp::push(@junk_attributes, nqp::hash('name', '$!junk' ~ $junk_attribute_number));
+    $junk_attribute_number++;
+}
+my $junk_class := opaque_class('Junk', @junk_attributes);
+my @junk_slot := nqp::list(nqp::null());
+sub overwrite_nursery() {
+    my int $junk_number := 0;
+    while $junk_number < 140000 {
+        nqp::bindpos(@junk_slot, 0, nqp::create($junk_class));
+        $junk_number++;
+    }
+    nqp::bindpos(@junk_slot, 0, nqp::null());
+}
+sub collect_and_overwrite() {
+    nqp::force_gc();
+    overwrite_nursery();
+    nqp::force_gc();
+}
+
 # Boxes held while the collector runs: the mark keeps each string alive, and
 # the box still reads it after both have moved.
 my $collected_type := new_str_type('collected');
@@ -294,6 +327,25 @@ t('gc.boxes.made', {
 });
 t('gc.boxes.after.one.collection', { nqp::force_gc(); digest_of_boxes(@held_boxes) });
 t('gc.boxes.after.three.collections', { nqp::force_gc(); nqp::force_gc(); digest_of_boxes(@held_boxes) });
+# New boxes again, made in a routine that has returned, so that only the
+# boxes refer to the strings. They are read after the nursery was written
+# over (boxes and strings have moved by then), and again after a second time.
+sub make_held_boxes(int $first_number) {
+    @held_boxes := nqp::list();
+    my int $number := $first_number;
+    while $number < $first_number + 3000 {
+        nqp::push(@held_boxes, nqp::box_s($number % 97 == 0 ?? nqp::null_s() !! fresh_string($number), $collected_type));
+        $number++;
+    }
+}
+t('gc.boxes.overwritten', {
+    make_held_boxes(50000);
+    my str $made := digest_of_boxes(@held_boxes);
+    collect_and_overwrite();
+    my str $after_one := digest_of_boxes(@held_boxes);
+    collect_and_overwrite();
+    "$made then $after_one then " ~ digest_of_boxes(@held_boxes)
+});
 # Clones of boxes that are old by now: a new box that points at an old string.
 t('gc.clones.of.old.boxes', {
     my @clones := nqp::list();
@@ -364,17 +416,67 @@ t('gc.barrier.clones', {
     digest_of_objects()
 });
 
+# The objects are old now and none is in the collector's list of old objects
+# that point into the nursery. Each is given a new string, which nothing else
+# refers to (the strings are made in a routine that has returned before the
+# collection), through each of the two paths that end in P6str with the old
+# object as the root:
+#   bindattr_s  P6opaque's bind_attribute, native form: MVMP6str_set_str;
+#   bindattr    P6opaque's bind_attribute, object form, with a box of the
+#               attribute's own type: P6str's copy_to out of the box's body
+#               (P6opaque.c, `value_st->REPR->copy_to(tc, attr_st, ...)`).
+# Then the nursery is written over, and every object is read back. Only the
+# write barrier of the path keeps the strings.
+sub bind_new_strings(int $first_number) {
+    my int $object_index := 0;
+    while $object_index < nqp::elems(@old_objects) {
+        nqp::bindattr_s(nqp::atpos(@old_objects, $object_index), $barrier_class, '$!text',
+            fresh_string($object_index * 11 + $first_number));
+        $object_index++;
+    }
+}
+sub bind_new_boxes(int $first_number) {
+    my int $object_index := 0;
+    while $object_index < nqp::elems(@old_objects) {
+        nqp::bindattr(nqp::atpos(@old_objects, $object_index), $barrier_class, '$!text',
+            nqp::box_s(fresh_string($object_index * 13 + $first_number), $collected_type));
+        $object_index++;
+    }
+}
+t('gc.barrier.settled', { collect_and_overwrite(); digest_of_objects() });
+for (1, 2, 3) -> $round {
+    t("gc.barrier.set_str.overwritten.round.$round", {
+        bind_new_strings($round * 1000000);
+        collect_and_overwrite();
+        digest_of_objects()
+    });
+    t("gc.barrier.copy_to.overwritten.round.$round", {
+        bind_new_boxes($round * 2000000);
+        collect_and_overwrite();
+        digest_of_objects()
+    });
+}
+# A box of another P6str type is refused by the object form, and the object
+# keeps its string.
+t('gc.barrier.copy_to.other.type', {
+    nqp::bindattr(nqp::atpos(@old_objects, 0), $barrier_class, '$!text', nqp::box_s('refused', nqp::bootstr()));
+    'bound'
+});
+t('gc.barrier.copy_to.other.type.kept', { show(nqp::getattr_s(nqp::atpos(@old_objects, 0), $barrier_class, '$!text')) });
+
 # ---------------------------------------------------------------- the loops
 
 # Compiled from this text once per type (see p6int-diff.nqp). Iteration N
 # boxes string N modulo the table above, or a new string every seventh
 # iteration, and reads the box both ways; the result is the count of null
 # strings read, the sum of the lengths and the sum of the first code points.
+# The routines are named census_<name>_<operation> for the spesh census
+# (CENSUSNAME in the text is replaced by the name the case gives its type).
 my str $box_loop_source := '
-my &box_one := -> $type, str $value { nqp::box_s($value, $type) };
-my &unbox_one := -> $box { nqp::unbox_s($box) };
-my &decont_one := -> $box { nqp::decont_s($box) };
-nqp::bindhllsym("nqp", "p6_diff_loop", -> $type, @values, int $count {
+sub census_CENSUSNAME_box_s($type, str $value) { nqp::box_s($value, $type) }
+sub census_CENSUSNAME_unbox_s($box) { nqp::unbox_s($box) }
+sub census_CENSUSNAME_decont_s($box) { nqp::decont_s($box) }
+sub census_CENSUSNAME_loop($type, @values, int $count) {
     my int $value_count := nqp::elems(@values);
     my int $null_count := 0;
     my int $length_sum := 0;
@@ -382,9 +484,9 @@ nqp::bindhllsym("nqp", "p6_diff_loop", -> $type, @values, int $count {
     my int $index := 0;
     while $index < $count {
         my str $value := $index % 7 == 3 ?? "new " ~ $index !! nqp::atpos_s(@values, $index % $value_count);
-        my $box := box_one($type, $value);
-        my str $read_1 := unbox_one($box);
-        my str $read_2 := decont_one($box);
+        my $box := census_CENSUSNAME_box_s($type, $value);
+        my str $read_1 := census_CENSUSNAME_unbox_s($box);
+        my str $read_2 := census_CENSUSNAME_decont_s($box);
         if nqp::isnull_s($read_1) || nqp::isnull_s($read_2) {
             $null_count := $null_count + nqp::isnull_s($read_1) + nqp::isnull_s($read_2);
         }
@@ -395,11 +497,14 @@ nqp::bindhllsym("nqp", "p6_diff_loop", -> $type, @values, int $count {
         $index++;
     }
     "nulls=$null_count lengths=$length_sum codes=$code_sum"
-});';
+}
+nqp::bindhllsym("nqp", "p6_diff_loop", &census_CENSUSNAME_loop);';
 my $compiler := nqp::getcomp('nqp');
 my int $loop_count := 120000;
-sub box_loop($type) {
-    $compiler.eval($box_loop_source);
+# The text with CENSUSNAME replaced.
+sub named_source(str $source, str $census_name) { nqp::join($census_name, nqp::split('CENSUSNAME', $source)) }
+sub box_loop(str $census_name, $type) {
+    $compiler.eval(named_source($box_loop_source, $census_name));
     my &loop := nqp::gethllsym('nqp', 'p6_diff_loop');
     loop($type, @values, $loop_count)
 }
@@ -407,22 +512,23 @@ $matrix_index := 0;
 while $matrix_index < nqp::elems(@matrix_types) {
     my str $type_name := @matrix_types[$matrix_index];
     my $type := @matrix_types[$matrix_index + 1];
-    t("loop.$type_name", { box_loop($type) });
+    t("loop.$type_name", { box_loop($type_name, $type) });
     $matrix_index := $matrix_index + 2;
 }
 # A type whose objects are finalized: the box is not rewritten.
 my $finalized_type := new_str_type('finalized');
 nqp::settypefinalize($finalized_type, 1);
-t('loop.finalized', { box_loop($finalized_type) });
+t('loop.finalized', { box_loop('finalized', $finalized_type) });
 
 # The string attributes of the P6opaque class, each bound and read in its own
-# compiled copy of this text (the attribute name is written into it).
+# compiled copy of this text (the attribute name is written into it, and
+# into the routines' names: census_attribute_<name>_<operation>).
 sub attribute_loop_source(str $attribute_name) {
     my str $name_literal := "'" ~ $attribute_name ~ "'";
-    '
-my &bind_one := -> $object, $class, str $value { nqp::bindattr_s($object, $class, ' ~ $name_literal ~ ', $value) };
-my &read_one := -> $object, $class { nqp::getattr_s($object, $class, ' ~ $name_literal ~ ') };
-nqp::bindhllsym("nqp", "p6_diff_loop", -> $object, $class, @values, int $count {
+    named_source('
+sub census_CENSUSNAME_bindattr_s($object, $class, str $value) { nqp::bindattr_s($object, $class, ' ~ $name_literal ~ ', $value) }
+sub census_CENSUSNAME_getattr_s($object, $class) { nqp::getattr_s($object, $class, ' ~ $name_literal ~ ') }
+sub census_CENSUSNAME_loop($object, $class, @values, int $count) {
     my int $value_count := nqp::elems(@values);
     my int $null_count := 0;
     my int $length_sum := 0;
@@ -430,9 +536,9 @@ nqp::bindhllsym("nqp", "p6_diff_loop", -> $object, $class, @values, int $count {
     my int $index := 0;
     while $index < $count {
         my str $value := $index % 7 == 3 ?? "new " ~ $index !! nqp::atpos_s(@values, $index % $value_count);
-        bind_one($object, $class, $value);
+        census_CENSUSNAME_bindattr_s($object, $class, $value);
         nqp::force_gc() if $index % 20000 == 19999;
-        my str $read := read_one($object, $class);
+        my str $read := census_CENSUSNAME_getattr_s($object, $class);
         if nqp::isnull_s($read) { $null_count++ }
         else {
             $length_sum := $length_sum + nqp::chars($read);
@@ -441,7 +547,8 @@ nqp::bindhllsym("nqp", "p6_diff_loop", -> $object, $class, @values, int $count {
         $index++;
     }
     "nulls=$null_count lengths=$length_sum codes=$code_sum"
-});'
+}
+nqp::bindhllsym("nqp", "p6_diff_loop", &census_CENSUSNAME_loop);', 'attribute_' ~ nqp::substr($attribute_name, 2))
 }
 $attribute_index := 0;
 while $attribute_index < nqp::elems(@str_attributes) {

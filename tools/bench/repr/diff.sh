@@ -61,16 +61,42 @@
 # and that must equal the `.roundtrip` lines of the writer's own output
 # (<DIR>/<other>-serial-<setting>.expect, <DIR>/<other>-p6-serial-<setting>.expect).
 #
+# The spesh census (P6 set only). The differential programs print values, and
+# a REPR whose spesh hook chose another instruction, or none, can print the
+# same values. So every run of p6int, p6num, p6str and p6-raku with the spesh
+# setting also has MVM_SPESH_LOG=<DIR>/<side>-<program>-spesh-<i>.spesh.log,
+# and spesh-census.py (beside this script; its header gives the line format)
+# reduces the log to
+#     <DIR>/<side>-<program>-spesh-<i>.census
+# one line per box, unbox, decont and attribute instruction that the
+# specialiser left or produced in the program's own routines, keyed by the
+# routine (the loops are named census_<type>_<operation>) and by the debug
+# name the program gave the type; an instruction a hook was asked about and
+# left alone has a line that says so. The log is deleted once it is reduced
+# (the Raku one is large). The censuses of a side's K runs must be equal, and
+# the base's equal to the head's.
+#
+# The two settings (P6 set only). Each P6 program prints the same lines with
+# the specialiser and without it, by construction (what would differ is kept
+# out of the output: OB29, OB30 and D9 of traces/llm/bench/p6-differences.md).
+# So for each side and each P6 program the first spesh output must equal the
+# first nospesh output, and likewise the two cross-read outputs. The VMArray
+# set is not held to this: its `*.mega.*` lines differ between the settings
+# by design.
+#
 # Checks, in this order:
 #   * a run that exits non-zero, times out or writes to stderr, or a probe
 #     that finds another libmoar: exit 4;
 #   * repeatability: the K outputs of a side, program and setting must be
-#     identical, else exit 2 "not repeatable" with the first differing line;
+#     identical, and so must the K censuses of a side and program, else
+#     exit 2 "not repeatable" with the first differing line;
 #   * fidelity: base-...-1 against head-...-1 for every program and setting,
 #     and each cross-read against its expectation. A difference in a line
 #     that undefined-lines.txt (beside this script) does not list, a
 #     different number of lines, or a cross-read that differs: exit 1 naming
-#     the first differing line;
+#     the first differing line. So is a census line of the head that differs
+#     from the base's (the first differing line is named), and a P6 program
+#     that prints different lines with the two settings on one side;
 #   * if base and head differ, but only in lines listed in
 #     undefined-lines.txt (lines whose value in C is undefined; it lists
 #     none since the C defines a splice of an array into itself, so today
@@ -99,8 +125,12 @@
 # libmoar and its length moves the heap; when undefined-lines.txt listed
 # the C's overlapping memcpy cases, what they printed could follow the
 # alignment of the storage); an unequal pair is misuse and refused before
-# anything runs.
-# Exit: 0 identical, 1 base and head differ, 2 a side not repeatable,
+# anything runs. So is a --base and a --head that name the same directory
+# (a build compared with itself passes whatever it does), unless
+# P6_ALLOW_SAME_SIDE=1 is in the environment: that is the control run, which
+# shows that the programs repeat.
+# Exit: 0 identical, 1 base and head differ (in a line, a census line or
+# between the settings), 2 a side not repeatable,
 # 3 base and head differ only in the listed undefined self-splice lines and
 # the head equals memmove there (or the line is named as not model-checked),
 # 4 a run failed or a side did not load its own libmoar, 64 misuse.
@@ -142,21 +172,34 @@ else
     if [ "${#base}" != "${#head}" ]; then
         usage "--base and --head differ in length (base $base is ${#base} characters, head $head is ${#head}); use prefixes of equal length"
     fi
+    if [ "$(cd "$base" && pwd -P)" = "$(cd "$head" && pwd -P)" ] && [ "${P6_ALLOW_SAME_SIDE:-}" != 1 ]; then
+        usage "--base and --head are both $(cd "$base" && pwd -P); set P6_ALLOW_SAME_SIDE=1 for a control run against itself"
+    fi
 fi
 
 undefined_list="$root/tools/bench/repr/undefined-lines.txt"
 [ -r "$undefined_list" ] || usage "$undefined_list missing"
 memmove_model="$root/tools/bench/repr/memmove-model.py"
 [ -r "$memmove_model" ] || usage "$memmove_model missing"
+spesh_census="$root/tools/bench/repr/spesh-census.py"
+[ -r "$spesh_census" ] || usage "$spesh_census missing"
 vmarray_programs="diff-nqp diff-raku serial devirt"
 p6_programs="p6int p6num p6str p6-raku p6-serial"
+p6_census_programs="p6int p6num p6str p6-raku"
 # serial_programs: the programs of the set that have a cross-read.
+# census_programs: those whose spesh runs are reduced to a census.
+# same_setting_programs: those that must print the same lines with both
+# settings.
 case $program_set in
-    vmarray) programs=$vmarray_programs serial_programs="serial" ;;
-    p6)      programs=$p6_programs serial_programs="p6-serial" ;;
-    all)     programs="$vmarray_programs $p6_programs" serial_programs="serial p6-serial" ;;
+    vmarray) programs=$vmarray_programs serial_programs="serial" census_programs= same_setting_programs= ;;
+    p6)      programs=$p6_programs serial_programs="p6-serial" census_programs=$p6_census_programs same_setting_programs=$p6_programs ;;
+    all)     programs="$vmarray_programs $p6_programs" serial_programs="serial p6-serial" census_programs=$p6_census_programs same_setting_programs=$p6_programs ;;
     *)       usage "--programs must be vmarray, p6 or all, not '$program_set'" ;;
 esac
+# has_census PROGRAM: whether PROGRAM's spesh runs are reduced to a census.
+has_census() {
+    case " $census_programs " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
 settings="spesh nospesh"
 max_load=2.0
 
@@ -220,7 +263,9 @@ wait_load() {
 scrub=$(env | sed -n 's/^\(\(MVM_\|RAKUDO_\|NQP_\|RAKU_\|PERL6\)[A-Za-z0-9_]*\|RAKULIB\)=.*/-u \1/p')
 
 # run_env LIBPREFIX SETTING COMMAND...: COMMAND with the side's library and
-# the setting's variables, and none of the caller's.
+# the setting's variables, and none of the caller's. When spesh_log_file is
+# not empty the run also writes the specialiser's log there.
+spesh_log_file=
 run_env() {
     re_prefix=$1 re_setting=$2
     shift 2
@@ -232,7 +277,7 @@ run_env() {
     # shellcheck disable=SC2086
     env $scrub \
         LD_LIBRARY_PATH="$re_prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-        RAKUDO_NO_PRECOMPILATION=1 "$spesh_env" \
+        RAKUDO_NO_PRECOMPILATION=1 "$spesh_env" ${spesh_log_file:+MVM_SPESH_LOG=$spesh_log_file} \
         systemd-run --user --scope -q -p MemoryMax=8G timeout 900 "$@"
 }
 
@@ -308,6 +353,15 @@ serial_source_of() {
         p6-serial) echo tools/bench/repr/p6-serial.nqp ;;
     esac
 }
+# The file name of a census program, as the specialiser's log gives it.
+census_source_of() {
+    case $1 in
+        p6int)   echo p6int-diff.nqp ;;
+        p6num)   echo p6num-diff.nqp ;;
+        p6str)   echo p6str-diff.nqp ;;
+        p6-raku) echo p6-diff.raku ;;
+    esac
+}
 
 cd "$root"
 if [ -z "$compare_only" ]; then
@@ -320,8 +374,23 @@ if [ -z "$compare_only" ]; then
                 i=1
                 while [ "$i" -le "$runs" ]; do
                     echo "diff.sh: $side $program $setting run $i (load $(cut -d' ' -f1 /proc/loadavg))" >&2
+                    if [ "$setting" = spesh ] && has_census "$program"; then
+                        spesh_log_file=$out/$side-$program-$setting-$i.spesh.log
+                    fi
                     # shellcheck disable=SC2046
                     run_one "$prefix" "$setting" "$out/$side-$program-$setting-$i" $(command_of "$program")
+                    if [ -n "$spesh_log_file" ]; then
+                        if ! python3 "$spesh_census" "$spesh_log_file" "$(census_source_of "$program")" > "$out/$side-$program-$setting-$i.census"; then
+                            echo "diff.sh: spesh-census.py failed on $spesh_log_file" >&2
+                            exit 4
+                        fi
+                        if [ ! -s "$out/$side-$program-$setting-$i.census" ]; then
+                            echo "diff.sh: the census of $side $program run $i is empty (no routine of the program was specialised, or the log $spesh_log_file was not written); the log is kept" >&2
+                            exit 4
+                        fi
+                        rm -f "$spesh_log_file"
+                        spesh_log_file=
+                    fi
                     i=$((i + 1))
                 done
             done
@@ -337,6 +406,9 @@ else
                 i=1
                 while [ "$i" -le "$runs" ]; do
                     [ -e "$out/$side-$program-$setting-$i.out" ] || usage "$out/$side-$program-$setting-$i.out missing"
+                    if [ "$setting" = spesh ] && has_census "$program"; then
+                        [ -e "$out/$side-$program-$setting-$i.census" ] || usage "$out/$side-$program-$setting-$i.census missing"
+                    fi
                     i=$((i + 1))
                 done
             done
@@ -353,6 +425,12 @@ for side in base head; do
                 if ! cmp -s "$out/$side-$program-$setting-1.out" "$out/$side-$program-$setting-$i.out"; then
                     echo "diff.sh: $side not repeatable ($program, $setting): run 1 against run $i, first difference at" >&2
                     first_diff "$out/$side-$program-$setting-1.out" "$out/$side-$program-$setting-$i.out" >&2
+                    exit 2
+                fi
+                if [ "$setting" = spesh ] && has_census "$program" &&
+                    ! cmp -s "$out/$side-$program-spesh-1.census" "$out/$side-$program-spesh-$i.census"; then
+                    echo "diff.sh: $side not repeatable (the spesh census of $program): run 1 against run $i, first difference at" >&2
+                    first_diff "$out/$side-$program-spesh-1.census" "$out/$side-$program-spesh-$i.census" >&2
                     exit 2
                 fi
                 i=$((i + 1))
@@ -438,6 +516,32 @@ for serial_program in $serial_programs; do
         done
     done
 done
+# The spesh census: the head's against the base's.
+for program in $census_programs; do
+    if ! cmp -s "$out/base-$program-spesh-1.census" "$out/head-$program-spesh-1.census"; then
+        echo "diff.sh: the spesh census of base and head differ ($program): the specialiser left or produced other instructions; first difference at" >&2
+        first_diff "$out/base-$program-spesh-1.census" "$out/head-$program-spesh-1.census" >&2
+        differ=1
+    fi
+done
+# The two settings of one side: the same lines.
+for side in base head; do
+    for program in $same_setting_programs; do
+        if ! cmp -s "$out/$side-$program-spesh-1.out" "$out/$side-$program-nospesh-1.out"; then
+            echo "diff.sh: $side prints different lines with the specialiser and without it ($program), first difference at" >&2
+            first_diff "$out/$side-$program-spesh-1.out" "$out/$side-$program-nospesh-1.out" >&2
+            differ=1
+        fi
+        case " $serial_programs " in
+            *" $program "*)
+                if ! cmp -s "$out/$side-$program-read-spesh.out" "$out/$side-$program-read-nospesh.out"; then
+                    echo "diff.sh: $side prints different lines with the specialiser and without it (the cross-read of $program), first difference at" >&2
+                    first_diff "$out/$side-$program-read-spesh.out" "$out/$side-$program-read-nospesh.out" >&2
+                    differ=1
+                fi ;;
+        esac
+    done
+done
 [ "$differ" = 0 ] || exit 1
 if [ "$undefined" != 0 ]; then
     accepted=$(cat "$out"/model-*.txt | grep -c '^accepted without a model check' || :)
@@ -461,5 +565,9 @@ for program in $programs; do
         summary="$summary $program/$setting $(wc -l < "$out/base-$program-$setting-1.out" | tr -d ' ')"
     done
 done
-echo "diff.sh: identical ($runs runs a side; lines:$summary; cross-read identical)" >&2
+census_summary=
+for program in $census_programs; do
+    census_summary="$census_summary $program $(wc -l < "$out/base-$program-spesh-1.census" | tr -d ' ')"
+done
+echo "diff.sh: identical ($runs runs a side; lines:$summary; cross-read identical${census_summary:+; spesh census identical, lines:$census_summary}${same_setting_programs:+; the two settings print the same lines})" >&2
 exit 0

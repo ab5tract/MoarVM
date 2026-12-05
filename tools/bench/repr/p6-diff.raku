@@ -8,9 +8,10 @@
 # type in a CStruct class, where the box functions read and write a C struct
 # and not an object's body; native references to attributes of every native
 # type in an ordinary class (nqp::getattrref_i, _u, _n and _s), written and
-# read through; the atomic operations on an integer attribute; and Rakudo's
+# read through; the atomic operations on an integer attribute; Rakudo's
 # Num and Str, whose boxed value is a P6num and a P6str inside a P6opaque
-# object. Every output line is
+# object; and a P6int object as a variadic argument of a native call (the
+# one caller of MVMP6int_is_unsigned). Every output line is
 #     <case name>: <result>
 # and a caught exception prints
 #     <case name>: DIED <message>
@@ -395,6 +396,43 @@ t 'box.Num.unbox_i', { nqp::unbox_i(1.5e0) };
 t 'box.Str.unbox_n', { nqp::unbox_n('text') };
 t 'box.Num.box_s', { nqp::box_s('text', Num); 'boxed' };
 t 'box.Str.box_n', { nqp::box_n(1.5e0, Str); 'boxed' };
+
+# ------------------------------- a native call's variadic arguments
+
+# MVMP6int_is_unsigned has one caller: a native call with an object of the
+# P6int REPR in a variadic position (determine_type_from_arg in MoarVM's
+# src/core/nativecall.c) asks it whether to pass an unsigned long or a long.
+# Rakudo unboxes a variadic argument whose type is an Int before the call,
+# and every native integer type of the core is one, so the object only
+# arrives for a P6int type that is not an Int. Two such types, 8 bits wide,
+# are made here, and the C library's snprintf prints what it was passed.
+# The function's answer does not show in what is printed: MoarVM reads the
+# box with the signed getter for an unsigned long as for a long
+# (MVM_nativecall_unmarshal_ulong) and passes both the same way, so a box of
+# 255 arrives as -1 from either type. The cases show that the call is made
+# with such an object and what arrives; a REPR whose function cannot be
+# called shows here, one that answers wrongly does not (the unit tests of
+# src/zig/6model hold the answer).
+my native OwnUnsigned8 is repr('P6int') is Any is nativesize(8) is unsigned { }
+my native OwnSigned8 is repr('P6int') is Any is nativesize(8) { }
+sub snprintf(CArray[uint8], size_t, Str, **@variadic) returns int32 is native { * }
+sub formatted(Str $format, Mu \argument) {
+    my $buffer := CArray[uint8].allocate(64);
+    my int $length = snprintf($buffer, 64, $format, argument);
+    "length=$length text=" ~ (^$length).map({ $buffer[$_].chr }).join
+}
+sub unsigned_box(Int $value, Mu \type) { my uint $unsigned_value = $value; nqp::box_u($unsigned_value, type) }
+t 'native.variadic.spec', { spec_of(OwnUnsigned8) ~ ' ' ~ spec_of(OwnSigned8) };
+for 'unsigned8', OwnUnsigned8, 'signed8', OwnSigned8 -> $type_name, Mu \type {
+    for 0, 1, 127, 128, 255 -> $value {
+        t "native.variadic.$type_name.$value.ld", { formatted('%ld', unsigned_box($value, type)) };
+        t "native.variadic.$type_name.$value.lu", { formatted('%lu', unsigned_box($value, type)) };
+    }
+}
+# The same call with arguments Rakudo unboxes itself (an Int, a native
+# variable): MoarVM is then given an integer, not a P6int object.
+t 'native.variadic.Int', { formatted('%ld', -1) ~ ' ' ~ formatted('%ld', 255) };
+t 'native.variadic.uint8.variable', { my uint8 $byte = 255; formatted('%ld', $byte) };
 
 # ------------------------------------------------------------ the loops
 

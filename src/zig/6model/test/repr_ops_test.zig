@@ -385,6 +385,16 @@ test "the linked library's P6int, P6num and P6str tables have the C tables' shap
             std.debug.print("{s}: the table does not dump as recorded; the dump:\nBEGIN {s}\n{s}END {s}\n", .{ recorded_table.name, recorded_table.name, text, recorded_table.name });
             return err;
         };
+        // The dump prints `own` for any function in the allocate slot, so it
+        // cannot tell the collector's MVM_gc_allocate_object from a function
+        // of the REPR's own. It has to be that very function: the
+        // deserializer allocates boot int and str boxes with it directly
+        // (serialization.c, REFVAR_VM_INT and REFVAR_VM_STR), which is right
+        // only while the REPR's allocate does nothing else.
+        std.testing.expectEqual(addr(&c.MVM_gc_allocate_object), addr(recorded_table.ops.allocate.?)) catch |err| {
+            std.debug.print("{s}: the allocate slot is not MVM_gc_allocate_object\n", .{recorded_table.name});
+            return err;
+        };
     }
 }
 

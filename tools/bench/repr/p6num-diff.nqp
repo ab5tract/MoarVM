@@ -160,6 +160,37 @@ t('compose.nofloat.after0.spec', {
     nqp::composetype($type, nqp::hash());
     spec_of($type) ~ ' ' ~ stored_as($type)
 });
+# After a failed compose to a width that is not 0 the same compose makes the
+# spec from the width the failure left (`if (repr_data->bits)` is true), here
+# through the `default:` arm of mk_storage_spec: the spec then says 16 bits,
+# or 128, and a box holds 64.
+t('compose.nofloat.after16.spec', {
+    my $type := num_type(32);
+    my str $after_failure := 'unset';
+    try { compose_float($type, nqp::hash('bits', 16)); CATCH { $after_failure := spec_of($type) } }
+    nqp::composetype($type, nqp::hash());
+    "after the failure $after_failure then " ~ spec_of($type) ~ ' ' ~ stored_as($type)
+});
+t('compose.nofloat.after128.spec', {
+    my $type := num_type(32);
+    my str $after_failure := 'unset';
+    try { compose_float($type, nqp::hash('bits', -3)); CATCH { $after_failure := spec_of($type) } }
+    nqp::composetype($type, nqp::null());
+    "after the failure $after_failure then " ~ spec_of($type) ~ ' ' ~ stored_as($type)
+});
+# The same with a `float` key that holds no `bits`, and one that holds a null.
+t('compose.nobits.after16.spec', {
+    my $type := num_type(32);
+    try { compose_float($type, nqp::hash('bits', 16)); CATCH { } }
+    compose_float($type, nqp::hash());
+    spec_of($type) ~ ' ' ~ stored_as($type)
+});
+t('compose.nofloat.float.null.after16.spec', {
+    my $type := num_type(32);
+    try { compose_float($type, nqp::hash('bits', 16)); CATCH { } }
+    nqp::composetype($type, nqp::hash('float', nqp::null()));
+    spec_of($type) ~ ' ' ~ stored_as($type)
+});
 # Info of the wrong kind.
 sub badinfo(str $case, $float_info) {
     my $type := num_type(32);
@@ -451,12 +482,14 @@ t('opaque.retyped.wide', { compose_float($retyped_type, nqp::hash('bits', 64)); 
 
 # Compiled from this text once per type (see p6int-diff.nqp). Iteration N
 # boxes a value of the table above when N is odd and N * 0.37 when it is
-# even; the result is three checksums over the bits of all reads.
+# even; the result is three checksums over the bits of all reads. The
+# routines are named census_<name>_<operation> for the spesh census
+# (CENSUSNAME in the text is replaced by the name the case gives its type).
 my str $box_loop_source := '
-my &box_one := -> $type, num $value { nqp::box_n($value, $type) };
-my &unbox_one := -> $box { nqp::unbox_n($box) };
-my &decont_one := -> $box { nqp::decont_n($box) };
-nqp::bindhllsym("nqp", "p6_diff_loop", -> $type, @values, $scratch_bytes, int $count {
+sub census_CENSUSNAME_box_n($type, num $value) { nqp::box_n($value, $type) }
+sub census_CENSUSNAME_unbox_n($box) { nqp::unbox_n($box) }
+sub census_CENSUSNAME_decont_n($box) { nqp::decont_n($box) }
+sub census_CENSUSNAME_loop($type, @values, $scratch_bytes, int $count) {
     my int $value_count := nqp::elems(@values);
     my int $low_sum := 0;
     my int $high_sum := 0;
@@ -464,10 +497,10 @@ nqp::bindhllsym("nqp", "p6_diff_loop", -> $type, @values, $scratch_bytes, int $c
     my int $index := 0;
     while $index < $count {
         my num $value := $index % 2 ?? nqp::atpos_n(@values, nqp::div_i($index, 2) % $value_count) !! nqp::mul_n($index, 0.37e0);
-        my $box := box_one($type, $value);
-        nqp::writenum($scratch_bytes, 0, unbox_one($box), 13);
+        my $box := census_CENSUSNAME_box_n($type, $value);
+        nqp::writenum($scratch_bytes, 0, census_CENSUSNAME_unbox_n($box), 13);
         my int $read_1 := nqp::readint($scratch_bytes, 0, 13);
-        nqp::writenum($scratch_bytes, 0, decont_one($box), 13);
+        nqp::writenum($scratch_bytes, 0, census_CENSUSNAME_decont_n($box), 13);
         my int $read_2 := nqp::readint($scratch_bytes, 0, 13);
         $low_sum := $low_sum + nqp::bitand_i($read_1, 0xFFFFFFFF) + nqp::bitand_i($read_2, 0xFFFFFFFF);
         $high_sum := $high_sum + nqp::bitand_i(nqp::bitshiftr_i($read_1, 32), 0xFFFFFFFF) + nqp::bitand_i(nqp::bitshiftr_i($read_2, 32), 0xFFFFFFFF);
@@ -475,11 +508,14 @@ nqp::bindhllsym("nqp", "p6_diff_loop", -> $type, @values, $scratch_bytes, int $c
         $index++;
     }
     "low=$low_sum high=$high_sum xor=$xor_fold"
-});';
+}
+nqp::bindhllsym("nqp", "p6_diff_loop", &census_CENSUSNAME_loop);';
 my $compiler := nqp::getcomp('nqp');
 my int $loop_count := 120000;
-sub box_loop($type) {
-    $compiler.eval($box_loop_source);
+# The text with CENSUSNAME replaced.
+sub named_source(str $source, str $census_name) { nqp::join($census_name, nqp::split('CENSUSNAME', $source)) }
+sub box_loop(str $census_name, $type) {
+    $compiler.eval(named_source($box_loop_source, $census_name));
     my &loop := nqp::gethllsym('nqp', 'p6_diff_loop');
     loop($type, @values, $scratch_bytes, $loop_count)
 }
@@ -487,23 +523,24 @@ $matrix_index := 0;
 while $matrix_index < nqp::elems(@matrix_types) {
     my str $type_name := @matrix_types[$matrix_index];
     my $type := @matrix_types[$matrix_index + 1];
-    t("loop.$type_name", { box_loop($type) });
+    t("loop.$type_name", { box_loop($type_name, $type) });
     $matrix_index := $matrix_index + 2;
 }
 # A 64-bit type whose objects are finalized: the box is not rewritten.
 my $finalized_type := num_type(64);
 nqp::setdebugtypename($finalized_type, 'finalized64');
 nqp::settypefinalize($finalized_type, 1);
-t('loop.finalized64', { box_loop($finalized_type) });
+t('loop.finalized64', { box_loop('finalized64', $finalized_type) });
 
 # The attributes of the P6opaque class, each bound and read in its own
-# compiled copy of this text (the attribute name is written into it).
+# compiled copy of this text (the attribute name is written into it, and
+# into the routines' names: census_attribute_<name>_<operation>).
 sub attribute_loop_source(str $attribute_name) {
     my str $name_literal := "'" ~ $attribute_name ~ "'";
-    '
-my &bind_one := -> $object, $class, num $value { nqp::bindattr_n($object, $class, ' ~ $name_literal ~ ', $value) };
-my &read_one := -> $object, $class { nqp::getattr_n($object, $class, ' ~ $name_literal ~ ') };
-nqp::bindhllsym("nqp", "p6_diff_loop", -> $object, $class, @values, $scratch_bytes, int $count {
+    named_source('
+sub census_CENSUSNAME_bindattr_n($object, $class, num $value) { nqp::bindattr_n($object, $class, ' ~ $name_literal ~ ', $value) }
+sub census_CENSUSNAME_getattr_n($object, $class) { nqp::getattr_n($object, $class, ' ~ $name_literal ~ ') }
+sub census_CENSUSNAME_loop($object, $class, @values, $scratch_bytes, int $count) {
     my int $value_count := nqp::elems(@values);
     my int $low_sum := 0;
     my int $high_sum := 0;
@@ -511,8 +548,8 @@ nqp::bindhllsym("nqp", "p6_diff_loop", -> $object, $class, @values, $scratch_byt
     my int $index := 0;
     while $index < $count {
         my num $value := $index % 2 ?? nqp::atpos_n(@values, nqp::div_i($index, 2) % $value_count) !! nqp::mul_n($index, 0.37e0);
-        bind_one($object, $class, $value);
-        nqp::writenum($scratch_bytes, 0, read_one($object, $class), 13);
+        census_CENSUSNAME_bindattr_n($object, $class, $value);
+        nqp::writenum($scratch_bytes, 0, census_CENSUSNAME_getattr_n($object, $class), 13);
         my int $read := nqp::readint($scratch_bytes, 0, 13);
         $low_sum := $low_sum + nqp::bitand_i($read, 0xFFFFFFFF);
         $high_sum := $high_sum + nqp::bitand_i(nqp::bitshiftr_i($read, 32), 0xFFFFFFFF);
@@ -520,7 +557,8 @@ nqp::bindhllsym("nqp", "p6_diff_loop", -> $object, $class, @values, $scratch_byt
         $index++;
     }
     "low=$low_sum high=$high_sum xor=$xor_fold"
-});'
+}
+nqp::bindhllsym("nqp", "p6_diff_loop", &census_CENSUSNAME_loop);', 'attribute_' ~ nqp::substr($attribute_name, 2))
 }
 $attribute_index := 0;
 while $attribute_index < nqp::elems(@num_attributes) {

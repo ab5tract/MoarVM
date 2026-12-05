@@ -21,7 +21,8 @@
 #   int.failed<N>, num.failed<N>
 #                      types a failed compose left at a width compose
 #                      rejects. Reading them back reaches the two throws of
-#                      the deserializers; P6num's accepts 1, 2, 4, 8 and 16.
+#                      the deserializers; P6num's accepts 1, 2, 4, 8 and 16
+#                      (each is a case).
 #
 # Without arguments it prints, per case,
 #     <case>.blob: <the serialized bytes as hex>
@@ -44,6 +45,15 @@
 # The bytes come from nqp::serializetobuf into a uint8 VMArray; the reader
 # feeds nqp::deserialize the same bytes as base64. Nothing in the output
 # varies from run to run.
+#
+# Between the deserialization and the description the reader asks for every
+# object of the context (deserialization is lazy: an object is read when it
+# is first asked for), collects, writes the nursery over and collects again.
+# A deserialized object is allocated in the old generation and its string
+# comes from the string heap, which is young in the reader: P6str's
+# deserialize and, for a boot box written inline, MVMP6str_set_str have to
+# tell the collector (the write barrier), or the description reads the place
+# the string had before it moved.
 #
 # Run: <prefix>/bin/nqp-m tools/bench/repr/p6-serial.nqp [--read=FILE]
 
@@ -211,13 +221,46 @@ sub describe_context($context) {
     "objects=$object_count " ~ nqp::join(' ', @parts)
 }
 
+# Several nurseries' worth of objects (the nursery is 16 MB unless the build
+# says otherwise; 140,000 objects of 60 attributes are about 70 MB), each
+# stored into a slot so that the specialiser cannot drop the allocation as
+# unused: after it, a place a string had in the nursery before a collection
+# holds something else.
+my $junk_class := nqp::newtype(nqp::null(), 'P6opaque');
+my @junk_attributes := nqp::list();
+my int $junk_attribute_number := 0;
+while $junk_attribute_number < 60 {
+    nqp::push(@junk_attributes, nqp::hash('name', '$!junk' ~ $junk_attribute_number));
+    $junk_attribute_number++;
+}
+nqp::composetype($junk_class, nqp::hash('attribute', nqp::list(nqp::list($junk_class, @junk_attributes, nqp::list()))));
+my @junk_slot := nqp::list(nqp::null());
+sub collect_and_overwrite() {
+    nqp::force_gc();
+    my int $junk_number := 0;
+    while $junk_number < 140000 {
+        nqp::bindpos(@junk_slot, 0, nqp::create($junk_class));
+        $junk_number++;
+    }
+    nqp::bindpos(@junk_slot, 0, nqp::null());
+    nqp::force_gc();
+}
+
 # Deserializes one case into a context with the given handle and describes
-# what it holds.
+# what it holds, after every object was asked for and the collector has run
+# (see the header).
 sub read_case(str $handle, str $hex, @string_heap) {
     my $result;
     try {
         my $context := nqp::createsc($handle);
         nqp::deserialize(bytes_to_base64(hex_to_bytes($hex)), $context, @string_heap, nqp::list(), nqp::null());
+        my int $object_count := nqp::scobjcount($context);
+        my int $object_index := 0;
+        while $object_index < $object_count {
+            nqp::bindpos(@junk_slot, 0, nqp::scgetobj($context, $object_index));
+            $object_index++;
+        }
+        collect_and_overwrite();
         $result := describe_context($context);
         CATCH { $result := 'DIED ' ~ nqp::getmessage($!) }
     }
@@ -402,6 +445,8 @@ sub write_all() {
     write_case('num.failed16', { num_objects(failed_num_type(32, 16)) });
     write_case('num.failed8', { num_objects(failed_num_type(64, 8)) });
     write_case('num.failed1', { num_objects(failed_num_type(32, 1)) });
+    write_case('num.failed2', { num_objects(failed_num_type(32, 2)) });
+    write_case('num.failed4', { num_objects(failed_num_type(64, 4)) });
     write_case('int.failed3', { int_objects(failed_int_type(16, 3)) });
     write_case('int.failed0', { int_objects(failed_int_type(16, 0)) });
     write_case('int.failed128', { int_objects(failed_int_type(32, 128)) });
