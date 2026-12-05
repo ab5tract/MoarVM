@@ -366,6 +366,28 @@ test "the linked library's array table has the C table's shape" {
     try std.testing.expectEqualStrings(@embedFile("vmarray_vtable_c.tsv"), text);
 }
 
+// The tables of the three native box REPRs, recorded while all three are C
+// (traces/llm/bench/p6-differential.md, "The table dumps"). A Zig table that
+// replaces one of them has to dump the same lines.
+test "the linked library's P6int, P6num and P6str tables have the C tables' shape" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc = instance.*.main_thread;
+    const recorded_tables = [_]struct { name: []const u8, ops: *const c.MVMREPROps, recorded_dump: []const u8 }{
+        .{ .name = "P6int", .ops = c.MVMP6int_initialize(tc), .recorded_dump = @embedFile("p6int_vtable_c.tsv") },
+        .{ .name = "P6num", .ops = c.MVMP6num_initialize(tc), .recorded_dump = @embedFile("p6num_vtable_c.tsv") },
+        .{ .name = "P6str", .ops = c.MVMP6str_initialize(tc), .recorded_dump = @embedFile("p6str_vtable_c.tsv") },
+    };
+    for (recorded_tables) |recorded_table| {
+        const text = try dump(recorded_table.ops);
+        defer std.testing.allocator.free(text);
+        std.testing.expectEqualStrings(recorded_table.recorded_dump, text) catch |err| {
+            std.debug.print("{s}: the table does not dump as recorded; the dump:\nBEGIN {s}\n{s}END {s}\n", .{ recorded_table.name, recorded_table.name, text, recorded_table.name });
+            return err;
+        };
+    }
+}
+
 // ---- the paper check (traces/llm/bench/va-mechanism-check.md) -------------
 //
 // The declarations two other REPRs would give `repr.Ops`, with bodies that

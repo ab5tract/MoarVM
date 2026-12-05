@@ -1,4 +1,10 @@
-# tools/bench/repr: the VMArray differential programs and their runner
+# tools/bench/repr: the REPR differential programs and their runner
+
+Two sets of programs: the VMArray set (below) and the P6 family set (P6int,
+P6num and P6str; the section "The P6 family set"). `diff.sh` runs either or
+both.
+
+## The VMArray set
 
 Evidence machinery of the VMArray REPR port
 (`traces/llm/specs/2026-11-16-zig-vmarray-repr-design.md`, section 7, items 2
@@ -25,10 +31,53 @@ operation; a differing line therefore names what to look at. Nothing printed
 varies from run to run: no addresses, no object ids, no hash order, no
 timings.
 
+## The P6 family set
+
+Evidence machinery of the port of the three native box REPRs
+(`traces/llm/specs/2026-12-04-zig-p6-family-reprs-design.md`, section 7,
+items 2 and 3). What the C REPRs print, the coverage reached and the cases
+left out are recorded in `traces/llm/bench/p6-differential.md` (raw outputs
+in `traces/llm/bench/p6-differential-raw/`); the places where the widths of
+one REPR, or two of the three REPRs, behave differently are listed in
+`traces/llm/bench/p6-differences.md`.
+
+| File | What it is |
+|---|---|
+| `p6int-diff.nqp` | P6int. `compose.*`: every legal width signed and unsigned, the C type codes -1 to -8, rejected values with the type used after the throw, values that fit or fail only after the narrowing to 16 bits, `integer` without `bits`, the `unsigned` values, info of the wrong kind, second composes, and boxes read after their type is recomposed. `spec.*`: the primitive spec operations. `value.<type>.<value>.*`: `box_i` and `box_u` of 37 values into 18 types, read with `unbox_i`, `unbox_u`, `decont_i`, `decont_u`. `kind.*`: the operations P6int does not have. `intcache.*`, `isint.*`, `clone.*`. `opaque.*`: a P6opaque class with an attribute of every width and signedness between attributes of other kinds, bound and read with the signed and the unsigned operations, the sub-byte widths, and an attribute type recomposed after the class was laid out. `loop.*`: 120,000 iterations of box, unbox and decont per type, and of bind and read per attribute, as checksums. |
+| `p6num-diff.nqp` | P6num, the same plan: `compose.*` (32 and 64 bits, the C type codes -1 to -3, rejected and narrowed values, `float` without `bits`), `spec.*`, `value.<type>.<value>` (30 values, printed as the hex digits of their 64 bits, into six types), `kind.*`, `isnum.*`, `clone.*`, `opaque.*`, `loop.*`. |
+| `p6str-diff.nqp` | P6str: `compose.*` (it does nothing), `spec.*`, `value.<type>.<value>` (13 strings: empty, short, combining characters, long ones in each storage form, the null string), `kind.*`, `isstr.*`, `clone.*`, `opaque.*`, `gc.*` (boxes held across collections; old objects given new strings, then a collection), `loop.*`. A string prints as its length, first code points and SHA-1. |
+| `p6-diff.raku` | The Raku half: `type.*` (Rakudo's native types and NativeCall's types with C type codes: spec and `nativesizeof`), `cstruct.*` (a CStruct class with a member of every native type between guard bytes, bound and read through both the signed and the unsigned operations; members with C type codes), `ref.*` (`nqp::getattrref_i`, `_u`, `_n`, `_s` on the attributes of an ordinary class, assigned and read through), `atomic.*`, `box.*` (Rakudo's Num and Str, whose value is a P6num and a P6str inside a P6opaque object), `loop.*`. It needs NativeCall: `diff.sh` passes `-I<rakudo>/lib` when the `rakudo-m` it runs has a `lib/NativeCall.rakumod` beside it. |
+| `p6-serial.nqp` | The serialization record: one serialization context per case with a type and boxes of it (every P6int width and signedness, both P6num widths, a P6str type), boxes of nqp's own types, a list of boot-type boxes (written inline by the serializer), a P6opaque object with an attribute of every kind, and types a failed compose left at a width the deserializers reject or (P6num, the integer widths) accept. Output and `--read=FILE` as in `vmarray-serial.nqp`. |
+| `p6-box-bench.nqp` | Not a differential program: the throughput of box, unbox and attribute bind and read, one line per kind (`<kind> <seconds>`). `traces/llm/bench/p6-bench-driver.sh BASE HEAD ROUNDS` runs it on two prefixes, interleaved and pinned to one CPU; the control against itself, and how far a kind's time moves from run to run, is in `traces/llm/bench/p6-bench-control.md`. |
+
+In these programs a box that is read is first put into an array and taken
+out again (`hide`), and the loops call one small routine per operation. The
+reason is OB29 (`traces/llm/bench/cfix-open-bugs.md`): the specialiser
+replaces an unbox of a box made in the same routine by the value that went
+in, whatever the width of the box type, so a narrow box read directly prints
+one value when specialised and another when not. That is in
+`src/spesh/optimize.c`, the same on both builds; the programs keep it out of
+their output so that the two spesh settings print the same lines.
+
+Left out on purpose: a P6opaque class whose last attribute has 1, 2 or 4
+bits (OB28: the attribute's byte is the first byte after the object), and an
+attribute whose type is recomposed wider than the class laid it out.
+
 ## Running
 
     tools/bench/repr/diff.sh --base=/tmp/claude-1000/va-c-base \
         --head=/tmp/claude-1000/va-n-base --out=<fresh directory>
+
+`--programs=vmarray` (the default) runs the VMArray set, `--programs=p6` the
+P6 family set (five programs and the cross-read of `p6-serial.nqp`),
+`--programs=all` both. The exit codes are the same for every set; 3 can only
+come from the VMArray set (the P6 set has no line in `undefined-lines.txt`).
+The control of the P6 family campaign against itself, both sets:
+
+    P=$PWD/.superpowers/p6/p6-c-base
+    tools/bench/repr/diff.sh --programs=all --base=$P --head=$P --out=<fresh directory>
+
+(the P6 set alone took 131 s as recorded, the VMArray set 191 s).
 
 A side is chosen by `LD_LIBRARY_PATH=<prefix>/lib`; the nqp programs run
 through `/tmp/claude-1000/tune-zig-prefix/bin/nqp-m` and the Raku one through

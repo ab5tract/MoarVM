@@ -1,0 +1,536 @@
+# The P6num differential program (spec
+# traces/llm/specs/2026-12-04-zig-p6-family-reprs-design.md, section 7 item 2).
+#
+# Drives every function of src/6model/reprs/P6num.c that nqp can reach, with
+# fixed inputs: compose over the two legal widths, the three C type codes and
+# the values it rejects or narrows; the storage spec operations; box, unbox
+# and decont of the values where a 32-bit num differs from a 64-bit one; isnum;
+# clone; num attributes inside a P6opaque object; and the same operations in
+# loops long enough to be specialised and compiled.
+# Every output line is
+#     <case name>: <result>
+# and a caught exception prints
+#     <case name>: DIED <message>
+# A num is printed as the sixteen hex digits of its 64 bits, so that negative
+# zero, the sign and the payload of a NaN and every rounding show. Nothing in
+# the output varies from run to run: no addresses, no object ids, no hash
+# iteration, no timings.
+# tools/bench/repr/diff.sh --programs=p6 runs it on two builds and compares
+# the output byte for byte; the record of what the C REPR prints is
+# traces/llm/bench/p6-differential.md, and the places where the two widths
+# differ, and where P6num differs from P6int, are listed in
+# traces/llm/bench/p6-differences.md.
+#
+# Run: <prefix>/bin/nqp-m tools/bench/repr/p6num-diff.nqp
+#
+# The loops are compiled from source text at run time, one copy per type, for
+# the reason given in p6int-diff.nqp. Deliberately absent: an attribute whose
+# type is recomposed to a wider width than its class laid out (a write past
+# the attribute's slot).
+
+sub t($name, &code) {
+    my $result;
+    try { $result := code(); CATCH { $result := 'DIED ' ~ nqp::getmessage($!) } }
+    say("$name: $result");
+}
+
+# ------------------------------------------------------- nums as their bits
+
+# A byte array to move 64 bits between a num and an int (nqp::writenum and
+# nqp::readint with flags 13: eight bytes, little-endian).
+my $byte_type := nqp::newtype(nqp::null(), 'P6int');
+nqp::composetype($byte_type, nqp::hash('integer', nqp::hash('bits', 8, 'unsigned', 1)));
+my $bytes_type := nqp::newtype(nqp::null(), 'VMArray');
+nqp::composetype($bytes_type, nqp::hash('array', nqp::hash('type', $byte_type)));
+my $scratch_bytes := nqp::create($bytes_type);
+nqp::setelems($scratch_bytes, 8);
+sub bits_of_num(num $value) { nqp::writenum($scratch_bytes, 0, $value, 13); nqp::readint($scratch_bytes, 0, 13) }
+sub num_of_bits(int $bits) { nqp::writeint($scratch_bytes, 0, $bits, 13); nqp::readnum($scratch_bytes, 0, 13) }
+my str $hex_digits := '0123456789abcdef';
+sub hex_of_bits(int $bits) {
+    my @digits := nqp::list_s();
+    my int $shift := 60;
+    while $shift >= 0 {
+        nqp::push_s(@digits, nqp::substr($hex_digits, nqp::bitand_i(nqp::bitshiftr_i($bits, $shift), 15), 1));
+        $shift := $shift - 4;
+    }
+    nqp::join('', @digits)
+}
+sub hex_of_num(num $value) { hex_of_bits(bits_of_num($value)) }
+my int $sign_bit := nqp::bitshiftl_i(1, 63);
+
+# ---------------------------------------------------------------- the types
+
+sub new_num_type(str $debug_name) {
+    my $type := nqp::newtype(nqp::null(), 'P6num');
+    nqp::setdebugtypename($type, $debug_name);
+    $type
+}
+# Composes $type with the given `float` hash. A throw leaves the type as the
+# C left it, which is what the cases after a failed compose look at.
+sub compose_float($type, $float_info) {
+    nqp::composetype($type, nqp::hash('float', $float_info));
+    $type
+}
+sub num_type(int $bits) { compose_float(new_num_type("n$bits"), nqp::hash('bits', $bits)) }
+
+sub spec_of($type) {
+    'prim=' ~ nqp::objprimspec($type) ~ ' bits=' ~ nqp::objprimbits($type) ~ ' unsigned=' ~ nqp::objprimunsigned($type)
+}
+
+# As in p6int-diff.nqp: a box that is read is put into this array and taken
+# out again first, so that the specialiser does not replace the read by the
+# value that went into the box (OB29).
+my @hiding_place := nqp::list(nqp::null());
+sub hide($box) {
+    nqp::bindpos(@hiding_place, 0, $box);
+    nqp::atpos(@hiding_place, 0)
+}
+sub box_num(num $value, $type) { hide(nqp::box_n($value, $type)) }
+
+# 0.1 is 3fb999999999999a in 64 bits and 3fb99999a0000000 after a round trip
+# through 32, so what comes back shows the stored width.
+sub stored_as($type) { 'unbox_n=' ~ hex_of_num(nqp::unbox_n(box_num(0.1e0, $type))) }
+sub reads_of($box) { 'unbox_n=' ~ hex_of_num(nqp::unbox_n($box)) ~ ' decont_n=' ~ hex_of_num(nqp::decont_n($box)) }
+
+sub value_name(int $value) { $value < 0 ?? 'm' ~ (0 - $value) !! ~$value }
+
+# ------------------------------------------------------------------ compose
+
+for (32, 64) -> $bits {
+    my $type;
+    t("compose.bits.$bits.spec", { $type := num_type($bits); spec_of($type) });
+    t("compose.bits.$bits.stores", { stored_as($type) });
+}
+# The C type codes: -1 float, -2 double, -3 long double (128 bits here, which
+# compose rejects).
+for (-1, -2, -3) -> $type_code {
+    my str $case := 'compose.ctype.' ~ value_name($type_code);
+    my $type := new_num_type('ctype');
+    t("$case.compose", { compose_float($type, nqp::hash('bits', $type_code)); 'composed' });
+    t("$case.spec", { spec_of($type) });
+    t("$case.stores", { stored_as($type) });
+}
+# Values compose rejects, on a new type (64 bits) and on one composed to 32
+# bits before. The type is used after the throw: the C has stored the
+# rejected value by then.
+for (0, 1, 2, 4, 8, 16, 31, 33, 63, 65, 80, 128, -4, -100) -> $bits {
+    my str $case := 'compose.rejected.' ~ value_name($bits);
+    my $type := new_num_type('rejected');
+    t("$case.compose", { compose_float($type, nqp::hash('bits', $bits)); 'composed' });
+    t("$case.spec", { spec_of($type) });
+    t("$case.stores", { stored_as($type) });
+}
+for (0, 16, 128, -3) -> $bits {
+    my str $case := 'compose.rejected.after32.' ~ value_name($bits);
+    my $type := num_type(32);
+    t("$case.compose", { compose_float($type, nqp::hash('bits', $bits)); 'composed' });
+    t("$case.spec", { spec_of($type) });
+    t("$case.stores", { stored_as($type) });
+    t("$case.then32.spec", { compose_float($type, nqp::hash('bits', 32)); spec_of($type) });
+    t("$case.then32.stores", { stored_as($type) });
+}
+# Values that only fit, or only fail, after the narrowing to 16 bits.
+my @narrowed := nqp::list_i(65568, 65600, 65533, 65534, 65535, 65536, 32768, -65504, 4294967360, 9223372036854775807);
+my int $narrowed_index := 0;
+while $narrowed_index < nqp::elems(@narrowed) {
+    my int $bits := nqp::atpos_i(@narrowed, $narrowed_index);
+    my str $case := 'compose.narrowed.' ~ value_name($bits);
+    my $type := new_num_type('narrowed');
+    t("$case.compose", { compose_float($type, nqp::hash('bits', $bits)); 'composed' });
+    t("$case.spec", { spec_of($type) });
+    t("$case.stores", { stored_as($type) });
+    $narrowed_index++;
+}
+# `float` present without `bits`: the width is left alone (P6int goes back
+# to 64 in the same case).
+t('compose.nobits.fresh.spec', { spec_of(compose_float(new_num_type('nobits'), nqp::hash())) });
+t('compose.nobits.after32.spec', { spec_of(compose_float(num_type(32), nqp::hash())) });
+t('compose.nobits.after32.stores', { stored_as(compose_float(num_type(32), nqp::hash())) });
+t('compose.nobits.bits.null.after32.spec', { spec_of(compose_float(num_type(32), nqp::hash('bits', nqp::null()))) });
+# No `float` key at all.
+t('compose.nofloat.empty.fresh.spec', { my $type := new_num_type('nofloat'); nqp::composetype($type, nqp::hash()); spec_of($type) });
+t('compose.nofloat.empty.after32.spec', { my $type := num_type(32); nqp::composetype($type, nqp::hash()); spec_of($type) });
+t('compose.nofloat.integer.after32.spec', { my $type := num_type(32); nqp::composetype($type, nqp::hash('integer', nqp::hash('bits', 8))); spec_of($type) });
+t('compose.nofloat.null.after32.spec', { my $type := num_type(32); nqp::composetype($type, nqp::null()); spec_of($type) });
+t('compose.nofloat.float.null.after32.spec', { my $type := num_type(32); nqp::composetype($type, nqp::hash('float', nqp::null())); spec_of($type) });
+t('compose.nofloat.after0.spec', {
+    my $type := num_type(32);
+    try { compose_float($type, nqp::hash('bits', 0)); CATCH { } }
+    nqp::composetype($type, nqp::hash());
+    spec_of($type) ~ ' ' ~ stored_as($type)
+});
+# Info of the wrong kind.
+sub badinfo(str $case, $float_info) {
+    my $type := num_type(32);
+    t("compose.badinfo.$case.compose", { compose_float($type, $float_info); 'composed' });
+    t("compose.badinfo.$case.spec", { spec_of($type) });
+    t("compose.badinfo.$case.stores", { stored_as($type) });
+}
+badinfo('float.int', 64);
+badinfo('float.str', 'sixty-four');
+badinfo('float.list', nqp::list());
+badinfo('bits.str', nqp::hash('bits', '64'));
+badinfo('bits.num', nqp::hash('bits', 64e0));
+badinfo('bits.typeobject', nqp::hash('bits', nqp::bootint()));
+t('compose.badinfo.hash.int', { my $type := num_type(32); nqp::composetype($type, 64); spec_of($type) });
+# A second compose and a third: each takes effect.
+t('compose.second.32.then.64.then.32', {
+    my $type := num_type(32);
+    my str $first := stored_as($type);
+    compose_float($type, nqp::hash('bits', 64));
+    my str $second := spec_of($type) ~ ' ' ~ stored_as($type);
+    compose_float($type, nqp::hash('bits', 32));
+    "$first then $second then " ~ spec_of($type) ~ ' ' ~ stored_as($type)
+});
+
+# A box made at 64 bits and read after its type is composed to 32: the read
+# takes the low four bytes as a 32-bit num. A clone made then, read at 64
+# bits, has those four bytes and zeros. And a box made at 32 bits read at 64.
+my num $pattern := num_of_bits(0x0123456789ABCDEF);
+t('compose.live.64.read.at.32', {
+    my $type := num_type(64);
+    my $box := box_num($pattern, $type);
+    compose_float($type, nqp::hash('bits', 32));
+    my str $narrow_read := reads_of($box);
+    my $narrow_clone := nqp::clone($box);
+    compose_float($type, nqp::hash('bits', 64));
+    "$narrow_read back " ~ reads_of($box) ~ ' clone ' ~ reads_of($narrow_clone)
+});
+t('compose.live.32.read.at.64', {
+    my $type := num_type(32);
+    my $box := box_num(0.1e0, $type);
+    compose_float($type, nqp::hash('bits', 64));
+    my str $wide_read := reads_of($box);
+    my $wide_clone := nqp::clone($box);
+    compose_float($type, nqp::hash('bits', 32));
+    "$wide_read back " ~ reads_of($box) ~ ' clone ' ~ reads_of($wide_clone)
+});
+
+# ------------------------------------------------- the types of the matrix
+
+# Name and type, in pairs: the two widths, the boot type, nqp's own num, and
+# two types a failed compose left behind: `failed16` says 32 bits in its spec
+# and stores 64, `failed0` has a width of 0 (the spec is then the default one
+# and the specialiser treats it as 64).
+my @matrix_types := nqp::list();
+nqp::push(@matrix_types, 'n32'); nqp::push(@matrix_types, num_type(32));
+nqp::push(@matrix_types, 'n64'); nqp::push(@matrix_types, num_type(64));
+nqp::push(@matrix_types, 'bootnum'); nqp::push(@matrix_types, nqp::bootnum());
+nqp::push(@matrix_types, 'nqpnum'); nqp::push(@matrix_types, num);
+my $failed_16_type := num_type(32);
+try { compose_float($failed_16_type, nqp::hash('bits', 16)); CATCH { } }
+nqp::setdebugtypename($failed_16_type, 'failed16');
+nqp::push(@matrix_types, 'failed16'); nqp::push(@matrix_types, $failed_16_type);
+my $failed_0_type := num_type(32);
+try { compose_float($failed_0_type, nqp::hash('bits', 0)); CATCH { } }
+nqp::setdebugtypename($failed_0_type, 'failed0');
+nqp::push(@matrix_types, 'failed0'); nqp::push(@matrix_types, $failed_0_type);
+
+# The values, most given by their bits: zeros, the edges of the 32-bit num
+# (its largest value, the last double that still rounds to it, the first that
+# rounds to infinity; its smallest value, the tie below it that rounds to
+# zero, the first double above that), a value 32 bits round, the edges of the
+# 64-bit num, the infinities and NaNs of either sign, quiet and signalling,
+# with payloads.
+my @value_names := nqp::list_s();
+my @values := nqp::list_n();
+sub value(str $name, num $value) { nqp::push_s(@value_names, $name); nqp::push_n(@values, $value) }
+value('zero', 0e0);
+value('minus.zero', num_of_bits($sign_bit));
+value('one', 1e0);
+value('minus.one', -1e0);
+value('tenth', 0.1e0);
+value('third', nqp::div_n(1e0, 3e0));
+value('pi', 3.141592653589793e0);
+value('n32max', num_of_bits(0x47EFFFFFE0000000));
+value('n32max.rounds.down', num_of_bits(0x47EFFFFFEFFFFFFF));
+value('n32max.rounds.to.inf', num_of_bits(0x47EFFFFFF0000000));
+value('n32max.negative.rounds.to.inf', num_of_bits(nqp::bitor_i($sign_bit, 0x47EFFFFFF0000000)));
+value('ten.to.39', 1e39);
+value('n32min', num_of_bits(0x36A0000000000000));
+value('n32min.half.rounds.to.zero', num_of_bits(0x3690000000000000));
+value('n32min.above.half', num_of_bits(0x3690000000000001));
+value('n32min.negative.half', num_of_bits(nqp::bitor_i($sign_bit, 0x3690000000000000)));
+value('two.to.24.plus.1', 16777217e0);
+value('two.to.24.plus.3', 16777219e0);
+value('n64max', num_of_bits(0x7FEFFFFFFFFFFFFF));
+value('n64min', num_of_bits(0x0000000000000001));
+value('inf', nqp::inf());
+value('minus.inf', nqp::neginf());
+value('nan', nqp::nan());
+value('nan.negative', num_of_bits(nqp::bitor_i($sign_bit, 0x7FF8000000000000)));
+value('nan.payload', num_of_bits(0x7FF8000000000123));
+value('nan.payload.high', num_of_bits(0x7FFABCDE00000000));
+value('nan.signalling', num_of_bits(0x7FF4000000000001));
+value('nan.signalling.low', num_of_bits(0x7FF0000000000001));
+value('nan.signalling.negative', num_of_bits(nqp::bitor_i($sign_bit, 0x7FF0000020000000)));
+value('pattern', $pattern);
+
+# ---------------------------------------------- the storage spec operations
+
+my int $matrix_index := 0;
+while $matrix_index < nqp::elems(@matrix_types) {
+    my str $type_name := @matrix_types[$matrix_index];
+    my $type := @matrix_types[$matrix_index + 1];
+    t("spec.$type_name.type", { spec_of($type) });
+    t("spec.$type_name.box", { spec_of(box_num(1e0, $type)) });
+    $matrix_index := $matrix_index + 2;
+}
+t('spec.literal', { spec_of(1.5e0) });
+
+# --------------------------------------------------- box, unbox and decont
+
+$matrix_index := 0;
+while $matrix_index < nqp::elems(@matrix_types) {
+    my str $type_name := @matrix_types[$matrix_index];
+    my $type := @matrix_types[$matrix_index + 1];
+    my int $value_index := 0;
+    while $value_index < nqp::elems(@values) {
+        my num $value := nqp::atpos_n(@values, $value_index);
+        t("value.$type_name." ~ nqp::atpos_s(@value_names, $value_index), {
+            'boxed=' ~ hex_of_num($value) ~ ' ' ~ reads_of(box_num($value, $type))
+        });
+        $value_index++;
+    }
+    t("value.$type_name.typeobject.unbox_n", { hex_of_num(nqp::unbox_n($type)) });
+    t("value.$type_name.typeobject.decont_n", { hex_of_num(nqp::decont_n($type)) });
+    $matrix_index := $matrix_index + 2;
+}
+
+# The box functions P6num does not have, and the other tables' defaults.
+my $kind_type := num_type(32);
+nqp::setdebugtypename($kind_type, 'kind32');
+my $kind_box := box_num(7.5e0, $kind_type);
+t('kind.box_i', { nqp::box_i(1, $kind_type); 'boxed' });
+t('kind.box_u', { my uint $unsigned_value := 1; nqp::box_u($unsigned_value, $kind_type); 'boxed' });
+t('kind.box_s', { nqp::box_s('text', $kind_type); 'boxed' });
+t('kind.unbox_i', { nqp::unbox_i($kind_box) });
+t('kind.unbox_u', { my uint $unsigned_read := nqp::unbox_u($kind_box); my int $read_bits := $unsigned_read; $read_bits });
+t('kind.unbox_s', { nqp::unbox_s($kind_box) });
+t('kind.decont_i', { nqp::decont_i($kind_box) });
+t('kind.decont_u', { my uint $unsigned_read := nqp::decont_u($kind_box); my int $read_bits := $unsigned_read; $read_bits });
+t('kind.decont_s', { nqp::decont_s($kind_box) });
+t('kind.getattr', { nqp::getattr($kind_box, $kind_type, '$!value'); 'read' });
+t('kind.atpos', { nqp::atpos($kind_box, 0); 'read' });
+t('kind.atkey', { nqp::atkey($kind_box, 'key'); 'read' });
+t('kind.elems', { nqp::elems($kind_box) });
+t('kind.reprname', { nqp::reprname($kind_box) ~ ' ' ~ nqp::reprname($kind_type) });
+t('kind.create', { reads_of(hide(nqp::create($kind_type))) });
+
+# -------------------------------------------------------------------- isnum
+
+my $int_type_for_isnum := nqp::newtype(nqp::null(), 'P6int');
+t('isnum.box', { nqp::isnum($kind_box) });
+t('isnum.typeobject', { nqp::isnum($kind_type) });
+t('isnum.bootnum.box', { nqp::isnum(box_num(1e0, nqp::bootnum())) });
+t('isnum.bootnum.typeobject', { nqp::isnum(nqp::bootnum()) });
+t('isnum.literal', { nqp::isnum(1.5e0) });
+t('isnum.failed0.box', { nqp::isnum(box_num(1e0, $failed_0_type)) });
+t('isnum.intbox', { nqp::isnum(nqp::box_i(1, $int_type_for_isnum)) });
+t('isnum.intliteral', { nqp::isnum(1) });
+t('isnum.str', { nqp::isnum('text') });
+t('isnum.list', { nqp::isnum(nqp::list()) });
+t('isnum.null', { nqp::isnum(nqp::null()) });
+t('isnum.isint.isstr.box', { nqp::isint($kind_box) ~ ' ' ~ nqp::isstr($kind_box) });
+
+# -------------------------------------------------------------------- clone
+
+$matrix_index := 0;
+while $matrix_index < nqp::elems(@matrix_types) {
+    my str $type_name := @matrix_types[$matrix_index];
+    my $type := @matrix_types[$matrix_index + 1];
+    t("clone.$type_name", {
+        my $box := box_num($pattern, $type);
+        my $clone := nqp::clone($box);
+        'same=' ~ nqp::eqaddr($box, $clone) ~ ' sametype=' ~ nqp::eqaddr(nqp::what($box), nqp::what($clone))
+            ~ ' ' ~ reads_of($clone) ~ ' original ' ~ reads_of($box)
+    });
+    t("clone.$type_name.typeobject", { nqp::eqaddr(nqp::clone($type), $type) });
+    $matrix_index := $matrix_index + 2;
+}
+
+# ------------------------------------------ attributes of a P6opaque object
+
+sub attribute(str $name, $type) { nqp::hash('name', $name, 'type', $type) }
+sub opaque_class(str $debug_name, @attributes) {
+    my $class := nqp::newtype(nqp::null(), 'P6opaque');
+    nqp::setdebugtypename($class, $debug_name);
+    nqp::composetype($class, nqp::hash('attribute', nqp::list(nqp::list($class, @attributes, nqp::list()))));
+    $class
+}
+my $int8_type := nqp::newtype(nqp::null(), 'P6int');
+nqp::composetype($int8_type, nqp::hash('integer', nqp::hash('bits', 8)));
+my @num_attributes := nqp::list_s('$!n32', '$!n64', '$!n32b', '$!n64b');
+my $attributes_class := opaque_class('Attributes', nqp::list(
+    nqp::hash('name', '$!head'),
+    attribute('$!n32', num_type(32)),
+    attribute('$!byte', $int8_type),
+    attribute('$!n64', num_type(64)),
+    attribute('$!n32b', num_type(32)),
+    attribute('$!n64b', num),
+    attribute('$!tail', str),
+));
+sub all_attributes_of($object) {
+    my $head := nqp::getattr($object, $attributes_class, '$!head');
+    my str $tail := nqp::getattr_s($object, $attributes_class, '$!tail');
+    'head=' ~ (nqp::isnull($head) ?? '<null>' !! $head)
+        ~ ' n32=' ~ hex_of_num(nqp::getattr_n($object, $attributes_class, '$!n32'))
+        ~ ' byte=' ~ nqp::getattr_i($object, $attributes_class, '$!byte')
+        ~ ' n64=' ~ hex_of_num(nqp::getattr_n($object, $attributes_class, '$!n64'))
+        ~ ' n32b=' ~ hex_of_num(nqp::getattr_n($object, $attributes_class, '$!n32b'))
+        ~ ' n64b=' ~ hex_of_num(nqp::getattr_n($object, $attributes_class, '$!n64b'))
+        ~ ' tail=' ~ (nqp::isnull_s($tail) ?? '<null>' !! $tail)
+}
+my $attributes_object := nqp::create($attributes_class);
+t('opaque.fresh', { all_attributes_of($attributes_object) });
+t('opaque.others.bound', {
+    nqp::bindattr($attributes_object, $attributes_class, '$!head', 'head');
+    nqp::bindattr_i($attributes_object, $attributes_class, '$!byte', -86);
+    nqp::bindattr_s($attributes_object, $attributes_class, '$!tail', 'tail');
+    nqp::bindattr_n($attributes_object, $attributes_class, '$!n32', 1.5e0);
+    nqp::bindattr_n($attributes_object, $attributes_class, '$!n64', 2.5e0);
+    nqp::bindattr_n($attributes_object, $attributes_class, '$!n32b', 3.5e0);
+    nqp::bindattr_n($attributes_object, $attributes_class, '$!n64b', 4.5e0);
+    all_attributes_of($attributes_object)
+});
+my int $attribute_index := 0;
+while $attribute_index < nqp::elems(@num_attributes) {
+    my str $attribute_name := nqp::atpos_s(@num_attributes, $attribute_index);
+    my int $value_index := 0;
+    while $value_index < nqp::elems(@values) {
+        my num $value := nqp::atpos_n(@values, $value_index);
+        t('opaque.' ~ nqp::substr($attribute_name, 2) ~ '.' ~ nqp::atpos_s(@value_names, $value_index), {
+            nqp::bindattr_n($attributes_object, $attributes_class, $attribute_name, $value);
+            all_attributes_of($attributes_object)
+        });
+        $value_index++;
+    }
+    $attribute_index++;
+}
+t('opaque.clone', { all_attributes_of(nqp::clone($attributes_object)) });
+t('opaque.kind.getattr_i', { nqp::getattr_i($attributes_object, $attributes_class, '$!n32') });
+t('opaque.kind.getattr_s', { nqp::getattr_s($attributes_object, $attributes_class, '$!n32') });
+t('opaque.kind.bindattr_i', { nqp::bindattr_i($attributes_object, $attributes_class, '$!n32', 1); 'bound' });
+t('opaque.kind.bindattr_s', { nqp::bindattr_s($attributes_object, $attributes_class, '$!n32', 'text'); 'bound' });
+t('opaque.kind.getattr', {
+    nqp::bindattr_n($attributes_object, $attributes_class, '$!n32', 0.1e0);
+    my $boxed := nqp::getattr($attributes_object, $attributes_class, '$!n32');
+    nqp::isnum($boxed) ~ ' ' ~ reads_of($boxed)
+});
+
+# An attribute whose type is composed to 32 bits after the class was laid
+# out for 64: a bind writes four bytes of the slot and leaves the others.
+my $retyped_type := num_type(64);
+my $retyped_class := opaque_class('Retyped', nqp::list(
+    attribute('$!before', num_type(64)),
+    attribute('$!retyped', $retyped_type),
+    attribute('$!after', num_type(64)),
+));
+my $retyped_object := nqp::create($retyped_class);
+sub retyped_attributes() {
+    'before=' ~ hex_of_num(nqp::getattr_n($retyped_object, $retyped_class, '$!before'))
+        ~ ' retyped=' ~ hex_of_num(nqp::getattr_n($retyped_object, $retyped_class, '$!retyped'))
+        ~ ' after=' ~ hex_of_num(nqp::getattr_n($retyped_object, $retyped_class, '$!after'))
+}
+t('opaque.retyped.fresh', {
+    nqp::bindattr_n($retyped_object, $retyped_class, '$!before', num_of_bits(-1));
+    nqp::bindattr_n($retyped_object, $retyped_class, '$!retyped', $pattern);
+    nqp::bindattr_n($retyped_object, $retyped_class, '$!after', num_of_bits(-1));
+    retyped_attributes()
+});
+t('opaque.retyped.narrow', {
+    compose_float($retyped_type, nqp::hash('bits', 32));
+    my str $before_bind := retyped_attributes();
+    nqp::bindattr_n($retyped_object, $retyped_class, '$!retyped', 0.1e0);
+    "$before_bind bound " ~ retyped_attributes()
+});
+t('opaque.retyped.wide', { compose_float($retyped_type, nqp::hash('bits', 64)); retyped_attributes() });
+
+# ---------------------------------------------------------------- the loops
+
+# Compiled from this text once per type (see p6int-diff.nqp). Iteration N
+# boxes a value of the table above when N is odd and N * 0.37 when it is
+# even; the result is three checksums over the bits of all reads.
+my str $box_loop_source := '
+my &box_one := -> $type, num $value { nqp::box_n($value, $type) };
+my &unbox_one := -> $box { nqp::unbox_n($box) };
+my &decont_one := -> $box { nqp::decont_n($box) };
+nqp::bindhllsym("nqp", "p6_diff_loop", -> $type, @values, $scratch_bytes, int $count {
+    my int $value_count := nqp::elems(@values);
+    my int $low_sum := 0;
+    my int $high_sum := 0;
+    my int $xor_fold := 0;
+    my int $index := 0;
+    while $index < $count {
+        my num $value := $index % 2 ?? nqp::atpos_n(@values, nqp::div_i($index, 2) % $value_count) !! nqp::mul_n($index, 0.37e0);
+        my $box := box_one($type, $value);
+        nqp::writenum($scratch_bytes, 0, unbox_one($box), 13);
+        my int $read_1 := nqp::readint($scratch_bytes, 0, 13);
+        nqp::writenum($scratch_bytes, 0, decont_one($box), 13);
+        my int $read_2 := nqp::readint($scratch_bytes, 0, 13);
+        $low_sum := $low_sum + nqp::bitand_i($read_1, 0xFFFFFFFF) + nqp::bitand_i($read_2, 0xFFFFFFFF);
+        $high_sum := $high_sum + nqp::bitand_i(nqp::bitshiftr_i($read_1, 32), 0xFFFFFFFF) + nqp::bitand_i(nqp::bitshiftr_i($read_2, 32), 0xFFFFFFFF);
+        $xor_fold := nqp::bitxor_i($xor_fold, nqp::bitxor_i($read_1, nqp::bitshiftl_i($read_2, 1)));
+        $index++;
+    }
+    "low=$low_sum high=$high_sum xor=$xor_fold"
+});';
+my $compiler := nqp::getcomp('nqp');
+my int $loop_count := 120000;
+sub box_loop($type) {
+    $compiler.eval($box_loop_source);
+    my &loop := nqp::gethllsym('nqp', 'p6_diff_loop');
+    loop($type, @values, $scratch_bytes, $loop_count)
+}
+$matrix_index := 0;
+while $matrix_index < nqp::elems(@matrix_types) {
+    my str $type_name := @matrix_types[$matrix_index];
+    my $type := @matrix_types[$matrix_index + 1];
+    t("loop.$type_name", { box_loop($type) });
+    $matrix_index := $matrix_index + 2;
+}
+# A 64-bit type whose objects are finalized: the box is not rewritten.
+my $finalized_type := num_type(64);
+nqp::setdebugtypename($finalized_type, 'finalized64');
+nqp::settypefinalize($finalized_type, 1);
+t('loop.finalized64', { box_loop($finalized_type) });
+
+# The attributes of the P6opaque class, each bound and read in its own
+# compiled copy of this text (the attribute name is written into it).
+sub attribute_loop_source(str $attribute_name) {
+    my str $name_literal := "'" ~ $attribute_name ~ "'";
+    '
+my &bind_one := -> $object, $class, num $value { nqp::bindattr_n($object, $class, ' ~ $name_literal ~ ', $value) };
+my &read_one := -> $object, $class { nqp::getattr_n($object, $class, ' ~ $name_literal ~ ') };
+nqp::bindhllsym("nqp", "p6_diff_loop", -> $object, $class, @values, $scratch_bytes, int $count {
+    my int $value_count := nqp::elems(@values);
+    my int $low_sum := 0;
+    my int $high_sum := 0;
+    my int $xor_fold := 0;
+    my int $index := 0;
+    while $index < $count {
+        my num $value := $index % 2 ?? nqp::atpos_n(@values, nqp::div_i($index, 2) % $value_count) !! nqp::mul_n($index, 0.37e0);
+        bind_one($object, $class, $value);
+        nqp::writenum($scratch_bytes, 0, read_one($object, $class), 13);
+        my int $read := nqp::readint($scratch_bytes, 0, 13);
+        $low_sum := $low_sum + nqp::bitand_i($read, 0xFFFFFFFF);
+        $high_sum := $high_sum + nqp::bitand_i(nqp::bitshiftr_i($read, 32), 0xFFFFFFFF);
+        $xor_fold := nqp::bitxor_i($xor_fold, $read);
+        $index++;
+    }
+    "low=$low_sum high=$high_sum xor=$xor_fold"
+});'
+}
+$attribute_index := 0;
+while $attribute_index < nqp::elems(@num_attributes) {
+    my str $attribute_name := nqp::atpos_s(@num_attributes, $attribute_index);
+    t('loop.opaque.' ~ nqp::substr($attribute_name, 2), {
+        $compiler.eval(attribute_loop_source($attribute_name));
+        my &loop := nqp::gethllsym('nqp', 'p6_diff_loop');
+        loop($attributes_object, $attributes_class, @values, $scratch_bytes, $loop_count) ~ ' then ' ~ all_attributes_of($attributes_object)
+    });
+    $attribute_index++;
+}
+
+say('done: p6num');

@@ -1,16 +1,28 @@
 #!/bin/sh
-# VMArray differential runner (spec
-# traces/llm/specs/2026-11-16-zig-vmarray-repr-design.md, section 7, items 2
-# and 3): the output of the programs that drive the array, compared byte for
-# byte between two prefixes.
+# REPR differential runner (specs
+# traces/llm/specs/2026-11-16-zig-vmarray-repr-design.md and
+# traces/llm/specs/2026-12-04-zig-p6-family-reprs-design.md, section 7, items
+# 2 and 3 of each): the output of the programs that drive a REPR, compared
+# byte for byte between two prefixes.
 #
-# The programs, all in this directory:
+# The programs, all in this directory, in two sets. --programs=vmarray (the
+# default) runs the first set, --programs=p6 the second, --programs=all both:
+#   vmarray:
 #   diff-nqp   vmarray-diff.nqp    every operation over every slot kind
 #   diff-raku  vmarray-diff.raku   native references, atomics, Rakudo's arrays
 #   serial     vmarray-serial.nqp  serialized bytes of arrays of every kind
 #   devirt     vmarray-devirt.nqp  the errors of the two functions the JIT
 #                                  calls directly (a small program of its own
 #                                  because only its shape reaches them)
+#   p6:
+#   p6int      p6int-diff.nqp      P6int: compose, the spec, box and unbox at
+#                                  every width, attributes, loops
+#   p6num      p6num-diff.nqp      the same for P6num
+#   p6str      p6str-diff.nqp      the same for P6str, and the collector
+#   p6-raku    p6-diff.raku        CStruct members, native references to
+#                                  attributes, NativeCall's sizes, Num and Str
+#   p6-serial  p6-serial.nqp       serialized bytes of types and boxes of the
+#                                  three REPRs
 # For each side (base, then head), each program and each of two spesh
 # settings the script runs the program K times with
 #     LD_LIBRARY_PATH=<prefix>/lib
@@ -24,6 +36,9 @@
 # (default $RAKUDO, else the in-tree
 # /home/longwalker/code/raku/x.core/zmoarz/rakudo/rakudo-m) with
 # RAKUDO_NO_PRECOMPILATION=1; both load libmoar from LD_LIBRARY_PATH first.
+# p6-diff.raku uses NativeCall, which an in-tree rakudo-m finds only in the
+# lib directory beside it: when that directory holds NativeCall.rakumod the
+# program runs with -I on it.
 # Every MVM_*, RAKUDO_*, NQP_*, RAKU_* and PERL6* variable and RAKULIB of the
 # caller's environment is removed from the runs before the setting's own are
 # set, so both sides see the same, known environment.
@@ -36,12 +51,15 @@
 # process has mapped (from /proc/self/maps) and the variables of those
 # families it sees; the library must lie under the side's prefix, else the
 # script stops with exit 4. The probes are logged in <DIR>/libmoar.log.
-# Then, per side, the serialization cross-read: the side deserializes what
-# the other side serialized,
+# Then, per side and per serialization program of the set (serial, p6-serial
+# or both), the serialization cross-read: the side deserializes what the
+# other side serialized,
 #     vmarray-serial.nqp --read=<DIR>/<other>-serial-<setting>-1.out
 #         > <DIR>/<side>-serial-read-<setting>.out
+#     p6-serial.nqp --read=<DIR>/<other>-p6-serial-<setting>-1.out
+#         > <DIR>/<side>-p6-serial-read-<setting>.out
 # and that must equal the `.roundtrip` lines of the writer's own output
-# (<DIR>/<other>-serial-<setting>.expect).
+# (<DIR>/<other>-serial-<setting>.expect, <DIR>/<other>-p6-serial-<setting>.expect).
 #
 # Checks, in this order:
 #   * a run that exits non-zero, times out or writes to stderr, or a probe
@@ -68,12 +86,13 @@
 #   * exit 0 "identical" with the line counts.
 #
 # Usage: tools/bench/repr/diff.sh --base=PREFIX --head=PREFIX --out=DIR
+#            [--programs=vmarray|p6|all (default vmarray)]
 #            [--runs=K (default 3)] [--nqp=PATH] [--rakudo=PATH]
-#        tools/bench/repr/diff.sh --compare-only [--runs=K] --out=DIR
+#        tools/bench/repr/diff.sh --compare-only [--programs=SET] [--runs=K] --out=DIR
 #        tools/bench/repr/diff.sh --help
 # PREFIX is an install (<prefix>/lib/libmoar.so). DIR must not exist, except
 # with --compare-only, which runs nothing and repeats the checks on the
-# outputs already in DIR (K as in the run that made them; it first deletes
+# outputs already in DIR (K and SET as in the run that made them; it first deletes
 # the undefined-*.txt and model-*.txt files an earlier pass left there, so
 # its verdict rests on this pass alone). The two
 # PREFIX strings must be of equal length (the install path is baked into
@@ -89,7 +108,7 @@ set -e
 
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 
-base= head= out= runs=3 compare_only=
+base= head= out= runs=3 compare_only= program_set=vmarray
 nqp=/tmp/claude-1000/tune-zig-prefix/bin/nqp-m
 rakudo=${RAKUDO:-/home/longwalker/code/raku/x.core/zmoarz/rakudo/rakudo-m}
 for a in "$@"; do
@@ -98,6 +117,7 @@ for a in "$@"; do
         --head=*)   head=${a#--head=} ;;
         --out=*)    out=${a#--out=} ;;
         --runs=*)   runs=${a#--runs=} ;;
+        --programs=*) program_set=${a#--programs=} ;;
         --nqp=*)    nqp=${a#--nqp=} ;;
         --rakudo=*) rakudo=${a#--rakudo=} ;;
         --compare-only) compare_only=1 ;;
@@ -128,7 +148,15 @@ undefined_list="$root/tools/bench/repr/undefined-lines.txt"
 [ -r "$undefined_list" ] || usage "$undefined_list missing"
 memmove_model="$root/tools/bench/repr/memmove-model.py"
 [ -r "$memmove_model" ] || usage "$memmove_model missing"
-programs="diff-nqp diff-raku serial devirt"
+vmarray_programs="diff-nqp diff-raku serial devirt"
+p6_programs="p6int p6num p6str p6-raku p6-serial"
+# serial_programs: the programs of the set that have a cross-read.
+case $program_set in
+    vmarray) programs=$vmarray_programs serial_programs="serial" ;;
+    p6)      programs=$p6_programs serial_programs="p6-serial" ;;
+    all)     programs="$vmarray_programs $p6_programs" serial_programs="serial p6-serial" ;;
+    *)       usage "--programs must be vmarray, p6 or all, not '$program_set'" ;;
+esac
 settings="spesh nospesh"
 max_load=2.0
 
@@ -253,12 +281,31 @@ probe() {
     done
 }
 
+# An in-tree rakudo-m has NativeCall only in the lib directory beside it.
+rakudo_lib_dir=$(dirname "$rakudo")/lib
+if [ -e "$rakudo_lib_dir/NativeCall.rakumod" ]; then
+    native_call_include="-I$rakudo_lib_dir"
+else
+    native_call_include=
+fi
 command_of() {
     case $1 in
         diff-nqp)  echo "$nqp tools/bench/repr/vmarray-diff.nqp" ;;
         diff-raku) echo "$rakudo tools/bench/repr/vmarray-diff.raku" ;;
         serial)    echo "$nqp tools/bench/repr/vmarray-serial.nqp" ;;
         devirt)    echo "$nqp tools/bench/repr/vmarray-devirt.nqp" ;;
+        p6int)     echo "$nqp tools/bench/repr/p6int-diff.nqp" ;;
+        p6num)     echo "$nqp tools/bench/repr/p6num-diff.nqp" ;;
+        p6str)     echo "$nqp tools/bench/repr/p6str-diff.nqp" ;;
+        p6-raku)   echo "$rakudo $native_call_include tools/bench/repr/p6-diff.raku" ;;
+        p6-serial) echo "$nqp tools/bench/repr/p6-serial.nqp" ;;
+    esac
+}
+# The serialization program behind a cross-read.
+serial_source_of() {
+    case $1 in
+        serial)    echo tools/bench/repr/vmarray-serial.nqp ;;
+        p6-serial) echo tools/bench/repr/p6-serial.nqp ;;
     esac
 }
 
@@ -315,20 +362,22 @@ for side in base head; do
 done
 
 # The serialization cross-read: each side reads what the other wrote.
-for setting in $settings; do
-    for side in base head; do
-        sed -n 's/\.roundtrip: /.read: /p' "$out/$side-serial-$setting-1.out" > "$out/$side-serial-$setting.expect"
-        echo "done: $(wc -l < "$out/$side-serial-$setting.expect" | tr -d ' ')" >> "$out/$side-serial-$setting.expect"
-    done
-    for side in base head; do
-        if [ "$side" = base ]; then prefix=$base other=head; else prefix=$head other=base; fi
-        if [ -n "$compare_only" ]; then
-            [ -e "$out/$side-serial-read-$setting.out" ] || usage "$out/$side-serial-read-$setting.out missing"
-            continue
-        fi
-        echo "diff.sh: $side reads the serialization of $other, $setting (load $(cut -d' ' -f1 /proc/loadavg))" >&2
-        run_one "$prefix" "$setting" "$out/$side-serial-read-$setting" \
-            "$nqp" tools/bench/repr/vmarray-serial.nqp --read="$out/$other-serial-$setting-1.out"
+for serial_program in $serial_programs; do
+    for setting in $settings; do
+        for side in base head; do
+            sed -n 's/\.roundtrip: /.read: /p' "$out/$side-$serial_program-$setting-1.out" > "$out/$side-$serial_program-$setting.expect"
+            echo "done: $(wc -l < "$out/$side-$serial_program-$setting.expect" | tr -d ' ')" >> "$out/$side-$serial_program-$setting.expect"
+        done
+        for side in base head; do
+            if [ "$side" = base ]; then prefix=$base other=head; else prefix=$head other=base; fi
+            if [ -n "$compare_only" ]; then
+                [ -e "$out/$side-$serial_program-read-$setting.out" ] || usage "$out/$side-$serial_program-read-$setting.out missing"
+                continue
+            fi
+            echo "diff.sh: $side reads the serialization of $other, $serial_program, $setting (load $(cut -d' ' -f1 /proc/loadavg))" >&2
+            run_one "$prefix" "$setting" "$out/$side-$serial_program-read-$setting" \
+                "$nqp" "$(serial_source_of "$serial_program")" --read="$out/$other-$serial_program-$setting-1.out"
+        done
     done
 done
 
@@ -377,14 +426,16 @@ for program in $programs; do
         fi
     done
 done
-for setting in $settings; do
-    for side in base head; do
-        if [ "$side" = base ]; then other=head; else other=base; fi
-        if ! cmp -s "$out/$other-serial-$setting.expect" "$out/$side-serial-read-$setting.out"; then
-            echo "diff.sh: $side does not read the serialization of $other as $other does ($setting), first difference at" >&2
-            first_diff "$out/$other-serial-$setting.expect" "$out/$side-serial-read-$setting.out" >&2
-            differ=1
-        fi
+for serial_program in $serial_programs; do
+    for setting in $settings; do
+        for side in base head; do
+            if [ "$side" = base ]; then other=head; else other=base; fi
+            if ! cmp -s "$out/$other-$serial_program-$setting.expect" "$out/$side-$serial_program-read-$setting.out"; then
+                echo "diff.sh: $side does not read the serialization of $other as $other does ($serial_program, $setting), first difference at" >&2
+                first_diff "$out/$other-$serial_program-$setting.expect" "$out/$side-$serial_program-read-$setting.out" >&2
+                differ=1
+            fi
+        done
     done
 done
 [ "$differ" = 0 ] || exit 1
