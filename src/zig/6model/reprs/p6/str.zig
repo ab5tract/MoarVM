@@ -27,12 +27,14 @@
 //! The one function here that takes `data` as aligned is `gcMark`: the
 //! collector's worklist holds aligned slot addresses (`moar.worklistAdd`
 //! casts to one itself), and every caller of a P6str's `gc_mark` passes an
-//! aligned slot. Three pass an object's body: the collector
-//! (src/zig/gc/collect.zig 632-633 in the default build, src/gc/collect.c
-//! 411-412 with `-Dzig-gc=false`) and the heap snapshot
-//! (src/profiler/heapsnapshot.c 476-477, which goes by `gc_mark` because
-//! P6str has no `describe_refs`). The fourth, src/6model/reprs/P6opaque.c
-//! 126, passes a flattened attribute at the storage spec's alignment. `root` is
+//! aligned slot. A build has three callers. Two pass an object's body: the
+//! collector, where it marks an object (`markCollectable` in
+//! src/zig/gc/collect.zig in the default build, `MVM_gc_mark_collectable`
+//! in src/gc/collect.c with `-Dzig-gc=false`; a build has one of the two),
+//! and the heap snapshot (`process_object` in src/profiler/heapsnapshot.c,
+//! which goes by `gc_mark` because P6str has no `describe_refs`). The
+//! third, P6opaque's own `gc_mark` (src/6model/reprs/P6opaque.c), passes a
+//! flattened attribute at the storage spec's alignment. `root` is
 //! dereferenced by the barrier, as in the C, and is an object wherever the
 //! C calls these functions; `getStr` does not use it.
 //!
@@ -192,16 +194,19 @@ pub fn spesh(tc: Tc, st: St, graph: shared.Graph, basic_block: shared.BasicBlock
 
 /// The REPR as `repr.Ops` reads it: each public declaration fills the
 /// vtable slot of its name (the nested `box_funcs` the slots of
-/// `MVMREPROps_Boxing`), in the C table's order. Not declared, so the C
-/// defaults: `initialize`, `change_type`, `serialize_repr_data` and
-/// `deserialize_repr_data` (null: there is no REPR data), `gc_free`,
-/// `gc_cleanup`, `gc_mark_repr_data`, `gc_free_repr_data`,
-/// `unmanaged_size`, `describe_refs` (null, C9), `attr_funcs`, `pos_funcs`,
-/// `ass_funcs`, `elems` and the int, uint, num and boxed-ref slots of
-/// `box_funcs` (the `MVM_REPR_DEFAULT_*` functions), exactly as P6str.c's
-/// table. P6str allocates nothing, so, unlike P6int and P6num, the
-/// declaration is not generic over an allocator: ../P6str.zig exports this
-/// `table` and the unit tests check the same one.
+/// `MVMREPROps_Boxing`), in the C table's order. Of the slots not
+/// declared, ten have no default function and are null: `initialize`,
+/// `change_type`, `serialize_repr_data`, `deserialize_repr_data` and
+/// `gc_free_repr_data` (there is no REPR data), `gc_free`, `gc_cleanup`,
+/// `gc_mark_repr_data`, `unmanaged_size` and `describe_refs` (C9). Every
+/// other one gets its `MVM_REPR_DEFAULT_*` function: `attr_funcs`,
+/// `pos_funcs`, `ass_funcs`, `elems` and the int, uint, num and boxed-ref
+/// slots of `box_funcs`. That is P6str.c's table, slot for slot
+/// (test/p6str_vtable_c.tsv). P6str allocates nothing, so, unlike P6int
+/// and P6num, the declaration is not generic over an allocator:
+/// `MVMP6str_initialize` in ../P6str.zig returns the address of this
+/// `table` (the table itself is not an exported symbol, as the C's is
+/// static) and the unit tests check the same one.
 pub const declaration = struct {
     pub const name = "P6str";
     pub const ID = c.MVM_REPR_ID_P6str;

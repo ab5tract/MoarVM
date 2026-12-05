@@ -1,8 +1,9 @@
-//! What the three native box REPRs share: P6int (int.zig), P6num and P6str
-//! (src/6model/reprs/P6int.c, P6num.c, P6str.c). A piece is here where the
-//! C text of two or three of them is the same up to a type or a constant;
-//! where they differ (traces/llm/bench/p6-differences.md) each keeps its
-//! own code in its own file.
+//! What the three native box REPRs share: P6int (int.zig), P6num (num.zig)
+//! and P6str (str.zig), the ports of src/6model/reprs/P6int.c, P6num.c and
+//! P6str.c. A piece is here where the C text of two or three of them is the
+//! same up to a type or a constant; where they differ
+//! (traces/llm/bench/p6-differences.md) each keeps its own code in its own
+//! file.
 //!
 //! Every piece is generic at compile time over the REPR's own types, takes
 //! no runtime parameter the C does not have and adds no indirection: a
@@ -25,7 +26,7 @@
 //! | `reprDataOf` | `c.MVMP6intREPRData` | `c.MVMP6numREPRData` | not used |
 //! | `lowerToDirectRead` | `c.MVMP6int`, the `sp_get_*` of the width | `c.MVMP6num`, `sp_get_n` | `c.MVMP6str`, `sp_get_s` |
 //! | `boxIntoNewObject` | not used (its box rewrite is one `sp_fastbox_*` instruction) | `c.MVMP6num`, `sp_bind_n` | `c.MVMP6str`, `sp_bind_s_nowb` |
-//! | `valueOffset` | in its spesh hook | the same | the same |
+//! | `valueOffset` | in its layout assert and in its box rewrite (`boxRewrite`); its unbox rewrite gets it inside `lowerToDirectRead` | in its layout assert; its spesh hook gets it only inside the shared rewrites (`lowerToDirectRead`, `boxIntoNewObject`) | as P6num |
 //! | `exportSymbols` | the four symbols of P6int.h | the one of P6num.h | the three of P6str.h |
 //!
 //! Nothing here is exported (`exportSymbols` exports only where a REPR's
@@ -210,8 +211,13 @@ pub fn storageSpecGetter(
 
 // ---- the width ---------------------------------------------------------------
 
-/// The one runtime dispatch on a type's `bits`, which generates what the C
-/// writes as `switch (repr_data->bits)` in each box function.
+/// The dispatch on a type's `bits` to the width a value is stored in, which
+/// generates what the C writes as `switch (repr_data->bits)` in `copy_to`,
+/// in each box function and in `mk_storage_spec`. It is not the only place
+/// that looks at `bits`: int.zig's `directReadOpFor` is a second generated
+/// chain, by exact width; the spesh hooks compare `bits` with 64 (P6num's
+/// also with 0); `storageSpecGetter` tests it for 0; and `compose` and the
+/// deserializers check it against the accepted widths (`isOneOf`).
 ///
 /// `stored` is a REPR's table of stored widths: `stored.exact` lists the
 /// rows chosen when `bits` is exactly the row's `bits`, and
@@ -439,6 +445,9 @@ pub inline fn boxIntoNewObject(
 /// expands to three `@export(&function, .{ .name = "MVMP6str_...",
 /// .visibility = ... })` lines.
 pub fn exportSymbols(comptime file_name: []const u8, comptime exports: anytype, comptime lto: bool) void {
+    // The pairs have different types, and a plain `for` goes over them all
+    // the same: the block is evaluated at compile time, so the loop is
+    // unrolled there and needs no `inline`.
     comptime {
         const visibility: std.lang.SymbolVisibility = if (lto) .protected else .default;
         for (exports) |exported| {

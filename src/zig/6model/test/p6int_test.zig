@@ -171,9 +171,9 @@ fn bitsOf(value: i64) u64 {
     return @bitCast(value);
 }
 
-/// Review Focus 2: each width's minimum and maximum as a signed and as an
-/// unsigned number, one past each, -1, 2**63, 2**64 - 1, and two values
-/// whose eight bytes all differ.
+/// The values at the edges of each width: each width's minimum and maximum
+/// as a signed and as an unsigned number, one past each, -1, 2**63,
+/// 2**64 - 1, and two values whose eight bytes all differ.
 const edge_values = [_]u64{
     0,                     1,                     bitsOf(-1),
     0x7f,                  0x80,                  0xff,
@@ -280,10 +280,11 @@ test "set and get of every width and signedness, on a box and inside another obj
                     try expectEqual(signedRead(value, stored), library.get_int.?(tc, st, zig_box, bodyOf(zig_box)));
                     try expectEqual(unsignedRead(value, stored), library.get_uint.?(tc, st, zig_box, bodyOf(zig_box)));
 
-                    // Inside another body (Review Focus 1): only the
-                    // width's bytes of the window change, at any offset, and
-                    // a read takes only those bytes (the ones after them
-                    // are the marker, which a wider read would return).
+                    // Inside another body, where the value is unaligned
+                    // and has neighbours: only the width's bytes of the
+                    // window change, at any offset, and a read takes only
+                    // those bytes (the ones after them are the marker,
+                    // which a wider read would return).
                     // P6opaque passes its own object as the root; the
                     // functions do not use it, and the serializer passes
                     // NULL.

@@ -13,15 +13,16 @@
 //!   member, and `storage` says which `bits` chooses which: 32 its own,
 //!   every other value the 64-bit one;
 //! - `storeArm`, `loadArm`, `copyArm` and `alignArm` are each one body,
-//!   generic over the width, reached through `shared.byWidth`, the one
-//!   generated switch;
+//!   generic over the width, reached through `shared.byWidth`, which
+//!   generates the switch on the stored width;
 //! - the spesh hook's two rewrites are the shared ones
 //!   (`shared.boxIntoNewObject`, `shared.lowerToDirectRead`); which types
 //!   get them is P6num's own.
 //!
 //! What the C does is kept, including what looks like an accident; each
 //! such place names its entry of traces/llm/bench/p6-differences.md (C1 to
-//! C9, D1 to D15). P6num is not P6int with another type: its `compose`
+//! C9, D1 to D15; D15 is at `compose`). P6num is not P6int with another
+//! type: its `compose`
 //! leaves the width alone where P6int's resets it (C2), its deserializer
 //! accepts the integer widths (C4), and its unbox rewrite fires for a width
 //! of 0 (C8).
@@ -233,6 +234,15 @@ const c_type_codes = .{
 /// another: `shared.integer_widths` (C4).
 const composable_widths = [_]c.MVMint16{ 32, 64 };
 
+/// The format of `compose`'s throw for a refused width (P6num.c 107); it
+/// passes the stored field, the narrowed value with its sign (D11).
+const unsupported_num_size_format = "MVMP6num: Unsupported num size (%dbit)";
+
+/// The format of `deserialize_repr_data`'s throw (P6num.c 136): another
+/// text than `compose`'s, "int size", as the C has it (C4). It passes a
+/// copy of the narrowed value read before the data is freed.
+const unsupported_int_size_format = "MVMP6num: Unsupported int size (%dbit)";
+
 /// `compose` (P6num.c 89-112): reads `{ float => { bits } }` into the REPR
 /// data and makes the storage spec again. In the C's order and with its
 /// effects:
@@ -241,7 +251,10 @@ const composable_widths = [_]c.MVMint16{ 32, 64 };
 ///   type code is replaced by its width and stored, and only then is the
 ///   width checked, so a refused width stays in the REPR data while the
 ///   spec is the old one (C1); 65536 + 32 is accepted as 32, 65535 is the
-///   code -1. The message has the narrowed value with its sign (D11);
+///   code -1. The message has the narrowed value with its sign (D11). From
+///   then on the two disagree: `set_num`, `get_num` and `copy_to` here go
+///   by the REPR data's width, while P6opaque's spesh hook takes an
+///   attribute's width from the spec (D15);
 /// - `float` without `bits` (or with a null under it) leaves the width as
 ///   it is, where P6int resets its own to 64 (C2);
 /// - without the `float` key nothing is read or checked. Then, in every
@@ -269,7 +282,7 @@ pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
             repr_data.*.bits = @truncate(c.MVM_repr_get_int(tc, bits_object));
             repr_data.*.bits = shared.bitsOfCTypeCode(c_type_codes, repr_data.*.bits);
             if (!shared.isOneOf(&composable_widths, repr_data.*.bits))
-                c.MVM_exception_throw_adhoc(tc, "MVMP6num: Unsupported num size (%dbit)", @as(c_int, repr_data.*.bits));
+                c.MVM_exception_throw_adhoc(tc, unsupported_num_size_format, @as(c_int, repr_data.*.bits));
         }
     }
     if (repr_data.*.bits != 0)
@@ -337,7 +350,7 @@ pub fn TypeHooks(comptime Source: type) type {
             if (!shared.isOneOf(&shared.integer_widths, repr_data.bits)) {
                 const refused_bits = repr_data.bits;
                 Data.destroy(repr_data);
-                c.MVM_exception_throw_adhoc(tc, "MVMP6num: Unsupported int size (%dbit)", @as(c_int, refused_bits));
+                c.MVM_exception_throw_adhoc(tc, unsupported_int_size_format, @as(c_int, refused_bits));
             }
 
             makeStorageSpec(repr_data.bits, &repr_data.storage_spec);
@@ -381,8 +394,10 @@ pub fn spesh(tc: Tc, st: St, graph: shared.Graph, basic_block: shared.BasicBlock
 /// The P6num REPR over an allocator: its declaration and the vtable
 /// `repr.Ops` builds from it. `Source` is a struct type with `pub fn get()
 /// std.mem.Allocator`, the allocator of the REPR data: ../P6num.zig passes
-/// one that returns `moar.mvm_allocator` and exports `Repr(...).table` as
-/// the REPR's table; the unit tests pass one that returns
+/// one that returns `moar.mvm_allocator`, and its `MVMP6num_initialize`
+/// returns the address of that `Repr(...).table` (the table itself is not
+/// an exported symbol, as the C's is static); the unit tests pass one that
+/// returns
 /// `std.testing.allocator`, so the table they check is built from this same
 /// declaration and differs from the shipped one only in the three slots
 /// that allocate or free (`type_object_for`, `deserialize_repr_data`,
@@ -405,13 +420,16 @@ pub fn Repr(comptime Source: type) type {
 
         /// The REPR as `repr.Ops` reads it: each public declaration fills
         /// the vtable slot of its name (the nested `box_funcs` the slots of
-        /// `MVMREPROps_Boxing`), in the C table's order. Not declared, so
-        /// the C defaults: `initialize`, `change_type`, the collector's
-        /// hooks and `unmanaged_size`, `describe_refs` (null: a box holds
-        /// no reference and owns no memory), `attr_funcs`, `pos_funcs`,
-        /// `ass_funcs`, `elems` and the int, uint, str and boxed-ref slots
-        /// of `box_funcs` (the `MVM_REPR_DEFAULT_*` functions), exactly as
-        /// P6num.c's table.
+        /// `MVMREPROps_Boxing`), in the C table's order. Of the slots not
+        /// declared, eight have no default function and are null:
+        /// `initialize`, `change_type`, `gc_mark`, `gc_free`, `gc_cleanup`,
+        /// `gc_mark_repr_data`, `unmanaged_size` and `describe_refs` (a
+        /// box holds no reference and owns no memory; the type's REPR data
+        /// is freed by `gc_free_repr_data`, which is declared). Every other
+        /// one gets its `MVM_REPR_DEFAULT_*` function: `attr_funcs`,
+        /// `pos_funcs`, `ass_funcs`, `elems` and the int, uint, str and boxed-ref
+        /// slots of `box_funcs`. That is P6num.c's table, slot for slot
+        /// (test/p6num_vtable_c.tsv).
         pub const declaration = struct {
             pub const name = "P6num";
             pub const ID = c.MVM_REPR_ID_P6num;

@@ -25,6 +25,10 @@ const serial = @import("../reprs/vmarray/serial.zig");
 const spesh = @import("../reprs/vmarray/spesh.zig");
 const et = @import("vmarray_elements_test.zig");
 
+const serialization_support = @import("serialization_support.zig");
+const OneBuffer = serialization_support.OneBuffer;
+const GrowBuffer = serialization_support.GrowBuffer;
+
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 
@@ -129,50 +133,9 @@ test "specToReprData maps each storage spec to the C's slot type and element siz
 
 // ---- deserialize ---------------------------------------------------------
 
-/// A reader over `bytes` as serialization.c sets one up for an object
-/// body: the current buffer, offset and end. Not movable once `init` has
-/// pointed the reader at its own fields.
-const OneBuffer = struct {
-    buf: [*c]u8,
-    offset: c.MVMint32,
-    end: [*c]u8,
-    reader: c.MVMSerializationReader,
-
-    fn init(self: *OneBuffer, bytes: []u8) void {
-        self.buf = bytes.ptr;
-        self.offset = 0;
-        self.end = bytes.ptr + bytes.len;
-        self.reader = std.mem.zeroes(c.MVMSerializationReader);
-        self.reader.cur_read_buffer = &self.buf;
-        self.reader.cur_read_offset = &self.offset;
-        self.reader.cur_read_end = &self.end;
-    }
-};
-
-/// A writer as serialization.c sets one up: an `MVM_malloc`ed buffer that
-/// `MVM_serialization_write_*` grows with `MVM_realloc`.
-const GrowBuffer = struct {
-    buf: [*c]u8,
-    offset: c.MVMuint32,
-    limit: c.MVMuint32,
-    writer: c.MVMSerializationWriter,
-
-    fn init(self: *GrowBuffer) void {
-        self.limit = 16;
-        self.buf = @ptrCast(c.MVM_malloc(self.limit));
-        self.offset = 0;
-        self.writer = std.mem.zeroes(c.MVMSerializationWriter);
-        self.writer.cur_write_buffer = &self.buf;
-        self.writer.cur_write_offset = &self.offset;
-        self.writer.cur_write_limit = &self.limit;
-    }
-    fn written(self: *const GrowBuffer) []u8 {
-        return self.buf[0..self.offset];
-    }
-    fn deinit(self: *GrowBuffer) void {
-        c.MVM_free(self.buf);
-    }
-};
+// The reader over given bytes (`OneBuffer`) and the growing writer
+// (`GrowBuffer`) are in serialization_support.zig, which the tests of the
+// native box REPRs use too.
 
 /// The state of a body that the tests compare: its fields, whether it has
 /// storage, and its whole storage as bytes.
@@ -197,7 +160,7 @@ fn deserializedEmpty(vm: *Vm, comptime k: Kind) !A {
     var one: OneBuffer = undefined;
     one.init(&bytes);
     Ser.deserialize(vm.tc, a.st(), a.o, a.body(), &one.reader);
-    try expectEqual(@as(c.MVMint32, 1), one.offset);
+    try expectEqual(@as(c.MVMint32, 1), one.read_offset);
     return a;
 }
 
@@ -313,7 +276,7 @@ test "serialize writes the library's bytes and deserialize reads them back, for 
         var one: OneBuffer = undefined;
         one.init(mine.written());
         Ser.deserialize(tc, b.st(), b.o, b.body(), &one.reader);
-        try expectEqual(@as(c.MVMint32, @intCast(mine.offset)), one.offset);
+        try expectEqual(@as(c.MVMint32, @intCast(mine.write_offset)), one.read_offset);
         try expectEqual(a.body().elems, b.body().elems);
         try expectEqual(a.body().elems, b.body().ssize);
         try expectEqual(@as(u64, 0), b.body().start);

@@ -11,9 +11,10 @@
 //! library (the C P6str, or the Zig one when selected) and compared with
 //! the library's functions on a twin.
 //!
-//! Review Focus 4 is the collector tests: a box of the old generation given
-//! a string from the nursery (the write barriers of `set_str`, `copy_to`
-//! and `deserialize`), and a collection that moves the string of a live box
+//! The collector tests ("a string box across generations") are the ones
+//! for the reference a box holds: a box of the old generation given a
+//! string from the nursery (the write barriers of `set_str`, `copy_to` and
+//! `deserialize`), and a collection that moves the string of a live box
 //! (`gc_mark`). Each asserts that the slot holds another address after the
 //! collection before it reads the string: without the barrier or the mark
 //! the slot keeps pointing at the place the string was collected from.
@@ -210,8 +211,9 @@ test "set_str and get_str with a string and with the null string, on a box and i
         try expect(str.getStr(tc, st, null, bodyOf(zig_box)) == value);
     }
 
-    // Inside another body (Review Focus 1): only the slot's eight bytes
-    // change, at any offset, and a read takes those bytes.
+    // Inside another body, where the slot is unaligned and has
+    // neighbours: only the slot's eight bytes change, at any offset, and a
+    // read takes those bytes.
     for (window_offsets) |window_offset| {
         var zig_buffer: [24]u8 = @splat(marker);
         var library_buffer: [24]u8 = @splat(marker);
@@ -293,7 +295,7 @@ test "the write barriers of set_str and copy_to are on the root, whose body the 
     try expectEqual(remembered_before + 2, tc.num_gen2roots);
 }
 
-// ---- Review Focus 4: a string box across generations --------------------------
+// ---- a string box across generations: the write barriers and the mark ------------
 
 test "an old box given a young string still reads it after collections (set_str's write barrier)" {
     const instance = c.MVM_vm_create_instance();

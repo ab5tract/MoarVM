@@ -134,9 +134,9 @@ fn storedBytes(bits: i64) usize {
 /// the conversion under test.
 const Edge = struct { value: u64, stored32: u32, read32: u64 };
 
-/// Review Focus 2: the zeros, the infinities, NaNs with their payloads, the
-/// largest num32 and its neighbours, values a num32 rounds, and the
-/// denormals of both widths.
+/// The values at the edges of a float: the zeros, the infinities, NaNs with
+/// their payloads, the largest num32 and its neighbours, values a num32
+/// rounds, and the denormals of both widths.
 const edge_values = [_]Edge{
     // Zero and negative zero.
     .{ .value = 0x0000_0000_0000_0000, .stored32 = 0x0000_0000, .read32 = 0x0000_0000_0000_0000 },
@@ -270,10 +270,10 @@ fn expectSetAndGet(tc: *c.MVMThreadContext, num_type: *Object, bits: i64) !void 
         try expectEqual(readBack(edge, stored), bitsOf(num.getNum(tc, st, zig_box, bodyOf(zig_box))));
         try expectEqual(readBack(edge, stored), bitsOf(library.get_num.?(tc, st, zig_box, bodyOf(zig_box))));
 
-        // Inside another body (Review Focus 1): only the width's bytes of
-        // the window change, at any offset, and a read takes only those
-        // bytes (the ones after them are the marker, which a wider read
-        // would return). The functions do not use the root; the serializer
+        // Inside another body, where the value is unaligned and has
+        // neighbours: only the width's bytes of the window change, at any
+        // offset, and a read takes only those bytes (the ones after them
+        // are the marker, which a wider read would return). The functions do not use the root; the serializer
         // passes NULL.
         for (window_offsets) |window_offset| {
             errdefer std.debug.print("window at {d}\n", .{window_offset});

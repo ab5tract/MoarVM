@@ -16,13 +16,15 @@
 //!   one;
 //! - `storeArm`, `loadArm`, `copyArm` and `alignArm` are each one body,
 //!   generic over the width (and the first two over the signedness),
-//!   reached through `shared.byWidth`, the one generated switch;
+//!   reached through `shared.byWidth`, which generates the switch on the
+//!   stored width (the specializer's `directReadOpFor` is a second
+//!   generated chain, by exact width);
 //! - `boxRewrite` is one body for `box_i` and `box_u`, `unboxRewrite` one
 //!   for `unbox_i`, `decont_i`, `unbox_u` and `decont_u`.
 //!
 //! What the C does is kept, including what looks like an accident; each
 //! such place names its entry of traces/llm/bench/p6-differences.md (C1 to
-//! C9, D1 to D15).
+//! C9, D1 to D15; D15 is at `compose`).
 //!
 //! Pointers. `data` is where the value lies: the body of a box, or a place
 //! inside the body of another object (a P6opaque attribute, a CStruct
@@ -111,7 +113,7 @@ pub const Width = struct {
 
     /// The instruction that reads that member of a box directly:
     /// `MVM_OP_sp_get_i32` or `MVM_OP_sp_get_u32` for the 32-bit row.
-    fn directReadOp(comptime width: Width, comptime signedness: Signedness) c.MVMuint16 {
+    pub fn directReadOp(comptime width: Width, comptime signedness: Signedness) c.MVMuint16 {
         return @field(c, "MVM_OP_sp_get_" ++ width.member(signedness));
     }
 };
@@ -129,6 +131,11 @@ pub const stored_widths = [_]Width{
 /// 16 in their own, and every other value in 8 bits, the C's `default:`
 /// arm. That covers the legal 8, 4, 2 and 1 and also a width a failed
 /// compose left in the REPR data (3, 128, 0, a negative number: D1, D4).
+/// A type of 1, 2 or 4 bits is stored in the same way as one of 8 bits: the
+/// value's low eight bits go into the byte and nothing masks them to the
+/// type's width, so `set_int` of 3 on a 1-bit type keeps 3 and `get_int`
+/// returns 3, as the C does (D1). What that byte does inside a P6opaque
+/// object, which gives such an attribute no room, is OB28.
 pub const storage = .{
     .exact = stored_widths[0..3],
     .otherwise = stored_widths[3],
@@ -291,6 +298,10 @@ pub const getStorageSpec = shared.storageSpecGetter(ReprData, &default_storage_s
 /// and the C type each stands for, for `shared.bitsOfCTypeCode`: the width
 /// is that type's on the build's platform. The bool code is the size of
 /// `MVM_BOOL` where the configuration defines it and of `char` where not.
+/// On x86-64 Linux (this platform's values, not something the code fixes):
+/// `MVM_BOOL` is `_Bool`, 8 bits; `AO_t`, the atomic code's type, is C11's
+/// `atomic_uintptr_t`, 64 bits; `long`, `long long` and `size_t` are 64
+/// bits, `int` 32, `short` 16, `char` 8.
 const c_type_codes = .{
     .{ c.MVM_P6INT_C_TYPE_CHAR, c_char },
     .{ c.MVM_P6INT_C_TYPE_SHORT, c_short },
@@ -315,7 +326,9 @@ const unsupported_size_format = "MVMP6int: Unsupported int size (%dbit)";
 ///   type code is replaced by its width and stored, and only then is the
 ///   width checked, so a refused width stays in the REPR data while the
 ///   spec is the old one (C1, D4); 65536 + 16 is accepted as 16, 65535 is
-///   the code -1;
+///   the code -1. From then on the two disagree: the box functions and
+///   `copy_to` here go by the REPR data's width, while P6opaque's spesh
+///   hook takes an attribute's width from the spec (D15);
 /// - `integer` without `bits` (or with a null under it) resets the width to
 ///   64 (C2);
 /// - `unsigned` is narrowed to 16 bits and replaces the old value only when
@@ -432,8 +445,10 @@ pub fn TypeHooks(comptime Source: type) type {
 /// The P6int REPR over an allocator: its declaration and the vtable
 /// `repr.Ops` builds from it. `Source` is a struct type with `pub fn get()
 /// std.mem.Allocator`, the allocator of the REPR data: ../P6int.zig passes
-/// one that returns `moar.mvm_allocator` and exports `Repr(...).table` as
-/// the REPR's table; the unit tests pass one that returns
+/// one that returns `moar.mvm_allocator`, and its `MVMP6int_initialize`
+/// returns the address of that `Repr(...).table` (the table itself is not
+/// an exported symbol, as the C's is static); the unit tests pass one that
+/// returns
 /// `std.testing.allocator`, so the table they check is built from this same
 /// declaration and differs from the shipped one only in the three slots
 /// that allocate or free (`type_object_for`, `deserialize_repr_data`,
@@ -456,13 +471,16 @@ pub fn Repr(comptime Source: type) type {
 
         /// The REPR as `repr.Ops` reads it: each public declaration fills
         /// the vtable slot of its name (the nested `box_funcs` the slots of
-        /// `MVMREPROps_Boxing`), in the C table's order. Not declared, so
-        /// the C defaults: `initialize`, `change_type`, the collector's
-        /// hooks and `unmanaged_size`, `describe_refs` (null: a box holds
-        /// no reference and owns no memory), `attr_funcs`, `pos_funcs`,
-        /// `ass_funcs`, `elems` and the num, str and boxed-ref slots of
-        /// `box_funcs` (the `MVM_REPR_DEFAULT_*` functions), exactly as
-        /// P6int.c's table.
+        /// `MVMREPROps_Boxing`), in the C table's order. Of the slots not
+        /// declared, eight have no default function and are null:
+        /// `initialize`, `change_type`, `gc_mark`, `gc_free`, `gc_cleanup`,
+        /// `gc_mark_repr_data`, `unmanaged_size` and `describe_refs` (a
+        /// box holds no reference and owns no memory; the type's REPR data
+        /// is freed by `gc_free_repr_data`, which is declared). Every other
+        /// one gets its `MVM_REPR_DEFAULT_*` function: `attr_funcs`,
+        /// `pos_funcs`, `ass_funcs`, `elems` and the num, str and boxed-ref
+        /// slots of `box_funcs`. That is P6int.c's table, slot for slot
+        /// (test/p6int_vtable_c.tsv).
         pub const declaration = struct {
             pub const name = "P6int";
             pub const ID = c.MVM_REPR_ID_P6int;

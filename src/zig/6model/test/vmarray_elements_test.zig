@@ -2137,7 +2137,7 @@ test "read_buf and write_buf name integer or num" {
 /// A reader over one serialized element count, written by the library's
 /// `MVM_serialization_write_int` (the varint `deserialize` reads the count
 /// from) and set up as serialization.c sets one up for an object body
-/// (vmarray_serial_test.zig's `OneBuffer`). Not movable once `init` has
+/// (serialization_support.zig's `OneBuffer`). Not movable once `init` has
 /// pointed the reader at its own fields.
 const CountReader = struct {
     bytes: [16]u8,
