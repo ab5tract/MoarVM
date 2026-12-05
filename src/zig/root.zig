@@ -48,4 +48,6 @@ comptime {
     // (the build looks for the line of every selected REPR).
     if (reprSelected("VMArray")) _ = @import("6model/reprs/VMArray.zig");
     if (reprSelected("P6int")) _ = @import("6model/reprs/P6int.zig");
+    if (reprSelected("P6num")) _ = @import("6model/reprs/P6num.zig");
+    if (reprSelected("P6str")) _ = @import("6model/reprs/P6str.zig");
 }

@@ -63,3 +63,26 @@ size_t moar_probe_alignof_int(int bits) {
     default: return MOAR_PROBE_ALIGNOF(MVMint8);
     }
 }
+/* P6num's body, object and REPR data (P6num.h), which the Zig P6num
+ * (src/zig/6model/reprs/p6/num.zig) uses through translate-c, and the
+ * alignment mk_storage_spec gives each stored width (measured with
+ * offsetof, as above). */
+size_t moar_probe_sizeof_p6num_body(void) { return sizeof(MVMP6numBody); }
+size_t moar_probe_sizeof_p6num(void) { return sizeof(MVMP6num); }
+size_t moar_probe_sizeof_p6num_repr_data(void) { return sizeof(MVMP6numREPRData); }
+size_t moar_probe_offsetof_p6num_body_value(void) { return offsetof(MVMP6num, body.value); }
+size_t moar_probe_offsetof_p6num_repr_data_bits(void) { return offsetof(MVMP6numREPRData, bits); }
+size_t moar_probe_offsetof_p6num_repr_data_storage_spec(void) { return offsetof(MVMP6numREPRData, storage_spec); }
+size_t moar_probe_alignof_num(int bits) {
+    switch (bits) {
+    case 32: return MOAR_PROBE_ALIGNOF(MVMnum32);
+    default: return MOAR_PROBE_ALIGNOF(MVMnum64);
+    }
+}
+/* P6str's body and object (P6str.h), which the Zig P6str
+ * (src/zig/6model/reprs/p6/str.zig) uses through translate-c, and the
+ * alignment its storage spec carries. */
+size_t moar_probe_sizeof_p6str_body(void) { return sizeof(MVMP6strBody); }
+size_t moar_probe_sizeof_p6str(void) { return sizeof(MVMP6str); }
+size_t moar_probe_offsetof_p6str_body_value(void) { return offsetof(MVMP6str, body.value); }
+size_t moar_probe_alignof_pointer(void) { return MOAR_PROBE_ALIGNOF(void *); }

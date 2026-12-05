@@ -27,6 +27,7 @@ const c = moar.c;
 const repr = @import("../repr.zig");
 const shared = @import("../reprs/p6/shared.zig");
 const int = @import("../reprs/p6/int.zig");
+const support = @import("p6_support.zig");
 
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -35,8 +36,13 @@ const expectEqualSlices = std.testing.expectEqualSlices;
 const Object = c.MVMObject;
 const ReprData = c.MVMP6intREPRData;
 
-/// Where a function under test takes a thread context it does not use.
-const no_tc: [*c]c.MVMThreadContext = undefined;
+const no_tc = support.no_tc;
+const TestSource = support.TestSource;
+const expectSameSpec = support.expectSameSpec;
+const marker = support.marker;
+const window_offsets = support.window_offsets;
+const OneBuffer = support.OneBuffer;
+const GrowBuffer = support.GrowBuffer;
 
 /// The functions under test, under the names of the table's slots.
 const set_int = int.setter(.signed);
@@ -44,13 +50,6 @@ const get_int = int.getter(.signed);
 const set_uint = int.setter(.unsigned);
 const get_uint = int.getter(.unsigned);
 
-/// The allocator source of the tests: REPR data made through it and not
-/// freed fails the test that made it.
-const TestSource = struct {
-    pub fn get() std.mem.Allocator {
-        return std.testing.allocator;
-    }
-};
 /// The REPR as reprs/P6int.zig ships it, with the testing allocator in
 /// place of the VM's: one declaration (`int.Repr`), two allocators.
 const TestRepr = int.Repr(TestSource);
@@ -112,17 +111,6 @@ fn bodyOf(box: *Object) *c.MVMP6intBody {
 }
 fn bodyBytes(box: *Object) *[@sizeOf(c.MVMP6intBody)]u8 {
     return @ptrCast(bodyOf(box));
-}
-
-/// Two storage specs hold the same six values (the struct has a padding
-/// byte, so they are not compared as bytes).
-fn expectSameSpec(want: *const c.MVMStorageSpec, got: *const c.MVMStorageSpec) !void {
-    try expectEqual(want.inlineable, got.inlineable);
-    try expectEqual(want.bits, got.bits);
-    try expectEqual(want.@"align", got.@"align");
-    try expectEqual(want.boxed_primitive, got.boxed_primitive);
-    try expectEqual(want.can_box, got.can_box);
-    try expectEqual(want.is_unsigned, got.is_unsigned);
 }
 
 /// Two REPR data blocks hold the same width, signedness and spec.
@@ -197,12 +185,6 @@ const edge_values = [_]u64{
     0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0000, 0xffff_ffff_ffff_fffe,
     0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210,
 };
-
-/// The byte the buffers around a window are filled with.
-const marker: u8 = 0xa5;
-/// Where the 8-byte window starts in a 24-byte buffer: the middle, and
-/// three offsets no integer wider than a byte is aligned at.
-const window_offsets = [_]usize{ 8, 7, 9, 3 };
 
 // ---- the table -------------------------------------------------------------
 
@@ -739,51 +721,6 @@ test "deserializeStableSize sets the size of an MVMP6int" {
 }
 
 // ---- serialization -----------------------------------------------------------
-
-/// A reader over `bytes` as serialization.c sets one up for an object body
-/// (vmarray_serial_test.zig's `OneBuffer`). Not movable once `init` has
-/// pointed the reader at its own fields.
-const OneBuffer = struct {
-    read_buffer: [*c]u8,
-    read_offset: c.MVMint32,
-    read_end: [*c]u8,
-    reader: c.MVMSerializationReader,
-
-    fn init(one_buffer: *OneBuffer, bytes: []u8) void {
-        one_buffer.read_buffer = bytes.ptr;
-        one_buffer.read_offset = 0;
-        one_buffer.read_end = bytes.ptr + bytes.len;
-        one_buffer.reader = std.mem.zeroes(c.MVMSerializationReader);
-        one_buffer.reader.cur_read_buffer = &one_buffer.read_buffer;
-        one_buffer.reader.cur_read_offset = &one_buffer.read_offset;
-        one_buffer.reader.cur_read_end = &one_buffer.read_end;
-    }
-};
-
-/// A writer as serialization.c sets one up: an `MVM_malloc`ed buffer that
-/// `MVM_serialization_write_*` grows with `MVM_realloc`.
-const GrowBuffer = struct {
-    write_buffer: [*c]u8,
-    write_offset: c.MVMuint32,
-    write_limit: c.MVMuint32,
-    writer: c.MVMSerializationWriter,
-
-    fn init(grow_buffer: *GrowBuffer) void {
-        grow_buffer.write_limit = 32;
-        grow_buffer.write_buffer = @ptrCast(c.MVM_malloc(grow_buffer.write_limit));
-        grow_buffer.write_offset = 0;
-        grow_buffer.writer = std.mem.zeroes(c.MVMSerializationWriter);
-        grow_buffer.writer.cur_write_buffer = &grow_buffer.write_buffer;
-        grow_buffer.writer.cur_write_offset = &grow_buffer.write_offset;
-        grow_buffer.writer.cur_write_limit = &grow_buffer.write_limit;
-    }
-    fn written(grow_buffer: *const GrowBuffer) []u8 {
-        return grow_buffer.write_buffer[0..grow_buffer.write_offset];
-    }
-    fn deinit(grow_buffer: *GrowBuffer) void {
-        c.MVM_free(grow_buffer.write_buffer);
-    }
-};
 
 test "a box is serialized as the library serializes it and read back into the width" {
     const instance = c.MVM_vm_create_instance();

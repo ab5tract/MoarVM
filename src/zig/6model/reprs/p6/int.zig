@@ -27,7 +27,7 @@
 //! Pointers. `data` is where the value lies: the body of a box, or a place
 //! inside the body of another object (a P6opaque attribute, a CStruct
 //! member) at whatever offset that object's layout gives. It is therefore
-//! read and written as an unaligned union (`valueAt`), and the bytes past
+//! read and written as an unaligned union (`shared.valueAt`), and the bytes past
 //! the width are not touched. The STable's REPR data is loaded as the C
 //! loads it and read without a NULL test, except in `get_storage_spec`,
 //! the one function whose C tests it: every P6int STable a program can
@@ -160,20 +160,6 @@ fn Wide(comptime signedness: Signedness) type {
     };
 }
 
-// ---- reading the pointers ------------------------------------------------------
-
-/// The union at `data` (the C's `((MVMP6intBody *)data)->value`), with no
-/// alignment assumed: see "Pointers" above.
-inline fn valueAt(data: ?*anyopaque) [*c]align(1) Value {
-    return @ptrCast(data);
-}
-
-/// The STable's REPR data as the C loads it, `(MVMP6intREPRData *)
-/// st->REPR_data`; see "Pointers" above for NULL.
-inline fn reprDataOf(st: St) [*c]ReprData {
-    return @ptrCast(@alignCast(st.*.REPR_data));
-}
-
 // ---- the box functions and copy_to -----------------------------------------------
 
 /// The store of `set_int` and `set_uint` for one width: `value` narrowed
@@ -181,20 +167,20 @@ inline fn reprDataOf(st: St) [*c]ReprData {
 /// member of that width and signedness. Only that member's bytes are
 /// written.
 fn storeArm(comptime width: Width, comptime signedness: Signedness, data: ?*anyopaque, value: Wide(signedness)) void {
-    @field(valueAt(data).*, width.member(signedness)) = @truncate(value);
+    @field(shared.valueAt(Value, data).*, width.member(signedness)) = @truncate(value);
 }
 
 /// The read of `get_int` and `get_uint` for one width: the member of that
 /// width and signedness, widened to 64 bits, so sign-extended by `get_int`
 /// and zero-extended by `get_uint`.
 fn loadArm(comptime width: Width, comptime signedness: Signedness, data: ?*anyopaque) Wide(signedness) {
-    return @field(valueAt(data).*, width.member(signedness));
+    return @field(shared.valueAt(Value, data).*, width.member(signedness));
 }
 
 /// `copy_to` for one width: the signed member of that width from one body
 /// to the other, as the C copies it.
 fn copyArm(comptime width: Width, source: ?*anyopaque, destination: ?*anyopaque) void {
-    @field(valueAt(destination).*, width.signed) = @field(valueAt(source).*, width.signed);
+    @field(shared.valueAt(Value, destination).*, width.signed) = @field(shared.valueAt(Value, source).*, width.signed);
 }
 
 /// The alignment `mk_storage_spec` writes for one width, the C's
@@ -212,7 +198,7 @@ fn alignArm(comptime width: Width) c.MVMuint16 {
 ///
 /// ```zig
 /// fn set(tc: Tc, st: St, root: Obj, data: ?*anyopaque, value: c.MVMuint64) callconv(.c) void {
-///     const bits = reprDataOf(st).*.bits;
+///     const bits = shared.reprDataOf(ReprData, st).*.bits;
 ///     if (bits == 64) return storeArm(<64-bit row>, .unsigned, data, value); // value.u64 = value
 ///     if (bits == 32) return storeArm(<32-bit row>, .unsigned, data, value); // value.u32 = @truncate(value)
 ///     if (bits == 16) return storeArm(<16-bit row>, .unsigned, data, value); // value.u16 = @truncate(value)
@@ -228,7 +214,7 @@ pub fn setter(comptime signedness: Signedness) fn (Tc, St, Obj, ?*anyopaque, Wid
         fn set(tc: Tc, st: St, root: Obj, data: ?*anyopaque, value: Wide(signedness)) callconv(.c) void {
             _ = tc;
             _ = root;
-            shared.byWidth(void, storage, reprDataOf(st).*.bits, storeArm, .{ signedness, data, value });
+            shared.byWidth(void, storage, shared.reprDataOf(ReprData, st).*.bits, storeArm, .{ signedness, data, value });
         }
     }.set;
 }
@@ -245,7 +231,7 @@ pub fn getter(comptime signedness: Signedness) fn (Tc, St, Obj, ?*anyopaque) cal
         fn get(tc: Tc, st: St, root: Obj, data: ?*anyopaque) callconv(.c) Wide(signedness) {
             _ = tc;
             _ = root;
-            return shared.byWidth(Wide(signedness), storage, reprDataOf(st).*.bits, loadArm, .{ signedness, data });
+            return shared.byWidth(Wide(signedness), storage, shared.reprDataOf(ReprData, st).*.bits, loadArm, .{ signedness, data });
         }
     }.get;
 }
@@ -256,14 +242,14 @@ pub fn getter(comptime signedness: Signedness) fn (Tc, St, Obj, ?*anyopaque) cal
 pub fn copyTo(tc: Tc, st: St, source: ?*anyopaque, destination_root: Obj, destination: ?*anyopaque) callconv(.c) void {
     _ = tc;
     _ = destination_root;
-    shared.byWidth(void, storage, reprDataOf(st).*.bits, copyArm, .{ source, destination });
+    shared.byWidth(void, storage, shared.reprDataOf(ReprData, st).*.bits, copyArm, .{ source, destination });
 }
 
 /// `MVMP6int_is_unsigned` (P6int.c 99-101): the 16 bits the REPR data holds
 /// for `unsigned`, not a truth value: 256 for a type composed with 256
 /// (C3). Its one caller is nativecall.c (D12).
 pub fn isUnsigned(st: St) callconv(.c) c.MVMint16 {
-    return reprDataOf(st).*.is_unsigned;
+    return shared.reprDataOf(ReprData, st).*.is_unsigned;
 }
 
 // ---- the storage spec ------------------------------------------------------------
@@ -340,7 +326,7 @@ const unsupported_size_format = "MVMP6int: Unsupported int size (%dbit)";
 ///   holds unless `bits` is 0, a width an earlier failed compose left
 ///   included (D13).
 pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
-    const repr_data = reprDataOf(st);
+    const repr_data = shared.reprDataOf(ReprData, st);
     // The C copies the string constants; they do not change.
     const str_consts = &tc.*.instance.*.str_consts;
 
@@ -374,7 +360,7 @@ pub const deserializeStableSize = shared.deserializeStableSize(Instance);
 /// `serialize_repr_data` (P6int.c 175-179): the width, then the signedness,
 /// each as the 16-bit value the REPR data holds.
 pub fn serializeReprData(tc: Tc, st: St, writer: Writer) callconv(.c) void {
-    const repr_data = reprDataOf(st);
+    const repr_data = shared.reprDataOf(ReprData, st);
     c.MVM_serialization_write_int(tc, writer, repr_data.*.bits);
     c.MVM_serialization_write_int(tc, writer, repr_data.*.is_unsigned);
 }
@@ -393,29 +379,22 @@ pub const serialize = shared.boxSerializer(c.MVM_serialization_write_int, getter
 /// The type-level hooks that allocate or free REPR data, over the REPR's
 /// allocator: `Source` is a struct type with `pub fn get()
 /// std.mem.Allocator` (../P6int.zig returns `moar.mvm_allocator`, the unit
-/// tests `std.testing.allocator`). A namespace of functions with their
-/// vtable slots' types, plus `typeObjectFor`, which builds the
-/// `type_object_for` function for a given table. It has no state.
+/// tests `std.testing.allocator`). A namespace of two functions with their
+/// vtable slots' types (`deserializeReprData`, `gcFreeReprData`), plus
+/// `newReprData`, which `Repr`'s declaration hands to
+/// `shared.typeObjectFor` to make its `type_object_for`. It has no state.
 pub fn TypeHooks(comptime Source: type) type {
     return struct {
         const Data = shared.ReprDataStore(Source, ReprData);
 
         /// The REPR data of a new type (P6int.c 32-36): 64 bits, signed,
         /// with the spec made.
-        fn newReprData() *ReprData {
+        pub fn newReprData() *ReprData {
             const repr_data = Data.create();
             repr_data.bits = @bitSizeOf(c.MVMint64);
             repr_data.is_unsigned = 0;
             makeStorageSpec(repr_data.bits, repr_data.is_unsigned, &repr_data.storage_spec);
             return repr_data;
-        }
-
-        /// The `type_object_for` function of the REPR whose table is
-        /// `this_repr` (P6int.c 27-44): `shared.typeObjectFor` with P6int's
-        /// object struct and `newReprData`. ../P6int.zig passes the address
-        /// of its own table.
-        pub fn typeObjectFor(comptime this_repr: *const c.MVMREPROps) fn (Tc, Obj) callconv(.c) Obj {
-            return shared.typeObjectFor(this_repr, Instance, newReprData);
         }
 
         /// `deserialize_repr_data` (P6int.c 182-199): new REPR data
@@ -491,7 +470,7 @@ pub fn Repr(comptime Source: type) type {
             // to `table`: a cycle that compiles because the slot needs only
             // `&table`, the address of a container-level constant (see
             // ../VMArray.zig).
-            pub const type_object_for = Hooks.typeObjectFor(&table);
+            pub const type_object_for = shared.typeObjectFor(&table, Instance, Hooks.newReprData);
             /// The C function itself: serialization.c allocates boot int
             /// boxes with it directly, which is right only while this slot
             /// is that function and `initialize` is null.
@@ -552,7 +531,7 @@ fn boxRewrite(comptime signedness: Signedness, tc: Tc, st: St, graph: shared.Gra
     const fastbox_op: c.MVMuint16 = @field(c, "MVM_OP_sp_fastbox_" ++ letter);
     const fastbox_int_cache_op: c.MVMuint16 = @field(c, "MVM_OP_sp_fastbox_" ++ letter ++ "_ic");
 
-    if (reprDataOf(st).*.bits == 64 and (st.*.mode_flags & c.MVM_FINALIZE_TYPE) == 0) {
+    if (shared.reprDataOf(ReprData, st).*.bits == 64 and (st.*.mode_flags & c.MVM_FINALIZE_TYPE) == 0) {
         const int_cache_type_index = c.MVM_intcache_type_index(tc, st.*.WHAT);
         const target_facts = c.MVM_spesh_get_facts(tc, graph, ins.*.operands[0]);
         const orig_operands = ins.*.operands;
@@ -601,7 +580,7 @@ inline fn directReadOpFor(comptime signedness: Signedness, bits: c.MVMint16) ?c.
 /// signedness; every other type is left alone. A finalizer does not
 /// matter here.
 fn unboxRewrite(comptime signedness: Signedness, tc: Tc, st: St, graph: shared.Graph, ins: shared.Ins) void {
-    if (directReadOpFor(signedness, reprDataOf(st).*.bits)) |direct_read_op|
+    if (directReadOpFor(signedness, shared.reprDataOf(ReprData, st).*.bits)) |direct_read_op|
         shared.lowerToDirectRead(Instance, tc, st, graph, ins, direct_read_op);
 }
 

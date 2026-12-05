@@ -24,6 +24,7 @@ const std = @import("std");
 const moar = @import("moar");
 const c = moar.c;
 const int = @import("p6/int.zig");
+const shared = @import("p6/shared.zig");
 
 /// The REPR's allocator (spec 5.5): every REPR data block is allocated and
 /// freed through it, and only through it; nothing else is allocated. No
@@ -61,18 +62,8 @@ const exports = .{
     .{ "MVMP6int_is_unsigned", &int.isUnsigned },
 };
 
-// Under -Dlto the exports are protected, as the other Zig exports
-// (gc/worklist.zig): calls from inside libmoar bind to them.
-const visibility: std.lang.SymbolVisibility = if (@import("zig_options").lto) .protected else .default;
-
-// Generates one `@export` per entry of `exports`, after checking that the
-// function has exactly the type of the header's declaration of that name
-// (translate-c's extern of it; only its type is taken, so the extern is
-// not referenced).
+// Generates one `@export` per entry of `exports`, each checked against the
+// header's declaration of its name (`shared.exportSymbols`).
 comptime {
-    for (exports) |exported| {
-        if (@TypeOf(exported[1].*) != @TypeOf(@field(c, exported[0])))
-            @compileError("P6int.zig: " ++ exported[0] ++ " does not have the header's signature");
-        @export(exported[1], .{ .name = exported[0], .visibility = visibility });
-    }
+    shared.exportSymbols("P6int.zig", exports, @import("zig_options").lto);
 }

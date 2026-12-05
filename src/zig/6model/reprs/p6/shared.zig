@@ -11,7 +11,7 @@
 //! `boxSerializer`) generates one function per REPR, with that REPR's types
 //! and constants written in, which is what the REPR puts in its table.
 //!
-//! | Piece | P6int passes | P6num will pass | P6str will pass |
+//! | Piece | P6int passes | P6num passes | P6str passes |
 //! |---|---|---|---|
 //! | `typeObjectFor` | its table, `c.MVMP6int`, its `newReprData` | its table, `c.MVMP6num`, its `newReprData` | its table, `c.MVMP6str`, `null` (no REPR data) |
 //! | `deserializeStableSize` | `c.MVMP6int` | `c.MVMP6num` | `c.MVMP6str` |
@@ -21,11 +21,17 @@
 //! | `bitsOfCTypeCode` | the eight integer C type codes | the three num C type codes | not used |
 //! | `isOneOf`, `integer_widths` | in `compose` and `deserialize_repr_data` | in `deserialize_repr_data` (C4); `compose` with its own list | not used |
 //! | `boxDeserializer`, `boxSerializer` | the int reader and writer, its signed setter and getter | the num reader and writer, `set_num`, `get_num` | not used (it stores through the write barrier itself) |
+//! | `valueAt` | its union | its union | its string pointer |
+//! | `reprDataOf` | `c.MVMP6intREPRData` | `c.MVMP6numREPRData` | not used |
 //! | `lowerToDirectRead` | `c.MVMP6int`, the `sp_get_*` of the width | `c.MVMP6num`, `sp_get_n` | `c.MVMP6str`, `sp_get_s` |
+//! | `boxIntoNewObject` | not used (its box rewrite is one `sp_fastbox_*` instruction) | `c.MVMP6num`, `sp_bind_n` | `c.MVMP6str`, `sp_bind_s_nowb` |
 //! | `valueOffset` | in its spesh hook | the same | the same |
+//! | `exportSymbols` | the four symbols of P6int.h | the one of P6num.h | the three of P6str.h |
 //!
-//! Nothing here is exported, so the unit tests link this file beside
-//! libmoar.
+//! Nothing here is exported (`exportSymbols` exports only where a REPR's
+//! top file calls it, and the unit tests do not), so the unit tests link
+//! this file beside libmoar.
+const std = @import("std");
 const moar = @import("moar");
 const c = moar.c;
 
@@ -42,6 +48,27 @@ pub const Writer = [*c]c.MVMSerializationWriter;
 pub const Graph = [*c]c.MVMSpeshGraph;
 pub const BasicBlock = [*c]c.MVMSpeshBB;
 pub const Ins = [*c]c.MVMSpeshIns;
+
+// ---- reading the pointers ------------------------------------------------------
+
+/// The native value at `data`, the C's `((Body *)data)->value`, as a pointer
+/// to `Value` (the type of the body's `value` field: P6int's and P6num's
+/// union, P6str's string pointer) with no alignment assumed. `data` is the
+/// body of a box or a place inside the body of another object (a P6opaque
+/// attribute, a CStruct member) at whatever offset that object's layout
+/// gives, so the value is read and written unaligned, and only the bytes of
+/// the member used are touched.
+pub inline fn valueAt(comptime Value: type, data: ?*anyopaque) [*c]align(1) Value {
+    return @ptrCast(data);
+}
+
+/// The STable's REPR data as the C loads it, `(Data *)st->REPR_data`, for
+/// the REPR data struct `Data` (P6int's, P6num's). It is not tested for
+/// NULL: a caller that reads through it faults on an STable without REPR
+/// data, as the C does.
+pub inline fn reprDataOf(comptime Data: type, st: St) [*c]Data {
+    return @ptrCast(@alignCast(st.*.REPR_data));
+}
 
 // ---- the object layout -------------------------------------------------------
 
@@ -323,4 +350,99 @@ pub inline fn lowerToDirectRead(
     ins.*.operands[0] = orig_operands[0];
     ins.*.operands[1] = orig_operands[1];
     ins.*.operands[2].lit_i16 = comptime valueOffset(Instance);
+}
+
+/// The box rewrite of P6num and P6str (P6num.c 158-180, P6str.c 76-98, the
+/// same text but for the bind instruction and the object struct): turns
+/// `box_n` or `box_s` into a type that is known into an allocation and a
+/// store,
+///
+///     sp_fastcreate target, sizeof(Instance), <spesh slot of the STable>
+///     <bind_op>     target, offsetof(Instance, body.value), value
+///
+/// The `sp_fastcreate` is a new instruction inserted before `ins`, with the
+/// comment "<the op's name> into a <the type's debug name>" (the name is
+/// read before `ins` is changed); it becomes the writer of the target, which
+/// is from then on known to be a concrete object of the type. `ins` itself
+/// becomes the bind: the type register's use by it is deleted, the value
+/// moves from the second operand to the third, and the target, which the
+/// bind reads, gains a use. The calls are in the C's order, so the spesh
+/// slot gets the same number and the comment the same place.
+///
+/// The caller decides whether the type is rewritten (P6num: 64 bits and no
+/// finalizer; P6str: no finalizer) and passes the bind instruction
+/// (`sp_bind_n`; `sp_bind_s_nowb`, without a write barrier because the
+/// object is new). `Instance` is the REPR's object struct, whose value
+/// offset is the bind's literal; the size operand is `st->size` narrowed to
+/// the 16-bit literal, as the C stores it. P6int does not use this: its box
+/// rewrite is one `sp_fastbox_*` instruction (int.zig).
+pub inline fn boxIntoNewObject(
+    comptime Instance: type,
+    tc: Tc,
+    st: St,
+    graph: Graph,
+    basic_block: BasicBlock,
+    ins: Ins,
+    bind_op: c.MVMuint16,
+) void {
+    // Prepend a fastcreate instruction.
+    const fastcreate: Ins = @ptrCast(@alignCast(c.MVM_spesh_alloc(tc, graph, @sizeOf(c.MVMSpeshIns))));
+    const target_facts = c.MVM_spesh_get_facts(tc, graph, ins.*.operands[0]);
+    fastcreate.*.info = c.MVM_op_get_op(c.MVM_OP_sp_fastcreate);
+    fastcreate.*.operands = @ptrCast(@alignCast(c.MVM_spesh_alloc(tc, graph, 3 * @sizeOf(c.MVMSpeshOperand))));
+    fastcreate.*.operands[0] = ins.*.operands[0];
+    target_facts.*.writer = fastcreate;
+    fastcreate.*.operands[1].lit_i16 = @bitCast(@as(c.MVMuint16, @truncate(st.*.size)));
+    fastcreate.*.operands[2].lit_i16 = c.MVM_spesh_add_spesh_slot(tc, graph, @ptrCast(st));
+    c.MVM_spesh_manipulate_insert_ins(tc, basic_block, ins.*.prev, fastcreate);
+    target_facts.*.flags |= c.MVM_SPESH_FACT_KNOWN_TYPE | c.MVM_SPESH_FACT_CONCRETE;
+    target_facts.*.type = st.*.WHAT;
+
+    c.MVM_spesh_graph_add_comment(tc, graph, fastcreate, "%s into a %s", moar.opNameOf(ins.*.info), c.MVM_6model_get_stable_debug_name(tc, st));
+
+    // Change the instruction to a bind.
+    c.MVM_spesh_usages_delete_by_reg(tc, graph, ins.*.operands[2], ins);
+    ins.*.info = c.MVM_op_get_op(bind_op);
+    ins.*.operands[2] = ins.*.operands[1];
+    ins.*.operands[1].lit_i16 = comptime valueOffset(Instance);
+    c.MVM_spesh_usages_add_by_reg(tc, graph, ins.*.operands[0], ins);
+}
+
+// ---- the exports -------------------------------------------------------------
+
+/// Exports a REPR's C symbols; called at compile time by the REPR's top
+/// file (../P6int.zig, ../P6num.zig, ../P6str.zig), and by nothing else, so
+/// a file that only imports this one exports nothing.
+///
+/// `exports` is a tuple of `.{ name, function pointer }` pairs, `name` a
+/// symbol the REPR's header declares. It generates one `@export` per pair,
+/// after checking that the function has exactly the type of the header's
+/// declaration of that name (translate-c's extern of it; only its type is
+/// taken, so the extern is not referenced): a signature that drifts from
+/// the header fails the build, with `file_name` in the message. With `lto`
+/// (the build's -Dlto) the symbols are protected, as the other Zig exports
+/// (gc/worklist.zig), so calls from inside libmoar bind to them. P6str's
+/// call,
+///
+/// ```zig
+/// comptime {
+///     shared.exportSymbols("P6str.zig", .{
+///         .{ "MVMP6str_initialize", &initialize },
+///         .{ "MVMP6str_set_str", &str.setStr },
+///         .{ "MVMP6str_get_str", &str.getStr },
+///     }, lto);
+/// }
+/// ```
+///
+/// expands to three `@export(&function, .{ .name = "MVMP6str_...",
+/// .visibility = ... })` lines.
+pub fn exportSymbols(comptime file_name: []const u8, comptime exports: anytype, comptime lto: bool) void {
+    comptime {
+        const visibility: std.lang.SymbolVisibility = if (lto) .protected else .default;
+        for (exports) |exported| {
+            if (@TypeOf(exported[1].*) != @TypeOf(@field(c, exported[0])))
+                @compileError(file_name ++ ": " ++ exported[0] ++ " does not have the header's signature");
+            @export(exported[1], .{ .name = exported[0], .visibility = visibility });
+        }
+    }
 }
