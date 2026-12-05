@@ -423,12 +423,23 @@ t('kind.create', { my $created := hide(nqp::create($kind_type)); reads_of($creat
 sub same_box($type, int $value) { nqp::eqaddr(nqp::box_i($value, $type), nqp::box_i($value, $type)) }
 sub same_box_unsigned($type, int $value) { my uint $unsigned_value := $value; nqp::eqaddr(nqp::box_u($unsigned_value, $type), nqp::box_u($unsigned_value, $type)) }
 my $own_int64_type := int_type(64, 0);
+# An own 64-bit type that the int cache does hold, and not in BOOTInt's slot:
+# a type becomes a cache type when it is the int_box of an HLL's
+# configuration (MVM_hll_set_config calls MVM_intcache_for; BOOTInt is in
+# from the bootstrap, and nqp's own configuration names no int_box). The HLL
+# named here exists only for that. A REPR that passed BOOTInt's slot for any
+# cached type would hand out BOOTInt's objects for this type's small values:
+# the loop below counts the type of every box, and the census has the slot.
+my $own_cached_int64_type := new_int_type('own64_cached');
+compose_integer($own_cached_int64_type, nqp::hash('bits', 64));
+nqp::sethllconfig('p6int-diff-int-cache', nqp::hash('int_box', $own_cached_int64_type));
 for (-3, -2, -1, 0, 1, 7, 13, 14, 15, 16, 100) -> $value {
     my str $case := 'intcache.' ~ value_name($value);
     t("$case.bootint", { same_box(nqp::bootint(), $value) ~ ' value ' ~ nqp::unbox_i(box_signed($value, nqp::bootint())) });
     t("$case.bootint.box_u", { same_box_unsigned(nqp::bootint(), $value) });
     t("$case.nqpint", { same_box(int, $value) });
     t("$case.own64", { same_box($own_int64_type, $value) });
+    t("$case.own64.cached", { same_box($own_cached_int64_type, $value) ~ ' value ' ~ nqp::unbox_i(box_signed($value, $own_cached_int64_type)) ~ ' type ' ~ nqp::eqaddr(nqp::what(box_signed($value, $own_cached_int64_type)), $own_cached_int64_type) });
 }
 
 # -------------------------------------------------------------------- isint
@@ -806,12 +817,14 @@ while $matrix_index < nqp::elems(@matrix_types) {
     t("loop.$type_name", { box_loop($type_name, $type, @values) });
     $matrix_index := $matrix_index + 2;
 }
-# Values the int cache holds, on the two types it holds them for and on one
-# it does not.
+# Values the int cache holds, on the two types it holds them for (BOOTInt in
+# the cache's first slot, the own type made an HLL's int_box above in a later
+# one) and on two it does not hold (nqp's int and an own 64-bit type).
 my @cached_values := nqp::list_i(-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14);
 t('loop.bootint.cached', { box_loop_of('bootint_cached_short', nqp::bootint(), @cached_values, 16) ~ ' ' ~ box_loop('bootint_cached', nqp::bootint(), nqp::list_i(-1, 14, 3, 0)) });
 t('loop.nqpint.cached', { box_loop('nqpint_cached', int, nqp::list_i(-1, 14, 3, 0)) });
-t('loop.own64.cached', { box_loop('own64_cached', $own_int64_type, nqp::list_i(-1, 14, 3, 0)) });
+t('loop.own64.cached', { box_loop('own64_cached', $own_cached_int64_type, nqp::list_i(-1, 14, 3, 0)) });
+t('loop.own64.uncached', { box_loop('own64_uncached', $own_int64_type, nqp::list_i(-1, 14, 3, 0)) });
 # A 64-bit type whose objects are finalized: the box is not rewritten.
 my $finalized_type := int_type(64, 0);
 nqp::setdebugtypename($finalized_type, 'finalized64');

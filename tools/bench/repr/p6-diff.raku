@@ -411,8 +411,8 @@ t 'box.Str.box_n', { nqp::box_n(1.5e0, Str); 'boxed' };
 # (MVM_nativecall_unmarshal_ulong) and passes both the same way, so a box of
 # 255 arrives as -1 from either type. The cases show that the call is made
 # with such an object and what arrives; a REPR whose function cannot be
-# called shows here, one that answers wrongly does not (the unit tests of
-# src/zig/6model hold the answer).
+# called shows here, one that answers wrongly does not (the answer is held
+# by the test of MVMP6int_is_unsigned in src/zig/6model/test/p6int_test.zig).
 my native OwnUnsigned8 is repr('P6int') is Any is nativesize(8) is unsigned { }
 my native OwnSigned8 is repr('P6int') is Any is nativesize(8) { }
 sub snprintf(CArray[uint8], size_t, Str, **@variadic) returns int32 is native { * }

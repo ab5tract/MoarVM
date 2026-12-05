@@ -73,8 +73,11 @@
 # routine (the loops are named census_<type>_<operation>) and by the debug
 # name the program gave the type; an instruction a hook was asked about and
 # left alone has a line that says so. The log is deleted once it is reduced
-# (the Raku one is large). The censuses of a side's K runs must be equal, and
-# the base's equal to the head's.
+# (the Raku one is about 1 GB), and also when the run, the reduction or the
+# script itself fails before that, unless P6_KEEP_SPESH_LOG=1 is in the
+# environment (then a failure leaves the log of the failed run in DIR). The
+# censuses of a side's K runs must be equal, and the base's equal to the
+# head's. A census must not be empty (exit 4), with --compare-only too.
 #
 # The two settings (P6 set only). Each P6 program prints the same lines with
 # the specialiser and without it, by construction (what would differ is kept
@@ -126,7 +129,12 @@
 # the C's overlapping memcpy cases, what they printed could follow the
 # alignment of the storage); an unequal pair is misuse and refused before
 # anything runs. So is a --base and a --head that name the same directory
-# (a build compared with itself passes whatever it does), unless
+# (a build compared with itself passes whatever it does), and a --base and a
+# --head whose lib/libmoar.so are the same library: the same sha256, or the
+# same sha256 once each prefix's own path, which the build writes into the
+# library, is blanked in both files (a head built with the base's options
+# under another name, for example without its Zig REPR selected, differs
+# from the base in those bytes only). Both are refused unless
 # P6_ALLOW_SAME_SIDE=1 is in the environment: that is the control run, which
 # shows that the programs repeat.
 # Exit: 0 identical, 1 base and head differ (in a line, a census line or
@@ -172,8 +180,35 @@ else
     if [ "${#base}" != "${#head}" ]; then
         usage "--base and --head differ in length (base $base is ${#base} characters, head $head is ${#head}); use prefixes of equal length"
     fi
-    if [ "$(cd "$base" && pwd -P)" = "$(cd "$head" && pwd -P)" ] && [ "${P6_ALLOW_SAME_SIDE:-}" != 1 ]; then
-        usage "--base and --head are both $(cd "$base" && pwd -P); set P6_ALLOW_SAME_SIDE=1 for a control run against itself"
+    base_real=$(cd "$base" && pwd -P) head_real=$(cd "$head" && pwd -P)
+    if [ "$base_real" = "$head_real" ] && [ "${P6_ALLOW_SAME_SIDE:-}" != 1 ]; then
+        usage "--base and --head are both $base_real; set P6_ALLOW_SAME_SIDE=1 for a control run against itself"
+    fi
+    # The same library under two names: equal bytes (a copy), or equal bytes
+    # once the two prefix paths (as given and resolved) are blanked in both
+    # files. Prints "same" or "same-but-for-the-prefix-path", else nothing.
+    same_library=$(python3 - "$base/lib/libmoar.so" "$head/lib/libmoar.so" "$base" "$head" "$base_real" "$head_real" <<'PYTHON'
+import hashlib, sys
+base_bytes = open(sys.argv[1], 'rb').read()
+head_bytes = open(sys.argv[2], 'rb').read()
+def blanked(library_bytes):
+    # Longest first, so that a path that contains another is blanked whole.
+    for prefix_path in sorted(set(sys.argv[3:]), key=len, reverse=True):
+        path_bytes = prefix_path.encode()
+        library_bytes = library_bytes.replace(path_bytes, b'\0' * len(path_bytes))
+    return hashlib.sha256(library_bytes).hexdigest()
+if hashlib.sha256(base_bytes).hexdigest() == hashlib.sha256(head_bytes).hexdigest():
+    print('same')
+elif blanked(base_bytes) == blanked(head_bytes):
+    print('same-but-for-the-prefix-path')
+PYTHON
+    ) || usage "could not compare $base/lib/libmoar.so with $head/lib/libmoar.so"
+    if [ -n "$same_library" ] && [ "${P6_ALLOW_SAME_SIDE:-}" != 1 ]; then
+        case $same_library in
+            same) same_library_how="have the same sha256" ;;
+            *)    same_library_how="have the same sha256 once the two prefix paths are blanked (the same build under two names)" ;;
+        esac
+        usage "$base/lib/libmoar.so and $head/lib/libmoar.so $same_library_how: the head is the base's library, not another build; set P6_ALLOW_SAME_SIDE=1 for a control run against itself"
     fi
 fi
 
@@ -266,6 +301,23 @@ scrub=$(env | sed -n 's/^\(\(MVM_\|RAKUDO_\|NQP_\|RAKU_\|PERL6\)[A-Za-z0-9_]*\|R
 # the setting's variables, and none of the caller's. When spesh_log_file is
 # not empty the run also writes the specialiser's log there.
 spesh_log_file=
+# The log of a run that is not reduced yet is removed when the script exits
+# for any reason (a failed run, a failed or empty census, a signal), unless
+# P6_KEEP_SPESH_LOG=1: it can be 1 GB, and the failed run's .out and .err say
+# what happened.
+drop_spesh_log() {
+    if [ -n "$spesh_log_file" ] && [ -e "$spesh_log_file" ]; then
+        if [ "${P6_KEEP_SPESH_LOG:-}" = 1 ]; then
+            echo "diff.sh: P6_KEEP_SPESH_LOG=1: the specialiser's log of the failed run is kept, $spesh_log_file" >&2
+        else
+            rm -f "$spesh_log_file"
+            echo "diff.sh: removed the specialiser's log of the failed run ($spesh_log_file); set P6_KEEP_SPESH_LOG=1 to keep it" >&2
+        fi
+    fi
+}
+trap drop_spesh_log EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 run_env() {
     re_prefix=$1 re_setting=$2
     shift 2
@@ -385,7 +437,7 @@ if [ -z "$compare_only" ]; then
                             exit 4
                         fi
                         if [ ! -s "$out/$side-$program-$setting-$i.census" ]; then
-                            echo "diff.sh: the census of $side $program run $i is empty (no routine of the program was specialised, or the log $spesh_log_file was not written); the log is kept" >&2
+                            echo "diff.sh: the census of $side $program run $i is empty (no routine of the program was specialised, or the log $spesh_log_file was not written)" >&2
                             exit 4
                         fi
                         rm -f "$spesh_log_file"
@@ -408,6 +460,10 @@ else
                     [ -e "$out/$side-$program-$setting-$i.out" ] || usage "$out/$side-$program-$setting-$i.out missing"
                     if [ "$setting" = spesh ] && has_census "$program"; then
                         [ -e "$out/$side-$program-$setting-$i.census" ] || usage "$out/$side-$program-$setting-$i.census missing"
+                        if [ ! -s "$out/$side-$program-$setting-$i.census" ]; then
+                            echo "diff.sh: the census of $side $program run $i is empty ($out/$side-$program-$setting-$i.census)" >&2
+                            exit 4
+                        fi
                     fi
                     i=$((i + 1))
                 done
