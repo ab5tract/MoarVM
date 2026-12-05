@@ -22,7 +22,7 @@
 //! | `isOneOf`, `integer_widths` | in `compose` and `deserialize_repr_data` | in `deserialize_repr_data` (C4); `compose` with its own list | not used |
 //! | `boxDeserializer`, `boxSerializer` | the int reader and writer, its signed setter and getter | the num reader and writer, `set_num`, `get_num` | not used (it stores through the write barrier itself) |
 //! | `lowerToDirectRead` | `c.MVMP6int`, the `sp_get_*` of the width | `c.MVMP6num`, `sp_get_n` | `c.MVMP6str`, `sp_get_s` |
-//! | `opcodeOf`, `opNameOf`, `valueOffset` | in its spesh hook | the same | the same |
+//! | `valueOffset` | in its spesh hook | the same | the same |
 //!
 //! Nothing here is exported, so the unit tests link this file beside
 //! libmoar.
@@ -295,34 +295,6 @@ pub fn boxSerializer(
 
 // ---- the specializer ---------------------------------------------------------
 
-/// The two leading fields of `MVMOpInfo` (src/core/interp.h), which
-/// translate-c leaves opaque because the struct has bit-fields:
-/// `MVMuint16 opcode` at offset 0 and `const char *name` after it. Only
-/// these are read. `test/p6int_test.zig` checks the offsets and sizes
-/// against the C compiler (`layout_probe.c`). The array's spesh hook has
-/// its own mirror of the first field (vmarray/spesh.zig).
-pub const OpInfoHead = extern struct {
-    opcode: c.MVMuint16,
-    name: [*c]const u8,
-};
-
-/// The head of `ins->info`. The specializer never hands a hook an
-/// instruction without op info; were it NULL, this faults where the C's
-/// read does.
-inline fn opInfoHead(info: ?*const c.MVMOpInfo) *const OpInfoHead {
-    return @ptrCast(@alignCast(info orelse moar.nullDeref(@offsetOf(OpInfoHead, "opcode"))));
-}
-
-/// `ins->info->opcode`, what a spesh hook switches on.
-pub inline fn opcodeOf(info: ?*const c.MVMOpInfo) c.MVMuint16 {
-    return opInfoHead(info).opcode;
-}
-
-/// `ins->info->name`, the op's name as the rewrites print it in a comment.
-pub inline fn opNameOf(info: ?*const c.MVMOpInfo) [*c]const u8 {
-    return opInfoHead(info).name;
-}
-
 /// The unbox rewrite of all three REPRs (P6int.c 271-283 and 294-306,
 /// P6num.c 187-198, P6str.c 104-114): turns `unbox_*` or `decont_*` of an
 /// object whose type is known into a direct read of the value,
@@ -344,7 +316,7 @@ pub inline fn lowerToDirectRead(
 ) void {
     const orig_operands = ins.*.operands;
 
-    c.MVM_spesh_graph_add_comment(tc, graph, ins, "%s from a %s", opNameOf(ins.*.info), c.MVM_6model_get_stable_debug_name(tc, st));
+    c.MVM_spesh_graph_add_comment(tc, graph, ins, "%s from a %s", moar.opNameOf(ins.*.info), c.MVM_6model_get_stable_debug_name(tc, st));
 
     ins.*.info = c.MVM_op_get_op(direct_read_op);
     ins.*.operands = @ptrCast(@alignCast(c.MVM_spesh_alloc(tc, graph, 3 * @sizeOf(c.MVMSpeshOperand))));

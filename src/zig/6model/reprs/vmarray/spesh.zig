@@ -15,23 +15,6 @@ const Tc = [*c]c.MVMThreadContext;
 const St = [*c]c.MVMSTable;
 const Reg = c.MVMRegister;
 
-/// The leading field of `MVMOpInfo` (src/core/interp.h), which translate-c
-/// leaves opaque because the struct has bit-fields: `MVMuint16 opcode` at
-/// offset 0. Only this field is read. `test/vmarray_serial_test.zig` checks
-/// the offset and size against the C compiler (`layout_probe.c`), as
-/// orchestrate.zig does for its mirror of `MVMDebugServerData`.
-pub const OpInfoHead = extern struct {
-    opcode: c.MVMuint16,
-};
-
-/// `ins->info->opcode`. The specializer never hands the hook an
-/// instruction without op info; were it NULL, this faults where the C's
-/// read does.
-inline fn opcodeOf(info: ?*const c.MVMOpInfo) c.MVMuint16 {
-    const p = info orelse moar.nullDeref(@offsetOf(OpInfoHead, "opcode"));
-    return @as(*const OpInfoHead, @ptrCast(@alignCast(p))).opcode;
-}
-
 /// The literal operands the rewrites store, `MVMint16` as the C's: they are
 /// constants that fit, which the compiler checks here (where the C would
 /// truncate silently).
@@ -49,7 +32,7 @@ const elems_offset_lit: c.MVMint16 = @offsetOf(c.MVMArray, "body") + @offsetOf(c
 /// Every other instruction is left as it is.
 pub fn spesh(tc: Tc, st: St, g: [*c]c.MVMSpeshGraph, bb: [*c]c.MVMSpeshBB, ins: [*c]c.MVMSpeshIns) callconv(.c) void {
     _ = bb;
-    switch (opcodeOf(ins.*.info)) {
+    switch (moar.opcodeOf(ins.*.info)) {
         c.MVM_OP_create => if ((st.*.mode_flags & c.MVM_FINALIZE_TYPE) == 0) {
             const target = ins.*.operands[0];
             const type_reg = ins.*.operands[1];

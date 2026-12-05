@@ -371,16 +371,9 @@ test "deserializeStableSize sets the size of an MVMArray" {
 
 // ---- the specializer's and the JIT's hooks -------------------------------
 
-extern fn moar_probe_offsetof_opinfo_opcode() usize;
-extern fn moar_probe_sizeof_opinfo_opcode() usize;
-
-test "OpInfoHead mirrors the opcode field of MVMOpInfo" {
-    try expectEqual(moar_probe_offsetof_opinfo_opcode(), @offsetOf(spesh.OpInfoHead, "opcode"));
-    try expectEqual(moar_probe_sizeof_opinfo_opcode(), @sizeOf(@FieldType(spesh.OpInfoHead, "opcode")));
-    // And it reads what the op table holds.
-    const info = c.MVM_op_get_op(c.MVM_OP_elems);
-    try expectEqual(@as(c.MVMuint16, c.MVM_OP_elems), @as(*const spesh.OpInfoHead, @ptrCast(@alignCast(info.?))).opcode);
-}
+// The hook reads an instruction's opcode through `moar.opcodeOf`; the mirror
+// of `MVMOpInfo`'s head it goes through is checked against the C compiler
+// in src/zig/moar.zig.
 
 const find = spesh.findFastImplForJit(E);
 

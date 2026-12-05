@@ -107,6 +107,38 @@ pub noinline fn nullDeref(offset: usize) noreturn {
     std.c.abort();
 }
 
+// ---- the head of MVMOpInfo (src/core/interp.h) ---------------------------
+
+/// The two leading fields of `MVMOpInfo` (src/core/interp.h), which
+/// translate-c leaves opaque because the struct has bit-fields:
+/// `MVMuint16 opcode` at offset 0 and `const char *name` after it. Only
+/// these are read, by the REPRs' spesh hooks (6model/reprs/vmarray/spesh.zig
+/// and 6model/reprs/p6/), through `opcodeOf` and `opNameOf`. This is the
+/// one mirror of the struct; the test "OpInfoHead mirrors the opcode and
+/// name fields of MVMOpInfo" below checks its offsets and sizes against the
+/// C compiler (`layout_probe.c`).
+pub const OpInfoHead = extern struct {
+    opcode: c.MVMuint16,
+    name: [*c]const u8,
+};
+
+/// The head of an instruction's op info (`ins->info`). The specializer
+/// never hands a hook an instruction without op info; were it NULL, this
+/// faults where the C's read does.
+inline fn opInfoHead(info: ?*const c.MVMOpInfo) *const OpInfoHead {
+    return @ptrCast(@alignCast(info orelse nullDeref(@offsetOf(OpInfoHead, "opcode"))));
+}
+
+/// `ins->info->opcode`, what a spesh hook switches on.
+pub inline fn opcodeOf(info: ?*const c.MVMOpInfo) c.MVMuint16 {
+    return opInfoHead(info).opcode;
+}
+
+/// `ins->info->name`, the op's name as a spesh hook prints it in a comment.
+pub inline fn opNameOf(info: ?*const c.MVMOpInfo) [*c]const u8 {
+    return opInfoHead(info).name;
+}
+
 // ---- MVM_ASSIGN_REF from src/gc/wb.h ------------------------------------
 
 /// MVM_ASSIGN_REF(tc, update_root, update_addr, referenced) (wb.h:22-38):
@@ -363,6 +395,26 @@ test "translated struct layouts match the C compiler" {
     try std.testing.expectEqual(moar_probe_offsetof_num_temproots(), @offsetOf(c.MVMThreadContext, "num_temproots"));
     try std.testing.expectEqual(moar_probe_offsetof_int_const_cache(), @offsetOf(c.MVMInstance, "int_const_cache"));
     try std.testing.expectEqual(moar_probe_offsetof_object_st(), @offsetOf(c.MVMObject, "st"));
+}
+
+extern fn moar_probe_offsetof_opinfo_opcode() usize;
+extern fn moar_probe_sizeof_opinfo_opcode() usize;
+extern fn moar_probe_offsetof_opinfo_name() usize;
+extern fn moar_probe_sizeof_opinfo_name() usize;
+
+test "OpInfoHead mirrors the opcode and name fields of MVMOpInfo" {
+    try std.testing.expectEqual(moar_probe_offsetof_opinfo_opcode(), @offsetOf(OpInfoHead, "opcode"));
+    try std.testing.expectEqual(moar_probe_sizeof_opinfo_opcode(), @sizeOf(@FieldType(OpInfoHead, "opcode")));
+    try std.testing.expectEqual(moar_probe_offsetof_opinfo_name(), @offsetOf(OpInfoHead, "name"));
+    try std.testing.expectEqual(moar_probe_sizeof_opinfo_name(), @sizeOf(@FieldType(OpInfoHead, "name")));
+    // And it reads what the op table holds: an op the array's hook
+    // switches on and one the P6 family's hooks do.
+    const elems_info = c.MVM_op_get_op(c.MVM_OP_elems);
+    try std.testing.expectEqual(@as(c.MVMuint16, c.MVM_OP_elems), opcodeOf(elems_info));
+    try std.testing.expectEqualStrings("elems", std.mem.span(opNameOf(elems_info)));
+    const decont_u_info = c.MVM_op_get_op(c.MVM_OP_decont_u);
+    try std.testing.expectEqual(@as(c.MVMuint16, c.MVM_OP_decont_u), opcodeOf(decont_u_info));
+    try std.testing.expectEqualStrings("decont_u", std.mem.span(opNameOf(decont_u_info)));
 }
 
 test "root and rootN push and pop temp roots" {

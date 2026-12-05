@@ -1,7 +1,8 @@
 //! The P6int REPR's functions: the native integer box (`MVMP6int`,
-//! src/6model/reprs/P6int.h), as src/6model/reprs/P6int.c does them. The
-//! table and the exports are in ../P6int.zig; what P6int shares with P6num
-//! and P6str is in shared.zig.
+//! src/6model/reprs/P6int.h), as src/6model/reprs/P6int.c does them, and
+//! the REPR's declaration and table over an allocator (`Repr`). The
+//! allocator and the exports are in ../P6int.zig; what P6int shares with
+//! P6num and P6str is in shared.zig.
 //!
 //! A P6int type has a width, `bits` in its REPR data, and its boxes hold
 //! one integer in a union of eight members (`value.i64` to `value.u8`).
@@ -38,6 +39,7 @@
 const std = @import("std");
 const moar = @import("moar");
 const c = moar.c;
+const repr = @import("../../repr.zig");
 const shared = @import("shared.zig");
 
 const Tc = shared.Tc;
@@ -46,6 +48,12 @@ const Obj = shared.Obj;
 const Reader = shared.Reader;
 const Writer = shared.Writer;
 const Signedness = std.builtin.Signedness;
+
+/// This file, for `Repr`'s declaration: there a slot has its vtable name,
+/// and four of the functions below have that name too (`serialize`,
+/// `deserialize`, `compose`, `spesh`), so the declaration names them through
+/// this.
+const functions = @This();
 
 /// The object, its body, the union in the body and the REPR data, all
 /// defined once, in P6int.h.
@@ -440,6 +448,79 @@ pub fn TypeHooks(comptime Source: type) type {
     };
 }
 
+// ---- the declaration and the table -------------------------------------------------
+
+/// The P6int REPR over an allocator: its declaration and the vtable
+/// `repr.Ops` builds from it. `Source` is a struct type with `pub fn get()
+/// std.mem.Allocator`, the allocator of the REPR data: ../P6int.zig passes
+/// one that returns `moar.mvm_allocator` and exports `Repr(...).table` as
+/// the REPR's table; the unit tests pass one that returns
+/// `std.testing.allocator`, so the table they check is built from this same
+/// declaration and differs from the shipped one only in the three slots
+/// that allocate or free (`type_object_for`, `deserialize_repr_data`,
+/// `gc_free_repr_data`). `Repr(Source)` is the namespace
+///
+/// ```zig
+/// struct {
+///     pub const Hooks = TypeHooks(Source);  // the three hooks that allocate or free
+///     pub const declaration = struct { ... }; // slot name => function, below
+///     pub const table: c.MVMREPROps = repr.Ops(declaration);
+/// }
+/// ```
+///
+/// with no state; one `table` exists per `Source`.
+pub fn Repr(comptime Source: type) type {
+    return struct {
+        /// The hooks that allocate or free REPR data, over `Source`'s
+        /// allocator.
+        pub const Hooks = TypeHooks(Source);
+
+        /// The REPR as `repr.Ops` reads it: each public declaration fills
+        /// the vtable slot of its name (the nested `box_funcs` the slots of
+        /// `MVMREPROps_Boxing`), in the C table's order. Not declared, so
+        /// the C defaults: `initialize`, `change_type`, the collector's
+        /// hooks and `unmanaged_size`, `describe_refs` (null: a box holds
+        /// no reference and owns no memory), `attr_funcs`, `pos_funcs`,
+        /// `ass_funcs`, `elems` and the num, str and boxed-ref slots of
+        /// `box_funcs` (the `MVM_REPR_DEFAULT_*` functions), exactly as
+        /// P6int.c's table.
+        pub const declaration = struct {
+            pub const name = "P6int";
+            pub const ID = c.MVM_REPR_ID_P6int;
+            // `table` below is built from this struct, and this slot refers
+            // to `table`: a cycle that compiles because the slot needs only
+            // `&table`, the address of a container-level constant (see
+            // ../VMArray.zig).
+            pub const type_object_for = Hooks.typeObjectFor(&table);
+            /// The C function itself: serialization.c allocates boot int
+            /// boxes with it directly, which is right only while this slot
+            /// is that function and `initialize` is null.
+            pub const allocate = &c.MVM_gc_allocate_object;
+            pub const copy_to = copyTo;
+            pub const box_funcs = struct {
+                pub const set_int = setter(.signed);
+                pub const get_int = getter(.signed);
+                pub const set_uint = setter(.unsigned);
+                pub const get_uint = getter(.unsigned);
+            };
+            pub const get_storage_spec = getStorageSpec;
+            pub const serialize = functions.serialize;
+            pub const deserialize = functions.deserialize;
+            pub const serialize_repr_data = serializeReprData;
+            pub const deserialize_repr_data = Hooks.deserializeReprData;
+            pub const deserialize_stable_size = deserializeStableSize;
+            pub const gc_free_repr_data = Hooks.gcFreeReprData;
+            pub const compose = functions.compose;
+            pub const spesh = functions.spesh;
+        };
+
+        /// P6int's vtable over `Source`'s allocator, with static storage
+        /// as the C's `P6int_this_repr`. `declaration.type_object_for`
+        /// holds its address (see there).
+        pub const table: c.MVMREPROps = repr.Ops(declaration);
+    };
+}
+
 // ---- the specializer ---------------------------------------------------------------
 
 /// The box rewrite, one body for `box_i` (`.signed`) and `box_u`
@@ -530,7 +611,7 @@ fn unboxRewrite(comptime signedness: Signedness, tc: Tc, st: St, graph: shared.G
 /// type; every other instruction is left as it is.
 pub fn spesh(tc: Tc, st: St, graph: shared.Graph, basic_block: shared.BasicBlock, ins: shared.Ins) callconv(.c) void {
     _ = basic_block;
-    switch (shared.opcodeOf(ins.*.info)) {
+    switch (moar.opcodeOf(ins.*.info)) {
         c.MVM_OP_box_i => boxRewrite(.signed, tc, st, graph, ins),
         c.MVM_OP_box_u => boxRewrite(.unsigned, tc, st, graph, ins),
         c.MVM_OP_unbox_i, c.MVM_OP_decont_i => unboxRewrite(.signed, tc, st, graph, ins),

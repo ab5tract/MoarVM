@@ -10,10 +10,12 @@
 //! two extensions), and the linked library's function on a twin. In a build
 //! whose P6int is C the second is the C against the Zig, case by case.
 //!
-//! `TestP6int` declares the REPR as reprs/P6int.zig does, over
-//! `std.testing.allocator`, so the paths that allocate and free REPR data
-//! are checked for leaks and the table `repr.Ops` builds from the Zig
-//! functions is compared with the C table's recorded dump in every build.
+//! `TestRepr` is `int.Repr` over `std.testing.allocator`: the declaration
+//! reprs/P6int.zig ships (there over the VM's allocator) and the table
+//! `repr.Ops` builds from it. So the paths that allocate and free REPR data
+//! are checked for leaks, the table is compared with the C table's recorded
+//! dump in every build, and a slot filled with the wrong function fails
+//! here (the tests call the slots through `test_table`).
 //!
 //! In-process only paths that do not throw are tested (a throw longjmps out
 //! of the test), and the specializer hook is not called here: the
@@ -42,41 +44,19 @@ const get_int = int.getter(.signed);
 const set_uint = int.setter(.unsigned);
 const get_uint = int.getter(.unsigned);
 
-/// The hooks that allocate, over the testing allocator: REPR data they make
-/// and do not free fails the test that made it.
+/// The allocator source of the tests: REPR data made through it and not
+/// freed fails the test that made it.
 const TestSource = struct {
     pub fn get() std.mem.Allocator {
         return std.testing.allocator;
     }
 };
-const TestHooks = int.TypeHooks(TestSource);
+/// The REPR as reprs/P6int.zig ships it, with the testing allocator in
+/// place of the VM's: one declaration (`int.Repr`), two allocators.
+const TestRepr = int.Repr(TestSource);
+const TestHooks = TestRepr.Hooks;
 const TestData = shared.ReprDataStore(TestSource, ReprData);
-
-/// The REPR as reprs/P6int.zig declares it, with the testing allocator in
-/// place of the VM's.
-const TestP6int = struct {
-    pub const name = "P6int";
-    pub const ID = c.MVM_REPR_ID_P6int;
-    pub const type_object_for = TestHooks.typeObjectFor(&test_table);
-    pub const allocate = &c.MVM_gc_allocate_object;
-    pub const copy_to = int.copyTo;
-    pub const box_funcs = struct {
-        pub const set_int = int.setter(.signed);
-        pub const get_int = int.getter(.signed);
-        pub const set_uint = int.setter(.unsigned);
-        pub const get_uint = int.getter(.unsigned);
-    };
-    pub const get_storage_spec = int.getStorageSpec;
-    pub const serialize = int.serialize;
-    pub const deserialize = int.deserialize;
-    pub const serialize_repr_data = int.serializeReprData;
-    pub const deserialize_repr_data = TestHooks.deserializeReprData;
-    pub const deserialize_stable_size = int.deserializeStableSize;
-    pub const gc_free_repr_data = TestHooks.gcFreeReprData;
-    pub const compose = int.compose;
-    pub const spesh = int.spesh;
-};
-const test_table: c.MVMREPROps = repr.Ops(TestP6int);
+const test_table: *const c.MVMREPROps = &TestRepr.table;
 
 // ---- helpers ---------------------------------------------------------------
 
@@ -229,7 +209,7 @@ const window_offsets = [_]usize{ 8, 7, 9, 3 };
 test "the table built from the Zig functions dumps as the recorded C table" {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
-    try repr.dumpOps(&test_table, &out.writer);
+    try repr.dumpOps(test_table, &out.writer);
     try std.testing.expectEqualStrings(@embedFile("p6int_vtable_c.tsv"), out.written());
     // The dump says `own` for any function in the allocate slot; it has to
     // be the collector's (serialization.c allocates boot int boxes with it).
@@ -246,10 +226,6 @@ extern fn moar_probe_offsetof_p6int_repr_data_bits() usize;
 extern fn moar_probe_offsetof_p6int_repr_data_is_unsigned() usize;
 extern fn moar_probe_offsetof_p6int_repr_data_storage_spec() usize;
 extern fn moar_probe_alignof_int(bits: c_int) usize;
-extern fn moar_probe_offsetof_opinfo_opcode() usize;
-extern fn moar_probe_sizeof_opinfo_opcode() usize;
-extern fn moar_probe_offsetof_opinfo_name() usize;
-extern fn moar_probe_sizeof_opinfo_name() usize;
 
 test "translate-c's P6int structs have the C compiler's layout" {
     try expectEqual(moar_probe_sizeof_p6int_body(), @sizeOf(c.MVMP6intBody));
@@ -266,16 +242,9 @@ test "translate-c's P6int structs have the C compiler's layout" {
     }
 }
 
-test "OpInfoHead mirrors the opcode and name fields of MVMOpInfo" {
-    try expectEqual(moar_probe_offsetof_opinfo_opcode(), @offsetOf(shared.OpInfoHead, "opcode"));
-    try expectEqual(moar_probe_sizeof_opinfo_opcode(), @sizeOf(@FieldType(shared.OpInfoHead, "opcode")));
-    try expectEqual(moar_probe_offsetof_opinfo_name(), @offsetOf(shared.OpInfoHead, "name"));
-    try expectEqual(moar_probe_sizeof_opinfo_name(), @sizeOf(@FieldType(shared.OpInfoHead, "name")));
-    // And it reads what the op table holds.
-    const info = c.MVM_op_get_op(c.MVM_OP_decont_u);
-    try expectEqual(@as(c.MVMuint16, c.MVM_OP_decont_u), shared.opcodeOf(info));
-    try std.testing.expectEqualStrings("decont_u", std.mem.span(shared.opNameOf(info)));
-}
+// The spesh hook reads an instruction's opcode and name through
+// `moar.opcodeOf` and `moar.opNameOf`; the mirror of `MVMOpInfo`'s head they
+// go through is checked against the C compiler in src/zig/moar.zig.
 
 // ---- the box functions -------------------------------------------------------
 
@@ -725,7 +694,7 @@ test "type_object_for makes a 64-bit signed type that the VM boxes, composes and
         TestHooks.gcFreeReprData(tc, st);
         st.REPR_data = null;
     }
-    try expectEqual(@intFromPtr(&test_table), @intFromPtr(st.REPR));
+    try expectEqual(@intFromPtr(test_table), @intFromPtr(st.REPR));
     try expectEqual(@intFromPtr(zig_type), @intFromPtr(st.WHAT));
     try expect(st.HOW == null);
     try expectEqual(@as(c.MVMuint32, @sizeOf(c.MVMP6int)), st.size);
@@ -907,4 +876,107 @@ test "REPR data is serialized as the library serializes it and deserialized into
             try expectSameReprData(reprDataOf(int_type), read_repr_data);
         }
     }
+}
+
+test "deserialize_repr_data narrows the width and the signedness to 16 bits before it checks the width" {
+    // p6-differences.md D14: the reader's 64-bit integers go into the REPR
+    // data's 16-bit fields, and the check looks at the field. No build
+    // serializes such a blob (`serialize_repr_data` writes the 16-bit
+    // fields), so these are made by hand: the width and the signedness as
+    // written, and what they are after the narrowing. Only widths the check
+    // then accepts: a refused one throws.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    const library_ops = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int);
+
+    const Row = struct { written_bits: i64, written_unsigned: i64, bits: i16, is_unsigned: i16 };
+    const rows = [_]Row{
+        .{ .written_bits = 65536 + 16, .written_unsigned = 65537, .bits = 16, .is_unsigned = 1 },
+        .{ .written_bits = 3 * 65536 + 64, .written_unsigned = 65536, .bits = 64, .is_unsigned = 0 },
+        .{ .written_bits = -65536 + 8, .written_unsigned = 65536 + 256, .bits = 8, .is_unsigned = 256 },
+        .{ .written_bits = 0x1_0000_0001, .written_unsigned = -1, .bits = 1, .is_unsigned = -1 },
+        .{ .written_bits = 32, .written_unsigned = 32768, .bits = 32, .is_unsigned = -32768 },
+    };
+    for (rows) |row| {
+        errdefer std.debug.print("bits written as {d}, unsigned as {d}\n", .{ row.written_bits, row.written_unsigned });
+        var blob: GrowBuffer = undefined;
+        blob.init();
+        defer blob.deinit();
+        c.MVM_serialization_write_int(tc, &blob.writer, row.written_bits);
+        c.MVM_serialization_write_int(tc, &blob.writer, row.written_unsigned);
+
+        // The Zig function, through the table's slot, over the testing
+        // allocator.
+        var zig_buffer: OneBuffer = undefined;
+        zig_buffer.init(blob.written());
+        var zig_st = std.mem.zeroes(c.MVMSTable);
+        test_table.deserialize_repr_data.?(tc, &zig_st, &zig_buffer.reader);
+        defer test_table.gc_free_repr_data.?(tc, &zig_st);
+        try expectEqual(@as(c.MVMint32, @intCast(blob.written().len)), zig_buffer.read_offset);
+        const zig_repr_data: *const ReprData = @ptrCast(@alignCast(zig_st.REPR_data.?));
+        try expectEqual(row.bits, zig_repr_data.bits);
+        try expectEqual(row.is_unsigned, zig_repr_data.is_unsigned);
+        try expectEqual(@as(u16, @bitCast(row.bits)), zig_repr_data.storage_spec.bits);
+
+        // The linked library's function on the same bytes; what it
+        // allocated goes back through its own `gc_free_repr_data`.
+        var library_buffer: OneBuffer = undefined;
+        library_buffer.init(blob.written());
+        var library_st = std.mem.zeroes(c.MVMSTable);
+        library_ops.*.deserialize_repr_data.?(tc, &library_st, &library_buffer.reader);
+        defer library_ops.*.gc_free_repr_data.?(tc, &library_st);
+        try expectEqual(zig_buffer.read_offset, library_buffer.read_offset);
+        const library_repr_data: *const ReprData = @ptrCast(@alignCast(library_st.REPR_data.?));
+        try expectSameReprData(library_repr_data, zig_repr_data);
+    }
+}
+
+test "the table's three deserialize slots hold the functions of their names" {
+    // `deserialize_stable_size` and `deserialize_repr_data` have one
+    // function type, so the compiler does not notice the two swapped in the
+    // declaration (`int.Repr`, which reprs/P6int.zig ships over the VM's
+    // allocator). Each slot is called here through the table built from
+    // that declaration, on one blob: REPR data (16 bits, unsigned), then a
+    // box's value.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    var blob: GrowBuffer = undefined;
+    blob.init();
+    defer blob.deinit();
+    c.MVM_serialization_write_int(tc, &blob.writer, 16);
+    c.MVM_serialization_write_int(tc, &blob.writer, 1);
+    const repr_data_length: c.MVMint32 = @intCast(blob.written().len);
+    c.MVM_serialization_write_int(tc, &blob.writer, -2);
+    var one_buffer: OneBuffer = undefined;
+    one_buffer.init(blob.written());
+
+    // deserialize_stable_size: the size and nothing else; it reads nothing.
+    var read_st = std.mem.zeroes(c.MVMSTable);
+    test_table.deserialize_stable_size.?(tc, &read_st, &one_buffer.reader);
+    try expectEqual(@as(c.MVMuint32, @sizeOf(c.MVMP6int)), read_st.size);
+    try expect(read_st.REPR_data == null);
+    try expectEqual(@as(c.MVMint32, 0), one_buffer.read_offset);
+
+    // deserialize_repr_data: the REPR data and nothing else; it reads the
+    // two integers.
+    read_st.size = 0;
+    test_table.deserialize_repr_data.?(tc, &read_st, &one_buffer.reader);
+    defer test_table.gc_free_repr_data.?(tc, &read_st);
+    try expectEqual(@as(c.MVMuint32, 0), read_st.size);
+    try expectEqual(repr_data_length, one_buffer.read_offset);
+    const read_repr_data: *const ReprData = @ptrCast(@alignCast(read_st.REPR_data.?));
+    const twin_type = composedType(tc, 16, true);
+    try expectSameReprData(reprDataOf(twin_type), read_repr_data);
+
+    // deserialize: the value into a box of the type just read, narrowed to
+    // its 16 bits; it reads the third integer.
+    const read_box: *Object = c.MVM_repr_alloc_init(tc, twin_type);
+    test_table.deserialize.?(tc, &read_st, read_box, bodyOf(read_box), &one_buffer.reader);
+    try expectEqual(@as(c.MVMint32, @intCast(blob.written().len)), one_buffer.read_offset);
+    try expectEqualSlices(u8, &.{ 0xfe, 0xff, 0, 0, 0, 0, 0, 0 }, bodyBytes(read_box));
 }
