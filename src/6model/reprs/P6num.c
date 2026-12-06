@@ -26,6 +26,7 @@ static MVMObject * type_object_for(MVMThreadContext *tc, MVMObject *HOW) {
         MVMP6numREPRData *repr_data = (MVMP6numREPRData *)MVM_malloc(sizeof(MVMP6numREPRData));
 
         repr_data->bits = sizeof(MVMnum64) * 8;
+        repr_data->composed = 0;
         mk_storage_spec(tc, repr_data->bits, &repr_data->storage_spec);
         MVM_ASSIGN_REF(tc, &(st->header), st->WHAT, obj);
         st->size = sizeof(MVMP6num);
@@ -33,6 +34,13 @@ static MVMObject * type_object_for(MVMThreadContext *tc, MVMObject *HOW) {
     }
 
     return st->WHAT;
+}
+
+/* Allocates an object of this representation, and notes that the type now has
+ * one: from then on it cannot be composed to another width. */
+static MVMObject * allocate(MVMThreadContext *tc, MVMSTable *st) {
+    MVM_6model_note_type_used(st);
+    return MVM_gc_allocate_object(tc, st);
 }
 
 /* Copies the body of one object to another. */
@@ -148,6 +156,13 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
     repr_data = (MVMP6numREPRData *)MVM_malloc(sizeof(MVMP6numREPRData));
     repr_data->bits = (MVMint16)bits;
     mk_storage_spec(tc, repr_data->bits, &repr_data->storage_spec);
+
+    /* The compose that settled the width is not in the data, and the data may
+     * hold objects of the type that have not been asked for yet: the type
+     * counts as composed and as used. */
+    repr_data->composed = 1;
+    MVM_6model_note_type_used(st);
+
     st->REPR_data = repr_data;
 }
 
@@ -168,6 +183,12 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
                 /* Prepend a fastcreate instruction. */
                 MVMSpeshIns *fastcreate = MVM_spesh_alloc(tc, g, sizeof(MVMSpeshIns));
                 MVMSpeshFacts *tgt_facts = MVM_spesh_get_facts(tc, g, ins->operands[0]);
+
+                /* The instruction allocates without calling allocate, and the
+                 * bind after it has the width baked in: the type counts as
+                 * used from here on. */
+                MVM_6model_note_type_used(st);
+
                 fastcreate->info = MVM_op_get_op(MVM_OP_sp_fastcreate);
                 fastcreate->operands = MVM_spesh_alloc(tc, g, 3 * sizeof(MVMSpeshOperand));
                 fastcreate->operands[0] = ins->operands[0];
@@ -219,7 +240,7 @@ const MVMREPROps * MVMP6num_initialize(MVMThreadContext *tc) {
 
 static const MVMREPROps P6num_this_repr = {
     type_object_for,
-    MVM_gc_allocate_object,
+    allocate,
     NULL, /* initialize */
     copy_to,
     MVM_REPR_DEFAULT_ATTR_FUNCS,

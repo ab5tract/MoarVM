@@ -861,6 +861,8 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                     bits = spec->bits;
                     align = spec->align;
                     MVM_ASSIGN_REF(tc, &(st->header), repr_data->flattened_stables[cur_slot], STABLE(type));
+                    /* The slot is laid out from what the type is now. */
+                    MVM_6model_note_type_used(STABLE(type));
                     inlined = 1;
 
                     /* Does it need special initialization? */
@@ -1169,6 +1171,8 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
     for (i = 0; i < repr_data->num_attributes; i++)
         if (MVM_serialization_read_int(tc, reader)) {
             MVM_ASSIGN_REF(tc, &(st->header), repr_data->flattened_stables[i], MVM_serialization_read_stable_ref(tc, reader));
+            /* A slot of this type was laid out from what that type was. */
+            MVM_6model_note_type_used(repr_data->flattened_stables[i]);
         }
         else {
             repr_data->flattened_stables[i] = NULL;

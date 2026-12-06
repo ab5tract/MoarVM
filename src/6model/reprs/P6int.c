@@ -33,6 +33,7 @@ static MVMObject * type_object_for(MVMThreadContext *tc, MVMObject *HOW) {
 
         repr_data->bits = sizeof(MVMint64) * 8;
         repr_data->is_unsigned = 0;
+        repr_data->composed = 0;
         mk_storage_spec(tc, repr_data->bits, repr_data->is_unsigned, &repr_data->storage_spec);
         MVM_ASSIGN_REF(tc, &(st->header), st->WHAT, obj);
         st->size = sizeof(MVMP6int);
@@ -41,6 +42,13 @@ static MVMObject * type_object_for(MVMThreadContext *tc, MVMObject *HOW) {
     }
 
     return st->WHAT;
+}
+
+/* Allocates an object of this representation, and notes that the type now has
+ * one: from then on it cannot be composed to another width or signedness. */
+static MVMObject * allocate(MVMThreadContext *tc, MVMSTable *st) {
+    MVM_6model_note_type_used(st);
+    return MVM_gc_allocate_object(tc, st);
 }
 
 /* Copies the body of one object to another. */
@@ -210,6 +218,12 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
     repr_data->is_unsigned = is_unsigned != 0;
     mk_storage_spec(tc, repr_data->bits, repr_data->is_unsigned, &repr_data->storage_spec);
 
+    /* The compose that settled these is not in the data, and the data may
+     * hold objects of the type that have not been asked for yet: the type
+     * counts as composed and as used. */
+    repr_data->composed = 1;
+    MVM_6model_note_type_used(st);
+
     st->REPR_data = repr_data;
 }
 
@@ -234,6 +248,9 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
                 MVM_spesh_graph_add_comment(tc, g, ins, "box_i into a %s",
                         MVM_6model_get_stable_debug_name(tc, st));
 
+                /* The instruction allocates without calling allocate, with the
+                 * width baked in: the type counts as used from here on. */
+                MVM_6model_note_type_used(st);
                 ins->info = MVM_op_get_op(int_cache_type_idx < 0
                         ? MVM_OP_sp_fastbox_i
                         : MVM_OP_sp_fastbox_i_ic);
@@ -260,6 +277,8 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
                 MVM_spesh_graph_add_comment(tc, g, ins, "box_u into a %s",
                         MVM_6model_get_stable_debug_name(tc, st));
 
+                /* As for box_i. */
+                MVM_6model_note_type_used(st);
                 ins->info = MVM_op_get_op(int_cache_type_idx < 0
                         ? MVM_OP_sp_fastbox_u
                         : MVM_OP_sp_fastbox_u_ic);
@@ -331,7 +350,11 @@ const MVMREPROps * MVMP6int_initialize(MVMThreadContext *tc) {
 
 static const MVMREPROps P6int_this_repr = {
     type_object_for,
-    MVM_gc_allocate_object, /* serialization.c relies on this and the next line */
+    /* serialization.c allocates boxes of BOOTInt with MVM_gc_allocate_object
+     * itself and relies on the next line. It skips the note allocate makes,
+     * which BOOTInt does not need: the int cache is filled through this slot
+     * when the VM starts. */
+    allocate,
     NULL, /* initialize */
     copy_to,
     MVM_REPR_DEFAULT_ATTR_FUNCS,

@@ -358,6 +358,15 @@ struct MVMSTable {
     /* If this STable represents a type that can be the target of a
      * change_type - that is to say, it's been mixed in to. */
     MVMuint8 is_mixin_type;
+
+    /* Set once the type has been used: an object of it was allocated, a fast
+     * allocation of it was emitted into specialized code, an attribute slot
+     * was laid out from it, or its REPR data was read from serialized data
+     * (which may hold objects of it). A representation whose objects depend
+     * on how the type was composed can then refuse a compose that would
+     * change that. It is set by the representations that need it (see
+     * MVM_6model_note_type_used), never cleared and not serialized. */
+    MVMuint8 type_has_been_used;
 };
 
 /* The representation operations table. Note that representations are not
@@ -689,6 +698,14 @@ void MVM_6model_never_repossess(MVMThreadContext *tc, MVMObject *obj);
 MVM_STATIC_INLINE char *MVM_6model_get_debug_name(MVMThreadContext *tc, MVMObject *obj) {
     return obj ? STABLE(obj)->debug_name ? STABLE(obj)->debug_name : "" : "";
 }
+/* Notes that a type has been used (MVMSTable's type_has_been_used). The byte
+ * is tested before it is stored, so that allocating an object of a type that
+ * already has one does not write to the STable. */
+MVM_STATIC_INLINE void MVM_6model_note_type_used(MVMSTable *st) {
+    if (!st->type_has_been_used)
+        st->type_has_been_used = 1;
+}
+
 MVM_STATIC_INLINE char *MVM_6model_get_stable_debug_name(MVMThreadContext *tc, MVMSTable *stable) {
     return stable->debug_name ? stable->debug_name : "";
 }

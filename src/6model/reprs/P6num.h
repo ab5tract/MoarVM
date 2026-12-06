@@ -19,6 +19,9 @@ struct MVMP6num {
 struct MVMP6numREPRData {
     MVMint16       bits;
     MVMStorageSpec storage_spec;
+    /* Set once the width is settled: a compose with the "float" key has
+     * succeeded, or this was read from serialized data. */
+    MVMuint8       composed;
 };
 
 /* Function for REPR setup. */

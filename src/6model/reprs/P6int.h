@@ -31,6 +31,9 @@ struct MVMP6intREPRData {
     MVMint16       bits;
     MVMint16       is_unsigned;
     MVMStorageSpec storage_spec;
+    /* Set once the width and the signedness are settled: a compose with the
+     * "integer" key has succeeded, or this was read from serialized data. */
+    MVMuint8       composed;
 };
 
 /* Function for REPR setup. */

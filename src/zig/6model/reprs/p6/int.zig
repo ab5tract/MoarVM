@@ -68,8 +68,9 @@ const ReprData = c.MVMP6intREPRData;
 
 // Generates nothing: what the code below and its C readers rely on. The
 // value is the body's first and only field, an eight-byte union, 24 bytes
-// into the object, and the REPR data is two 16-bit fields and the storage
-// spec (nativecall.c and P6opaque.c read it: D12). `layout_probe.c` gives
+// into the object, and the REPR data is two 16-bit fields, the storage
+// spec (nativecall.c and P6opaque.c read it: D12) and the byte that says
+// the type is composed. `layout_probe.c` gives
 // the C compiler's values for the same, which test/p6int_test.zig compares
 // with translate-c's.
 comptime {
@@ -78,10 +79,12 @@ comptime {
     std.debug.assert(@sizeOf(Value) == 8);
     std.debug.assert(@sizeOf(Instance) == 32);
     std.debug.assert(shared.valueOffset(Instance) == 24);
-    std.debug.assert(@sizeOf(ReprData) == 16);
+    std.debug.assert(@sizeOf(ReprData) == 18);
     std.debug.assert(@offsetOf(ReprData, "bits") == 0);
     std.debug.assert(@offsetOf(ReprData, "is_unsigned") == 2);
     std.debug.assert(@offsetOf(ReprData, "storage_spec") == 4);
+    std.debug.assert(@offsetOf(ReprData, "composed") == 16);
+    std.debug.assert(@FieldType(ReprData, "composed") == c.MVMuint8);
     std.debug.assert(@FieldType(ReprData, "bits") == c.MVMint16);
     std.debug.assert(@FieldType(ReprData, "is_unsigned") == c.MVMint16);
 }
