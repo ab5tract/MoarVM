@@ -22,6 +22,7 @@
 //! | `bitsOfCTypeCode` | the eight integer C type codes | the three num C type codes | not used |
 //! | `isOneOf` | with `integer_widths`, in `compose` and `deserialize_repr_data` | with its own two widths, in `compose` and `deserialize_repr_data` | not used |
 //! | `boxDeserializer`, `boxSerializer` | the int reader and writer, its signed setter and getter | the num reader and writer, `set_num`, `get_num` | not used (it stores through the write barrier itself) |
+//! | `allocate`, `noteTypeUsed` | its `allocate` slot; the note also in its box rewrite and its deserializer | the same | not used (its slot is the collector's function) |
 //! | `valueAt` | its union | its union | its string pointer |
 //! | `reprDataOf` | `c.MVMP6intREPRData` | `c.MVMP6numREPRData` | not used |
 //! | `lowerToDirectRead` | `c.MVMP6int`, the `sp_get_*` of the width | `c.MVMP6num`, `sp_get_n` | `c.MVMP6str`, `sp_get_s` |
@@ -136,6 +137,47 @@ pub fn typeObjectFor(
             return st.*.WHAT;
         }
     }.typeObjectFor;
+}
+
+// ---- the type's "used" byte --------------------------------------------------------
+
+// `MVMSTable` (6model.h) ends in three bytes, the last of them
+// `type_has_been_used`, and five bytes of padding: the byte was put in the
+// padding, so the struct is 168 bytes as before it and no STable grew.
+comptime {
+    std.debug.assert(@sizeOf(c.MVMSTable) == 168);
+    std.debug.assert(@offsetOf(c.MVMSTable, "type_has_been_used") == 162);
+    std.debug.assert(@FieldType(c.MVMSTable, "type_has_been_used") == c.MVMuint8);
+}
+
+/// Notes that the type of `st` has been used: an object of it is being
+/// allocated, a fast allocation of it is being emitted into specialised
+/// code, or its REPR data was read from serialized data (which may hold
+/// objects of it). `compose` of P6int and of P6num then refuses to change
+/// the type's width or signedness. This is 6model.h's
+/// `MVM_6model_note_type_used` itself, a static inline function that
+/// translate-c hands over, so the C REPRs and these make the same store:
+///
+/// ```zig
+/// if (st.*.type_has_been_used == 0) st.*.type_has_been_used = 1;
+/// ```
+///
+/// The byte is tested first, so that an allocation of a type that already
+/// has an object does not write to the STable. The store is not
+/// synchronized (traces/llm/bench/cfix-open-bugs.md has the windows that
+/// leaves between threads).
+pub inline fn noteTypeUsed(st: St) void {
+    c.MVM_6model_note_type_used(st);
+}
+
+/// The `allocate` slot of P6int and of P6num (the static `allocate` of
+/// P6int.c and of P6num.c): notes that the type has an object, then
+/// allocates with the collector's function. P6str's slot is the
+/// collector's function itself: a P6str type has nothing a compose could
+/// change.
+pub fn allocate(tc: Tc, st: St) callconv(.c) Obj {
+    noteTypeUsed(st);
+    return c.MVM_gc_allocate_object(tc, st);
 }
 
 /// The `deserialize_stable_size` function of the REPR whose object struct

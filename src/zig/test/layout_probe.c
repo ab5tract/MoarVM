@@ -55,6 +55,11 @@ size_t moar_probe_offsetof_p6int_body_value(void) { return offsetof(MVMP6int, bo
 size_t moar_probe_offsetof_p6int_repr_data_bits(void) { return offsetof(MVMP6intREPRData, bits); }
 size_t moar_probe_offsetof_p6int_repr_data_is_unsigned(void) { return offsetof(MVMP6intREPRData, is_unsigned); }
 size_t moar_probe_offsetof_p6int_repr_data_storage_spec(void) { return offsetof(MVMP6intREPRData, storage_spec); }
+size_t moar_probe_offsetof_p6int_repr_data_composed(void) { return offsetof(MVMP6intREPRData, composed); }
+/* MVMSTable's size and the byte that says a type has been used (it sits in
+ * what was padding at the struct's end; reprs/p6/shared.zig pins both). */
+size_t moar_probe_sizeof_stable(void) { return sizeof(MVMSTable); }
+size_t moar_probe_offsetof_stable_type_has_been_used(void) { return offsetof(MVMSTable, type_has_been_used); }
 size_t moar_probe_alignof_int(int bits) {
     switch (bits) {
     case 64: return MOAR_PROBE_ALIGNOF(MVMint64);
@@ -73,6 +78,7 @@ size_t moar_probe_sizeof_p6num_repr_data(void) { return sizeof(MVMP6numREPRData)
 size_t moar_probe_offsetof_p6num_body_value(void) { return offsetof(MVMP6num, body.value); }
 size_t moar_probe_offsetof_p6num_repr_data_bits(void) { return offsetof(MVMP6numREPRData, bits); }
 size_t moar_probe_offsetof_p6num_repr_data_storage_spec(void) { return offsetof(MVMP6numREPRData, storage_spec); }
+size_t moar_probe_offsetof_p6num_repr_data_composed(void) { return offsetof(MVMP6numREPRData, composed); }
 size_t moar_probe_alignof_num(int bits) {
     switch (bits) {
     case 32: return MOAR_PROBE_ALIGNOF(MVMnum32);

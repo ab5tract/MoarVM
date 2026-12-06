@@ -312,6 +312,7 @@ pub fn TypeHooks(comptime Source: type) type {
         pub fn newReprData() *ReprData {
             const repr_data = Data.create();
             repr_data.bits = @bitSizeOf(c.MVMnum64);
+            repr_data.composed = 0;
             makeStorageSpec(repr_data.bits, &repr_data.storage_spec);
             return repr_data;
         }
@@ -322,7 +323,10 @@ pub fn TypeHooks(comptime Source: type) type {
         /// throws when the data ends early and the check throws for a
         /// width no type can have, with `compose`'s list and message;
         /// either leaves the STable without REPR data and no block behind
-        /// (OB36: the block used to be allocated first).
+        /// (OB36: the block used to be allocated first). The type then
+        /// counts as composed and as used: the compose that settled the
+        /// width is not in the data, and the data may hold objects of the
+        /// type that have not been asked for yet.
         pub fn deserializeReprData(tc: Tc, st: St, reader: Reader) callconv(.c) void {
             const read_bits = c.MVM_serialization_read_int(tc, reader);
 
@@ -332,6 +336,9 @@ pub fn TypeHooks(comptime Source: type) type {
             const repr_data = Data.create();
             repr_data.bits = @intCast(read_bits);
             makeStorageSpec(repr_data.bits, &repr_data.storage_spec);
+
+            repr_data.composed = 1;
+            shared.noteTypeUsed(st);
 
             st.*.REPR_data = repr_data;
         }
@@ -347,8 +354,11 @@ pub fn TypeHooks(comptime Source: type) type {
 /// condition (D8):
 ///
 /// - `box_n` into a type of 64 bits without a finalizer becomes
-///   `sp_fastcreate` then `sp_bind_n` (`shared.boxIntoNewObject`); a 32-bit
-///   type and a type with a finalizer are left alone;
+///   `sp_fastcreate` then `sp_bind_n` (`shared.boxIntoNewObject`), and the
+///   type is noted as used: the two allocate without calling `allocate`,
+///   with the width baked in. (The note is here and not in
+///   `boxIntoNewObject`, which P6str uses too.) A 32-bit type and a type
+///   with a finalizer are left alone;
 /// - `unbox_n` and `decont_n` of a type of 64 bits become `sp_get_n`
 ///   (`shared.lowerToDirectRead`). A finalizer does not matter here. A
 ///   32-bit type is left alone. (The C also took a width of 0 here, which a
@@ -357,8 +367,10 @@ pub fn TypeHooks(comptime Source: type) type {
 pub fn spesh(tc: Tc, st: St, graph: shared.Graph, basic_block: shared.BasicBlock, ins: shared.Ins) callconv(.c) void {
     const repr_data = shared.reprDataOf(ReprData, st);
     switch (moar.opcodeOf(ins.*.info)) {
-        c.MVM_OP_box_n => if (repr_data.*.bits == 64 and (st.*.mode_flags & c.MVM_FINALIZE_TYPE) == 0)
-            shared.boxIntoNewObject(Instance, tc, st, graph, basic_block, ins, c.MVM_OP_sp_bind_n),
+        c.MVM_OP_box_n => if (repr_data.*.bits == 64 and (st.*.mode_flags & c.MVM_FINALIZE_TYPE) == 0) {
+            shared.noteTypeUsed(st);
+            shared.boxIntoNewObject(Instance, tc, st, graph, basic_block, ins, c.MVM_OP_sp_bind_n);
+        },
         c.MVM_OP_unbox_n, c.MVM_OP_decont_n => if (repr_data.*.bits == 64)
             shared.lowerToDirectRead(Instance, tc, st, graph, ins, c.MVM_OP_sp_get_n),
         else => {},
@@ -414,8 +426,9 @@ pub fn Repr(comptime Source: type) type {
             // `&table`, the address of a container-level constant (see
             // ../VMArray.zig).
             pub const type_object_for = shared.typeObjectFor(&table, Instance, Hooks.newReprData);
-            /// The C function itself, as P6num.c's table has it.
-            pub const allocate = &c.MVM_gc_allocate_object;
+            /// Notes that the type has an object, then the collector's
+            /// function, as P6num.c's `allocate`.
+            pub const allocate = shared.allocate;
             pub const copy_to = copyTo;
             pub const box_funcs = struct {
                 pub const set_num = setNum;

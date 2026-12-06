@@ -401,6 +401,7 @@ pub fn TypeHooks(comptime Source: type) type {
             const repr_data = Data.create();
             repr_data.bits = @bitSizeOf(c.MVMint64);
             repr_data.is_unsigned = 0;
+            repr_data.composed = 0;
             makeStorageSpec(repr_data.bits, repr_data.is_unsigned, &repr_data.storage_spec);
             return repr_data;
         }
@@ -413,7 +414,10 @@ pub fn TypeHooks(comptime Source: type) type {
         /// the STable without REPR data and no block behind (OB36: the
         /// block used to be allocated first). Any `unsigned` that is not 0
         /// is read as 1, as `compose` stores it. Unlike `compose` this
-        /// accepts no C type code (D7).
+        /// accepts no C type code (D7). The type then counts as composed
+        /// and as used: the compose that settled the two is not in the
+        /// data, and the data may hold objects of the type that have not
+        /// been asked for yet.
         pub fn deserializeReprData(tc: Tc, st: St, reader: Reader) callconv(.c) void {
             const read_bits = c.MVM_serialization_read_int(tc, reader);
             const read_is_unsigned = c.MVM_serialization_read_int(tc, reader);
@@ -425,6 +429,9 @@ pub fn TypeHooks(comptime Source: type) type {
             repr_data.bits = @intCast(read_bits);
             repr_data.is_unsigned = @intFromBool(read_is_unsigned != 0);
             makeStorageSpec(repr_data.bits, repr_data.is_unsigned, &repr_data.storage_spec);
+
+            repr_data.composed = 1;
+            shared.noteTypeUsed(st);
 
             st.*.REPR_data = repr_data;
         }
@@ -483,10 +490,13 @@ pub fn Repr(comptime Source: type) type {
             // `&table`, the address of a container-level constant (see
             // ../VMArray.zig).
             pub const type_object_for = shared.typeObjectFor(&table, Instance, Hooks.newReprData);
-            /// The C function itself: serialization.c allocates boot int
-            /// boxes with it directly, which is right only while this slot
-            /// is that function and `initialize` is null.
-            pub const allocate = &c.MVM_gc_allocate_object;
+            /// Notes that the type has an object, then the collector's
+            /// function. serialization.c allocates boxes of BOOTInt with
+            /// the collector's function directly and relies on
+            /// `initialize` being null; it skips the note, which BOOTInt
+            /// does not need (the int cache is filled through this slot
+            /// when the VM starts).
+            pub const allocate = shared.allocate;
             pub const copy_to = copyTo;
             pub const box_funcs = struct {
                 pub const set_int = setter(.signed);
@@ -549,6 +559,10 @@ fn boxRewrite(comptime signedness: Signedness, tc: Tc, st: St, graph: shared.Gra
         const orig_operands = ins.*.operands;
 
         c.MVM_spesh_graph_add_comment(tc, graph, ins, "box_" ++ letter ++ " into a %s", c.MVM_6model_get_stable_debug_name(tc, st));
+
+        // The instruction allocates without calling `allocate`, with the
+        // width baked in: the type counts as used from here on.
+        shared.noteTypeUsed(st);
 
         ins.*.info = c.MVM_op_get_op(if (int_cache_type_index < 0) fastbox_op else fastbox_int_cache_op);
         ins.*.operands = @ptrCast(@alignCast(c.MVM_spesh_alloc(tc, graph, 6 * @sizeOf(c.MVMSpeshOperand))));

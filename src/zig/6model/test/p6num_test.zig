@@ -239,6 +239,7 @@ extern fn moar_probe_sizeof_p6num_repr_data() usize;
 extern fn moar_probe_offsetof_p6num_body_value() usize;
 extern fn moar_probe_offsetof_p6num_repr_data_bits() usize;
 extern fn moar_probe_offsetof_p6num_repr_data_storage_spec() usize;
+extern fn moar_probe_offsetof_p6num_repr_data_composed() usize;
 extern fn moar_probe_alignof_num(bits: c_int) usize;
 
 test "translate-c's P6num structs have the C compiler's layout" {
@@ -248,6 +249,7 @@ test "translate-c's P6num structs have the C compiler's layout" {
     try expectEqual(moar_probe_offsetof_p6num_body_value(), @as(usize, @intCast(shared.valueOffset(c.MVMP6num))));
     try expectEqual(moar_probe_offsetof_p6num_repr_data_bits(), @offsetOf(ReprData, "bits"));
     try expectEqual(moar_probe_offsetof_p6num_repr_data_storage_spec(), @offsetOf(ReprData, "storage_spec"));
+    try expectEqual(moar_probe_offsetof_p6num_repr_data_composed(), @offsetOf(ReprData, "composed"));
     // The alignments `mk_storage_spec` writes into a spec (the C's ALIGNOF).
     inline for (num.stored_widths) |width|
         try expectEqual(moar_probe_alignof_num(width.bits), @alignOf(width.Member()));
@@ -708,6 +710,67 @@ test "the Zig table's allocate slot marks the type: its first compose to another
     const result = try childRun(composeAfterOwnAllocateInChild, .{tc});
     try result.expectThrew("MVMP6num: Type <anon> is already composed with another width");
     try result.expectHas(state_64);
+}
+
+test "the type's used byte and the REPR data's composed byte are set where the type is used and composed" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    // A new type, of the library and of the Zig table: neither.
+    const library_type = newNumType(tc);
+    try expectEqual(@as(u8, 0), library_type.st.*.type_has_been_used);
+    try expectEqual(@as(u8, 0), reprDataOf(library_type).composed);
+    const zig_type: *Object = test_table.type_object_for.?(tc, null);
+    defer {
+        test_table.gc_free_repr_data.?(tc, zig_type.st);
+        zig_type.st.*.REPR_data = null;
+    }
+    try expectEqual(@as(u8, 0), zig_type.st.*.type_has_been_used);
+    try expectEqual(@as(u8, 0), reprDataOf(zig_type).composed);
+
+    // A compose without the key composes nothing; one with it does, on
+    // either side (also when it has no `bits`), and does not use the type.
+    const empty_info = c.MVM_repr_alloc_init(tc, tc.instance.*.boot_types.BOOTHash);
+    c.MVM_repr_compose(tc, library_type, empty_info);
+    num.compose(tc, zig_type.st, empty_info);
+    try expectEqual(@as(u8, 0), reprDataOf(library_type).composed);
+    try expectEqual(@as(u8, 0), reprDataOf(zig_type).composed);
+    c.MVM_repr_compose(tc, library_type, floatInfo(tc, null));
+    num.compose(tc, zig_type.st, floatInfo(tc, 64));
+    try expectEqual(@as(u8, 1), reprDataOf(library_type).composed);
+    try expectEqual(@as(u8, 1), reprDataOf(zig_type).composed);
+    try expectEqual(@as(u8, 0), library_type.st.*.type_has_been_used);
+    try expectEqual(@as(u8, 0), zig_type.st.*.type_has_been_used);
+
+    // An allocation through the slot uses the type.
+    _ = c.MVM_repr_alloc_init(tc, library_type);
+    _ = test_table.allocate.?(tc, zig_type.st);
+    try expectEqual(@as(u8, 1), library_type.st.*.type_has_been_used);
+    try expectEqual(@as(u8, 1), zig_type.st.*.type_has_been_used);
+    // On a stub STable too (no REPR data yet: the deserializer allocates
+    // objects before it reads their type's REPR data).
+    var stub_st = std.mem.zeroes(c.MVMSTable);
+    stub_st.size = @sizeOf(c.MVMP6num);
+    _ = test_table.allocate.?(tc, &stub_st);
+    try expectEqual(@as(u8, 1), stub_st.type_has_been_used);
+
+    // REPR data that was read is composed, and its type used.
+    var blob: GrowBuffer = undefined;
+    blob.init();
+    defer blob.deinit();
+    c.MVM_serialization_write_int(tc, &blob.writer, 32);
+    inline for (.{ test_table, libraryOps(tc) }) |repr_ops| {
+        var one_buffer: OneBuffer = undefined;
+        one_buffer.init(blob.written());
+        var read_st = std.mem.zeroes(c.MVMSTable);
+        repr_ops.*.deserialize_repr_data.?(tc, &read_st, &one_buffer.reader);
+        defer repr_ops.*.gc_free_repr_data.?(tc, &read_st);
+        try expectEqual(@as(u8, 1), read_st.type_has_been_used);
+        try expectEqual(@as(u8, 1), @as(*const ReprData, @ptrCast(@alignCast(read_st.REPR_data.?))).composed);
+    }
 }
 
 // ---- REPR data and the allocator ---------------------------------------------
