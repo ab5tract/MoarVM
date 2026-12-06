@@ -20,7 +20,7 @@
 //! | `storageSpecGetter` | `c.MVMP6intREPRData`, its default spec | `c.MVMP6numREPRData`, its default spec | not used (one static spec) |
 //! | `byWidth` | its stored widths: 64, 32, 16, otherwise 8 bits | its stored widths: 32, otherwise 64 bits | not used |
 //! | `bitsOfCTypeCode` | the eight integer C type codes | the three num C type codes | not used |
-//! | `isOneOf`, `integer_widths` | in `compose` and `deserialize_repr_data` | in `deserialize_repr_data` (C4); `compose` with its own list | not used |
+//! | `isOneOf` | with `integer_widths`, in `compose` and `deserialize_repr_data` | with its own two widths, in `compose` and `deserialize_repr_data` | not used |
 //! | `boxDeserializer`, `boxSerializer` | the int reader and writer, its signed setter and getter | the num reader and writer, `set_num`, `get_num` | not used (it stores through the write barrier itself) |
 //! | `valueAt` | its union | its union | its string pointer |
 //! | `reprDataOf` | `c.MVMP6intREPRData` | `c.MVMP6numREPRData` | not used |
@@ -277,9 +277,8 @@ pub inline fn bitsOfCTypeCode(comptime c_type_codes: anytype, bits: c.MVMint64) 
     return bits;
 }
 
-/// The widths P6int's `compose` and the `deserialize_repr_data` of P6int
-/// and of P6num accept (P6int.c `width_is_supported`; P6num's deserializer
-/// has the integer list too, C4).
+/// The widths P6int's `compose` and `deserialize_repr_data` accept (P6int.c
+/// `width_is_supported`). P6num has its own two (num.zig).
 pub const integer_widths = [_]c.MVMint64{ 1, 2, 4, 8, 16, 32, 64 };
 
 /// Whether `bits` is one of `accepted`: the comparison chain the C writes

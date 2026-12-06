@@ -229,19 +229,16 @@ const c_type_codes = .{
     .{ c.MVM_P6NUM_C_TYPE_LONGDOUBLE, c_longdouble },
 };
 
-/// The widths `compose` accepts (P6num.c `compose`). The deserializer's
-/// list is another: `shared.integer_widths` (C4).
-const composable_widths = [_]c.MVMint64{ 32, 64 };
+/// The widths a P6num type can have (P6num.c `width_is_supported`):
+/// `compose` and `deserialize_repr_data` accept these and no other. (Until
+/// the ported-bugs interlude the deserializer accepted P6int's seven:
+/// p6-differences.md C4.)
+const supported_widths = [_]c.MVMint64{ 32, 64 };
 
-/// The format of `compose`'s throw for a refused width; it passes the
-/// 64-bit integer it was given (for a C type code, the width it stands
-/// for).
-const unsupported_num_size_format = "MVMP6num: Unsupported num size (%" ++ c.PRId64 ++ "bit)";
-
-/// The format of `deserialize_repr_data`'s throw: another text than
-/// `compose`'s, "int size", as the C has it (C4). It passes the 64-bit
-/// integer that was read.
-const unsupported_int_size_format = "MVMP6num: Unsupported int size (%" ++ c.PRId64 ++ "bit)";
+/// The format of both width checks' throw; `compose` and
+/// `deserialize_repr_data` pass the 64-bit integer they were given or read
+/// (for a C type code, the width it stands for).
+const unsupported_size_format = "MVMP6num: Unsupported num size (%" ++ c.PRId64 ++ "bit)";
 
 /// `compose` (P6num.c `compose`): reads `{ float => { bits } }` and, when
 /// the read and the check have passed, stores the width and makes the
@@ -267,8 +264,8 @@ pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
     if (c.MVM_is_null(tc, bits_object) != 0) return;
 
     const new_bits = shared.bitsOfCTypeCode(c_type_codes, c.MVM_repr_get_int(tc, bits_object));
-    if (!shared.isOneOf(&composable_widths, new_bits))
-        c.MVM_exception_throw_adhoc(tc, unsupported_num_size_format, new_bits);
+    if (!shared.isOneOf(&supported_widths, new_bits))
+        c.MVM_exception_throw_adhoc(tc, unsupported_size_format, new_bits);
 
     repr_data.*.bits = @intCast(new_bits);
     makeStorageSpec(repr_data.*.bits, &repr_data.*.storage_spec);
@@ -320,16 +317,14 @@ pub fn TypeHooks(comptime Source: type) type {
         /// 64-bit integer that was written and checked, and only then is
         /// the REPR data allocated and filled, with the spec made. The read
         /// throws when the data ends early and the check throws for a
-        /// width that is not accepted; either leaves the STable without
-        /// REPR data and no block behind (OB36: the block used to be
-        /// allocated first). The check is against the integer widths, 1 to
-        /// 64, and its message says "int size", though `compose` accepts
-        /// only 32 and 64 and says "num size" (C4).
+        /// width no type can have, with `compose`'s list and message;
+        /// either leaves the STable without REPR data and no block behind
+        /// (OB36: the block used to be allocated first).
         pub fn deserializeReprData(tc: Tc, st: St, reader: Reader) callconv(.c) void {
             const read_bits = c.MVM_serialization_read_int(tc, reader);
 
-            if (!shared.isOneOf(&shared.integer_widths, read_bits))
-                c.MVM_exception_throw_adhoc(tc, unsupported_int_size_format, read_bits);
+            if (!shared.isOneOf(&supported_widths, read_bits))
+                c.MVM_exception_throw_adhoc(tc, unsupported_size_format, read_bits);
 
             const repr_data = Data.create();
             repr_data.bits = @intCast(read_bits);
