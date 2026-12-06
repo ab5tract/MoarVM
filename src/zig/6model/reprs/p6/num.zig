@@ -107,9 +107,11 @@ pub const stored_widths = [_]Width{
 };
 
 /// Which `bits` is stored in which width, for `shared.byWidth`: 32 in its
-/// own, and every other value in 64 bits, the C's `default:` arm. That
-/// covers 64 and also a width a failed compose left in the REPR data or the
-/// deserializer accepted (16, 8, 1, 0, 128, a negative number: C4, D1).
+/// own, and every other value in 64 bits, the C's `default:` arm. Since the
+/// ported-bugs interlude the only other value a type can hold is 64: compose
+/// and the deserializer check a width before they store it (until then the
+/// arm also took what a failed compose left or the deserializer accepted:
+/// 16, 8, 1, 0, 128, a negative number; C4, D1).
 pub const storage = .{
     .exact = stored_widths[1..2],
     .otherwise = stored_widths[0],
@@ -155,7 +157,7 @@ fn alignArm(comptime width: Width) c.MVMuint16 {
     return @alignOf(width.Member());
 }
 
-/// `set_num` (P6num.c 49-55): stores `value` in the width the type's `bits`
+/// `set_num` (P6num.c 57-63): stores `value` in the width the type's `bits`
 /// chooses (`storage`). It expands to
 ///
 /// ```zig
@@ -169,7 +171,7 @@ pub fn setNum(tc: Tc, st: St, root: Obj, data: ?*anyopaque, value: c.MVMnum64) c
     shared.byWidth(void, storage, shared.reprDataOf(ReprData, st).*.bits, storeArm, .{ data, value });
 }
 
-/// `get_num` (P6num.c 57-63): reads the width the type's `bits` chooses, as
+/// `get_num` (P6num.c 65-71): reads the width the type's `bits` chooses, as
 /// a num64. It expands as `setNum` does, with `loadArm` in the arms.
 pub fn getNum(tc: Tc, st: St, root: Obj, data: ?*anyopaque) callconv(.c) c.MVMnum64 {
     _ = tc;
@@ -177,7 +179,7 @@ pub fn getNum(tc: Tc, st: St, root: Obj, data: ?*anyopaque) callconv(.c) c.MVMnu
     return shared.byWidth(c.MVMnum64, storage, shared.reprDataOf(ReprData, st).*.bits, loadArm, .{data});
 }
 
-/// `copy_to` (P6num.c 39-47): the value in the width the type's `bits`
+/// `copy_to` (P6num.c 47-55): the value in the width the type's `bits`
 /// chooses, from `source` to `destination`. The destination's bytes past
 /// the width are left as they are.
 pub fn copyTo(tc: Tc, st: St, source: ?*anyopaque, destination_root: Obj, destination: ?*anyopaque) callconv(.c) void {
@@ -292,21 +294,21 @@ pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
 
 // ---- serialization ---------------------------------------------------------------
 
-/// `deserialize_stable_size` (P6num.c 115-117): `st->size =
+/// `deserialize_stable_size` (P6num.c 151-153): `st->size =
 /// sizeof(MVMP6num)`.
 pub const deserializeStableSize = shared.deserializeStableSize(Instance);
 
-/// `serialize_repr_data` (P6num.c 120-123): the width, as the 16-bit value
+/// `serialize_repr_data` (P6num.c 156-159): the width, as the 16-bit value
 /// the REPR data holds.
 pub fn serializeReprData(tc: Tc, st: St, writer: Writer) callconv(.c) void {
     c.MVM_serialization_write_int(tc, writer, shared.reprDataOf(ReprData, st).*.bits);
 }
 
-/// `deserialize` (P6num.c 144-147): the num64 read is stored by `set_num`,
+/// `deserialize` (P6num.c 184-187): the num64 read is stored by `set_num`,
 /// so rounded to a num32 for a 32-bit type.
 pub const deserialize = shared.boxDeserializer(c.MVM_serialization_read_num, setNum);
 
-/// `serialize` (P6num.c 149-151): what `get_num` reads is written, as a
+/// `serialize` (P6num.c 189-191): what `get_num` reads is written, as a
 /// num64 whatever the type's width.
 pub const serialize = shared.boxSerializer(c.MVM_serialization_write_num, getNum);
 
@@ -323,7 +325,7 @@ pub fn TypeHooks(comptime Source: type) type {
     return struct {
         const Data = shared.ReprDataStore(Source, ReprData);
 
-        /// The REPR data of a new type (P6num.c 26-29): 64 bits, with the
+        /// The REPR data of a new type (P6num.c 26-30): 64 bits, with the
         /// spec made.
         pub fn newReprData() *ReprData {
             const repr_data = Data.create();
@@ -359,14 +361,14 @@ pub fn TypeHooks(comptime Source: type) type {
             st.*.REPR_data = repr_data;
         }
 
-        /// `gc_free_repr_data` (P6num.c 66-68).
+        /// `gc_free_repr_data` (P6num.c 74-76).
         pub const gcFreeReprData = Data.gcFreeReprData;
     };
 }
 
 // ---- the specializer ---------------------------------------------------------------
 
-/// The REPR's `spesh` (P6num.c 153-202), each rewrite with P6num's own
+/// The REPR's `spesh` (P6num.c 193-248), each rewrite with P6num's own
 /// condition (D8):
 ///
 /// - `box_n` into a type of 64 bits without a finalizer becomes

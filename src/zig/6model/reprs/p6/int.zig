@@ -132,8 +132,10 @@ pub const stored_widths = [_]Width{
 
 /// Which `bits` is stored in which width, for `shared.byWidth`: 64, 32 and
 /// 16 in their own, and every other value in 8 bits, the C's `default:`
-/// arm. That covers the legal 8, 4, 2 and 1 and also a width a failed
-/// compose left in the REPR data (3, 128, 0, a negative number: D1, D4).
+/// arm. That is the legal 8, 4, 2 and 1 and nothing else: since the
+/// ported-bugs interlude compose and the deserializer check a width before
+/// they store it (until then the arm also took what a failed compose left:
+/// 3, 128, 0, a negative number; D1, D4).
 /// A type of 1, 2 or 4 bits is stored in the same way as one of 8 bits: the
 /// value's low eight bits go into the byte and nothing masks them to the
 /// type's width, so `set_int` of 3 on a 1-bit type keeps 3 and `get_int`
@@ -199,8 +201,8 @@ fn alignArm(comptime width: Width) c.MVMuint16 {
     return @alignOf(width.Member(.signed));
 }
 
-/// `set_int` (`.signed`, exported as `MVMP6int_set_int`, P6int.c 79-87) and
-/// `set_uint` (`.unsigned`, P6int.c 59-67): one function per signedness
+/// `set_int` (`.signed`, exported as `MVMP6int_set_int`, P6int.c 87-95) and
+/// `set_uint` (`.unsigned`, P6int.c 67-75): one function per signedness
 /// that stores `value` in the width the type's `bits` chooses (`storage`),
 /// through the member of that signedness. The type's own signedness plays
 /// no part: an unsigned type's value written by `set_int` has the same
@@ -229,8 +231,8 @@ pub fn setter(comptime signedness: Signedness) fn (Tc, St, Obj, ?*anyopaque, Wid
     }.set;
 }
 
-/// `get_int` (`.signed`, exported as `MVMP6int_get_int`, P6int.c 89-97) and
-/// `get_uint` (`.unsigned`, P6int.c 69-77): one function per signedness
+/// `get_int` (`.signed`, exported as `MVMP6int_get_int`, P6int.c 97-105) and
+/// `get_uint` (`.unsigned`, P6int.c 77-85): one function per signedness
 /// that reads the width the type's `bits` chooses, sign-extended by
 /// `get_int` and zero-extended by `get_uint` whatever the type's own
 /// signedness (D2). It expands as `setter` does, with `loadArm` in the
@@ -246,7 +248,7 @@ pub fn getter(comptime signedness: Signedness) fn (Tc, St, Obj, ?*anyopaque) cal
     }.get;
 }
 
-/// `copy_to` (P6int.c 47-57): the value in the width the type's `bits`
+/// `copy_to` (P6int.c 55-65): the value in the width the type's `bits`
 /// chooses, from `source` to `destination`. The destination's bytes past
 /// the width are left as they are.
 pub fn copyTo(tc: Tc, st: St, source: ?*anyopaque, destination_root: Obj, destination: ?*anyopaque) callconv(.c) void {
@@ -295,7 +297,7 @@ pub const getStorageSpec = shared.storageSpecGetter(ReprData, &default_storage_s
 
 // ---- compose ---------------------------------------------------------------------
 
-/// The C type codes `compose` accepts for `bits` (P6int.h, P6int.c 139-152)
+/// The C type codes `compose` accepts for `bits` (P6int.h, P6int.c 170-183)
 /// and the C type each stands for, for `shared.bitsOfCTypeCode`: the width
 /// is that type's on the build's platform. The bool code is the size of
 /// `MVM_BOOL` where the configuration defines it and of `char` where not.
@@ -378,7 +380,7 @@ pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
 
 // ---- serialization ---------------------------------------------------------------
 
-/// `deserialize_stable_size` (P6int.c 170-172): `st->size =
+/// `deserialize_stable_size` (P6int.c 209-211): `st->size =
 /// sizeof(MVMP6int)`.
 pub const deserializeStableSize = shared.deserializeStableSize(Instance);
 
@@ -390,11 +392,11 @@ pub fn serializeReprData(tc: Tc, st: St, writer: Writer) callconv(.c) void {
     c.MVM_serialization_write_int(tc, writer, repr_data.*.is_unsigned);
 }
 
-/// `deserialize` (P6int.c 201-203): the integer read is stored by
+/// `deserialize` (P6int.c 246-248): the integer read is stored by
 /// `set_int`, so narrowed to the type's width.
 pub const deserialize = shared.boxDeserializer(c.MVM_serialization_read_int, setter(.signed));
 
-/// `serialize` (P6int.c 205-207): what `get_int` reads is written, the
+/// `serialize` (P6int.c 250-252): what `get_int` reads is written, the
 /// value sign-extended from the type's width, for an unsigned type too
 /// (D2).
 pub const serialize = shared.boxSerializer(c.MVM_serialization_write_int, getter(.signed));
@@ -412,7 +414,7 @@ pub fn TypeHooks(comptime Source: type) type {
     return struct {
         const Data = shared.ReprDataStore(Source, ReprData);
 
-        /// The REPR data of a new type (P6int.c 32-36): 64 bits, signed,
+        /// The REPR data of a new type (P6int.c 32-37): 64 bits, signed,
         /// with the spec made.
         pub fn newReprData() *ReprData {
             const repr_data = Data.create();
@@ -453,7 +455,7 @@ pub fn TypeHooks(comptime Source: type) type {
             st.*.REPR_data = repr_data;
         }
 
-        /// `gc_free_repr_data` (P6int.c 104-106).
+        /// `gc_free_repr_data` (P6int.c 112-114).
         pub const gcFreeReprData = Data.gcFreeReprData;
     };
 }
@@ -542,7 +544,7 @@ pub fn Repr(comptime Source: type) type {
 // ---- the specializer ---------------------------------------------------------------
 
 /// The box rewrite, one body for `box_i` (`.signed`) and `box_u`
-/// (`.unsigned`) (P6int.c 212-237 and 238-263, the same text but for the
+/// (`.unsigned`) (P6int.c 257-285 and 286-313, the same text but for the
 /// letter). For a 64-bit type without a finalizer the instruction becomes
 ///
 ///     sp_fastbox_i target, sizeof(MVMP6int), <spesh slot of the STable>,
@@ -555,8 +557,8 @@ pub fn Repr(comptime Source: type) type {
 /// name>" ("box_u into a ..."). The type register's use by the instruction
 /// is deleted and the target is known to be a concrete object of the type.
 /// The calls are in the C's order, so the spesh slot gets the same number.
-/// Every other type is left alone: 32, 16 and 8 bits and below, a width a
-/// failed compose left, and a 64-bit type with a finalizer (D8).
+/// Every other type is left alone: 32, 16 and 8 bits and below, and a
+/// 64-bit type with a finalizer (D8).
 ///
 /// The size operand is `st->size` narrowed to the 16-bit literal, as the C
 /// stores it; the sixth operand is written for both forms, as the C writes
@@ -597,10 +599,9 @@ fn boxRewrite(comptime signedness: Signedness, tc: Tc, st: St, graph: shared.Gra
 
 /// The `sp_get_*` instruction that reads a box of exactly `bits` bits for
 /// `signedness`, or null when no stored width has that many (P6int.c
-/// 266-270 and 289-293). Unlike the box functions this goes by the exact
-/// width: 8 bits has its instruction, while 4, 2 and 1 bits and a width a
-/// failed compose left have none, although all of them are stored as one
-/// byte (D8). For `.signed` it expands to
+/// 316-320 and 339-343). Unlike the box functions this goes by the exact
+/// width: 8 bits has its instruction, while 4, 2 and 1 bits have none,
+/// although they are stored as one byte (D8). For `.signed` it expands to
 ///
 /// ```zig
 /// if (bits == 64) return c.MVM_OP_sp_get_i64;
@@ -617,8 +618,8 @@ inline fn directReadOpFor(comptime signedness: Signedness, bits: c.MVMint16) ?c.
 }
 
 /// The unbox rewrite, one body for `unbox_i` and `decont_i` (`.signed`)
-/// and for `unbox_u` and `decont_u` (`.unsigned`) (P6int.c 264-286 and
-/// 287-309): a type of exactly 64, 32, 16 or 8 bits gets
+/// and for `unbox_u` and `decont_u` (`.unsigned`) (P6int.c 314-336 and
+/// 337-359): a type of exactly 64, 32, 16 or 8 bits gets
 /// `shared.lowerToDirectRead` with the `sp_get_*` of its width and that
 /// signedness; every other type is left alone. A finalizer does not
 /// matter here.
@@ -627,7 +628,7 @@ fn unboxRewrite(comptime signedness: Signedness, tc: Tc, st: St, graph: shared.G
         shared.lowerToDirectRead(Instance, tc, st, graph, ins, direct_read_op);
 }
 
-/// The REPR's `spesh` (P6int.c 209-311): `box_i` and `box_u` go to
+/// The REPR's `spesh` (P6int.c 254-361): `box_i` and `box_u` go to
 /// `boxRewrite`, `unbox_i`, `decont_i`, `unbox_u` and `decont_u` to
 /// `unboxRewrite`, each with the signedness of the instruction, not of the
 /// type; every other instruction is left as it is.

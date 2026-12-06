@@ -86,7 +86,7 @@ pub fn valueOffset(comptime Instance: type) c.MVMint16 {
 // ---- type_object_for and deserialize_stable_size -------------------------------
 
 /// The `type_object_for` function of the REPR whose table is `this_repr`
-/// and whose object struct is `Instance` (P6int.c 27-44, P6num.c 21-36,
+/// and whose object struct is `Instance` (P6int.c 27-45, P6num.c 21-37,
 /// P6str.c 8-18). It generates one function per REPR, which does what the
 /// three C functions do in the same order: a new STable for `this_repr` and
 /// the meta-object, rooted while the type object is allocated and, where
@@ -197,7 +197,7 @@ pub fn allocate(tc: Tc, st: St) callconv(.c) Obj {
 }
 
 /// The `deserialize_stable_size` function of the REPR whose object struct
-/// is `Instance` (P6int.c 170-172, P6num.c 115-117, P6str.c 59-61): one
+/// is `Instance` (P6int.c 209-211, P6num.c 151-153, P6str.c 59-61): one
 /// function per REPR that stores `sizeof(Instance)` in `st->size`.
 pub fn deserializeStableSize(comptime Instance: type) fn (Tc, St, Reader) callconv(.c) void {
     return struct {
@@ -232,7 +232,7 @@ pub fn ReprDataStore(comptime Source: type, comptime Data: type) type {
             Source.get().destroy(repr_data);
         }
 
-        /// `gc_free_repr_data` (P6int.c 104-106, P6num.c 66-68): frees the
+        /// `gc_free_repr_data` (P6int.c 112-114, P6num.c 74-76): frees the
         /// STable's REPR data. An STable that has none (a stub whose
         /// `deserialize_repr_data` threw or never ran) is left alone, as
         /// the C's `MVM_free(NULL)` does nothing.
@@ -356,7 +356,7 @@ pub inline fn isOneOf(comptime accepted: []const c.MVMint64, bits: c.MVMint64) b
 
 /// The `deserialize` function of a REPR that reads its value with
 /// `read_value` and stores it with its own box setter `set_value` (P6int.c
-/// 201-203, P6num.c 144-147): one function per REPR,
+/// 246-248, P6num.c 184-187): one function per REPR,
 /// `set_value(tc, st, root, data, read_value(tc, reader))`. P6int passes
 /// `c.MVM_serialization_read_int` and its signed setter, P6num
 /// `c.MVM_serialization_read_num` and `set_num`.
@@ -372,7 +372,7 @@ pub fn boxDeserializer(
 }
 
 /// The `serialize` function of a REPR that writes with `write_value` what
-/// its own box getter `get_value` reads (P6int.c 205-207, P6num.c 149-151):
+/// its own box getter `get_value` reads (P6int.c 250-252, P6num.c 189-191):
 /// one function per REPR, `write_value(tc, writer, get_value(tc, st, NULL,
 /// data))`. The getter is called with a NULL root, as the C calls it
 /// (p6-differences.md C7); no getter of the family uses its root.
@@ -389,8 +389,8 @@ pub fn boxSerializer(
 
 // ---- the specializer ---------------------------------------------------------
 
-/// The unbox rewrite of all three REPRs (P6int.c 271-283 and 294-306,
-/// P6num.c 187-198, P6str.c 104-114): turns `unbox_*` or `decont_*` of an
+/// The unbox rewrite of all three REPRs (P6int.c 321-333 and 344-356,
+/// P6num.c 233-244, P6str.c 104-114): turns `unbox_*` or `decont_*` of an
 /// object whose type is known into a direct read of the value,
 ///
 ///     <direct_read_op> target, object, offsetof(Instance, body.value)
@@ -419,7 +419,7 @@ pub inline fn lowerToDirectRead(
     ins.*.operands[2].lit_i16 = comptime valueOffset(Instance);
 }
 
-/// The box rewrite of P6num and P6str (P6num.c 158-180, P6str.c 76-98, the
+/// The box rewrite of P6num and P6str (P6num.c 198-226, P6str.c 76-98, the
 /// same text but for the bind instruction and the object struct): turns
 /// `box_n` or `box_s` into a type that is known into an allocation and a
 /// store,

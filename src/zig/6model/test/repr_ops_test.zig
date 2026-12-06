@@ -452,7 +452,7 @@ fn tSpesh(_: Tc, _: St, _: [*c]c.MVMSpeshGraph, _: [*c]c.MVMSpeshBB, _: [*c]c.MV
 fn tGcMark(_: Tc, _: St, _: ?*anyopaque, _: [*c]c.MVMGCWorklist) callconv(.c) void {}
 fn tGcFree(_: Tc, _: Obj) callconv(.c) void {}
 
-/// P6int as `repr.Ops` would read it (P6int.c:317-355).
+/// P6int as `repr.Ops` would read it (P6int.c:367-409).
 const P6int = struct {
     pub const name = "P6int";
     pub const ID = c.MVM_REPR_ID_P6int;
