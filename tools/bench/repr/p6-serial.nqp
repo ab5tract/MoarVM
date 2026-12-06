@@ -6,7 +6,10 @@
 #   int.<i|u><bits>    a P6int type of every width (1, 2, 4, 8, 16, 32, 64),
 #                      signed and unsigned;
 #   int.unsigned2, int.unsigned256, int.narrowed65544
-#                      P6int types whose compose arguments were narrowed;
+#                      P6int types whose compose arguments were narrowed
+#                      until the ported-bugs interlude: an `unsigned` of 2
+#                      or 256 is now stored as 1, and a width of 65544 bits
+#                      is refused, so that case cannot be built;
 #   num.n32, num.n64   the two P6num widths;
 #   str.own            a P6str type;
 #   nqp.types          boxes of nqp's own int, num and str (their types live
@@ -19,10 +22,27 @@
 #                      kind (the three REPRs then serialize a body that lies
 #                      inside another object);
 #   int.failed<N>, num.failed<N>
-#                      types a failed compose left at a width compose
-#                      rejects. Reading them back reaches the two throws of
-#                      the deserializers; P6num's accepts 1, 2, 4, 8 and 16
-#                      (each is a case).
+#                      types on which a compose to a width compose rejects
+#                      failed. Until the ported-bugs interlude such a compose
+#                      left the rejected width in the type, and reading the
+#                      type back reached the throws of the deserializers
+#                      (P6num's accepted 1, 2, 4, 8 and 16); now the type
+#                      keeps the width it had, and these are types of that
+#                      width;
+#   int.crafted.<N>, int.crafted.unsigned.<N>, num.crafted.<N>
+#                      (added by the ported-bugs interlude) a written type
+#                      whose REPR data is replaced in the blob by a width,
+#                      or an `unsigned`, that no compose stores any more:
+#                      the only way left to the deserializers' checks. A
+#                      width a type cannot have is refused with the value in
+#                      the message, P6num's with "num size" and for every
+#                      width but 32 and 64; an `unsigned` other than 0 is
+#                      read as 1;
+#   int.recomposed.after.read
+#                      (added by the ported-bugs interlude) a 16-bit unsigned
+#                      type that is composed to 8 bits after it was read:
+#                      refused, a type read from a blob counts as composed
+#                      and as used.
 #
 # Without arguments it prints, per case,
 #     <case>.blob: <the serialized bytes as hex>
@@ -246,10 +266,18 @@ sub collect_and_overwrite() {
     nqp::force_gc();
 }
 
+# What a case does with its context after it was read and described, by
+# case name; a throw there is the case's line (DIED and the message).
+my %after_read;
+nqp::bindkey(%after_read, 'int.recomposed.after.read', -> $context {
+    nqp::composetype(nqp::scgetobj($context, 0), nqp::hash('integer', nqp::hash('bits', 8)));
+    ' then composed to 8 bits: ' ~ spec_of(nqp::scgetobj($context, 0))
+});
+
 # Deserializes one case into a context with the given handle and describes
 # what it holds, after every object was asked for and the collector has run
 # (see the header).
-sub read_case(str $handle, str $hex, @string_heap) {
+sub read_case(str $case, str $handle, str $hex, @string_heap) {
     my $result;
     try {
         my $context := nqp::createsc($handle);
@@ -262,9 +290,17 @@ sub read_case(str $handle, str $hex, @string_heap) {
         }
         collect_and_overwrite();
         $result := describe_context($context);
+        if nqp::existskey(%after_read, $case) { $result := $result ~ nqp::atkey(%after_read, $case)($context) }
         CATCH { $result := 'DIED ' ~ nqp::getmessage($!) }
     }
     $result
+}
+
+sub joined(@first_bytes, @second_bytes) {
+    my @bytes := nqp::list_i();
+    for @first_bytes -> $byte { nqp::push_i(@bytes, $byte) }
+    for @second_bytes -> $byte { nqp::push_i(@bytes, $byte) }
+    @bytes
 }
 
 sub string_heap_line(@string_heap) {
@@ -292,9 +328,67 @@ sub string_heap_from(str $line) {
 
 # ------------------------------------------------------------------ the cases
 
+# The bytes MVM_serialization_write_int writes for a value whose magnitude
+# is below 2**19: one byte for -1 to 126, else a byte with the count of the
+# bytes that follow and the value's top four bits, then the low bytes.
+sub varint_bytes(int $value) {
+    if $value >= -1 && $value <= 126 { return nqp::list_i(128 + $value + 1) }
+    my int $magnitude := $value < 0 ?? -$value - 1 !! $value;
+    my int $low_byte_count := $magnitude <= 0x7FF ?? 1 !! 2;
+    my @bytes := nqp::list_i(nqp::bitor_i(nqp::bitshiftl_i($low_byte_count, 4), nqp::bitand_i(nqp::bitshiftr_i($value, 8 * $low_byte_count), 15)));
+    nqp::push_i(@bytes, nqp::bitand_i($value, 255));
+    nqp::push_i(@bytes, nqp::bitand_i(nqp::bitshiftr_i($value, 8), 255)) if $low_byte_count == 2;
+    @bytes
+}
+sub read_u32($bytes, int $at) {
+    nqp::atpos_i($bytes, $at) + nqp::atpos_i($bytes, $at + 1) * 256 + nqp::atpos_i($bytes, $at + 2) * 65536 + nqp::atpos_i($bytes, $at + 3) * 16777216
+}
+sub write_u32($bytes, int $at, int $value) {
+    nqp::bindpos_i($bytes, $at, nqp::bitand_i($value, 255));
+    nqp::bindpos_i($bytes, $at + 1, nqp::bitand_i(nqp::bitshiftr_i($value, 8), 255));
+    nqp::bindpos_i($bytes, $at + 2, nqp::bitand_i(nqp::bitshiftr_i($value, 16), 255));
+    nqp::bindpos_i($bytes, $at + 3, nqp::bitand_i(nqp::bitshiftr_i($value, 24), 255));
+}
+# A copy of $blob in which the $old_length bytes of the REPR data of the
+# context's first STable (the type's: the type is the context's first object,
+# so its STable is the first the writer meets) are replaced by
+# @repr_data_bytes. What follows moves: the offsets of the other STables'
+# rows that lie behind it and the seven header fields that locate the
+# sections after the STable data. (As traces/llm/bench/ob-repro/
+# PB-A-compose-width.nqp crafts its blobs.)
+sub with_repr_data($blob, int $old_length, @repr_data_bytes) {
+    my int $stables_table := read_u32($blob, 12);
+    my int $stable_count := read_u32($blob, 16);
+    my int $repr_data_offset := read_u32($blob, $stables_table + 8);
+    my int $repr_data_at := read_u32($blob, 20) + $repr_data_offset;
+    my $crafted := nqp::create($bytes_type);
+    my int $index := 0;
+    while $index < $repr_data_at { nqp::push_i($crafted, nqp::atpos_i($blob, $index)); $index++ }
+    for @repr_data_bytes -> $byte { nqp::push_i($crafted, $byte) }
+    $index := $repr_data_at + $old_length;
+    my int $blob_size := nqp::elems($blob);
+    while $index < $blob_size { nqp::push_i($crafted, nqp::atpos_i($blob, $index)); $index++ }
+    my int $moved_by := nqp::elems(@repr_data_bytes) - $old_length;
+    my int $row := 0;
+    while $row < $stable_count {
+        for (4, 8) -> $row_field {
+            my int $field_at := $stables_table + 12 * $row + $row_field;
+            my int $offset := read_u32($crafted, $field_at);
+            write_u32($crafted, $field_at, $offset + $moved_by) if $offset > $repr_data_offset;
+        }
+        $row++;
+    }
+    for (24, 32, 36, 44, 52, 56, 64) -> $header_field {
+        write_u32($crafted, $header_field, read_u32($crafted, $header_field) + $moved_by);
+    }
+    $crafted
+}
+
 # &objects returns the objects of the case's context, in order. It runs
 # inside the try, so a case that cannot be built prints DIED as its blob.
-sub write_case(str $case, &objects) {
+# With @repr_data_bytes the blob is crafted: the $old_length bytes of the
+# REPR data of the context's first object's type are replaced by them.
+sub write_case(str $case, &objects, int $old_length = 0, @repr_data_bytes?) {
     my $result;
     my str $hex := '';
     my @string_heap := nqp::list_s();
@@ -306,13 +400,15 @@ sub write_case(str $case, &objects) {
             nqp::setobjsc($object, $context);
             $index++;
         }
-        $hex := bytes_to_hex(nqp::serializetobuf($context, @string_heap, $bytes_type));
+        my $blob := nqp::serializetobuf($context, @string_heap, $bytes_type);
+        $blob := with_repr_data($blob, $old_length, @repr_data_bytes) if $old_length;
+        $hex := bytes_to_hex($blob);
         $result := $hex;
         CATCH { $result := 'DIED ' ~ nqp::getmessage($!) }
     }
     say("$case.blob: $result");
     say("$case.strings: " ~ string_heap_line(@string_heap));
-    say("$case.roundtrip: " ~ ($hex eq '' ?? 'DIED no blob' !! read_case('P6_SERIAL_' ~ $case ~ '_OUT', $hex, @string_heap)));
+    say("$case.roundtrip: " ~ ($hex eq '' ?? 'DIED no blob' !! read_case($case, 'P6_SERIAL_' ~ $case ~ '_OUT', $hex, @string_heap)));
 }
 
 # The values: every boundary of every width, and for the nums what 32 bits
@@ -440,8 +536,9 @@ sub write_all() {
         nqp::list(@boxes)
     });
     write_case('opaque.natives', { opaque_objects() });
-    # Types a failed compose left behind. P6num's deserializer accepts the
-    # integer widths; the others are the two throws of the deserializers.
+    # Types on which a compose failed. Until the ported-bugs interlude they
+    # kept the rejected width and these cases reached the deserializers
+    # with it; now they are types of the width they had before (the header).
     write_case('num.failed16', { num_objects(failed_num_type(32, 16)) });
     write_case('num.failed8', { num_objects(failed_num_type(64, 8)) });
     write_case('num.failed1', { num_objects(failed_num_type(32, 1)) });
@@ -455,6 +552,38 @@ sub write_all() {
     write_case('num.failed128', { num_objects(failed_num_type(32, 128)) });
     # After the throws a context still deserializes.
     write_case('int.after.failures', { int_objects(int_type(32, 1)) });
+    # The cases the ported-bugs interlude added (traces/llm/bench/
+    # pb-expected/new-cases.tsv), after the older ones so that no older line
+    # moves. A written 8-bit type whose REPR data (two one-byte integers)
+    # is replaced by a width no type can have: refused, with the value.
+    for (65544, 32768, 3, 0, 128, -8) -> $crafted_bits {
+        write_case('int.crafted.' ~ ($crafted_bits < 0 ?? 'm' ~ -$crafted_bits !! $crafted_bits),
+            { int_objects(int_type(8, 0)) }, 2, joined(varint_bytes($crafted_bits), varint_bytes(0)));
+    }
+    # A written 16-bit unsigned type whose `unsigned` is replaced: any value
+    # but 0 is read as 1, so these read as int.u16 does.
+    for (2, 256) -> $crafted_unsigned {
+        write_case("int.crafted.unsigned.$crafted_unsigned",
+            { int_objects(int_type(16, 1)) }, 2, joined(varint_bytes(16), varint_bytes($crafted_unsigned)));
+    }
+    # A written 32-bit num type whose REPR data (one one-byte integer) is
+    # replaced: every width but 32 and 64 is refused, as a "num size".
+    for (16, 8, 4, 2, 1, 3, 0, 128) -> $crafted_bits {
+        write_case("num.crafted.$crafted_bits", { num_objects(num_type(32)) }, 1, varint_bytes($crafted_bits));
+    }
+    # The controls of the crafting: the REPR data of a 32-bit and of a
+    # 64-bit type replaced by the width it has, which reads as num.n32 and
+    # num.n64 do.
+    for (32, 64) -> $crafted_bits {
+        write_case("num.crafted.$crafted_bits", { num_objects(num_type($crafted_bits)) }, 1, varint_bytes($crafted_bits));
+    }
+    # A type that is composed to another width after it was read (the
+    # compose is in %after_read, for the reader of either run).
+    write_case('int.recomposed.after.read', {
+        my $type := int_type(16, 1);
+        nqp::setdebugtypename($type, 'recomposed');
+        int_objects($type)
+    });
     say('done: 1');
 }
 
@@ -471,7 +600,7 @@ sub read_all(str $file) {
         }
         elsif nqp::eqat($name, '.strings', nqp::chars($name) - 8) {
             my str $case := nqp::substr($name, 0, nqp::chars($name) - 8);
-            say("$case.read: " ~ (nqp::eqat($hex, 'DIED', 0) ?? 'DIED no blob' !! read_case('P6_SERIAL_' ~ $case ~ '_IN', $hex, string_heap_from($value))));
+            say("$case.read: " ~ (nqp::eqat($hex, 'DIED', 0) ?? 'DIED no blob' !! read_case($case, 'P6_SERIAL_' ~ $case ~ '_IN', $hex, string_heap_from($value))));
             $case_count++;
         }
     }

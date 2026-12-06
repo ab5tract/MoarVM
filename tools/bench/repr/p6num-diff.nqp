@@ -7,6 +7,17 @@
 # and decont of the values where a 32-bit num differs from a 64-bit one; isnum;
 # clone; num attributes inside a P6opaque object; and the same operations in
 # loops long enough to be specialised and compiled.
+#
+# Since the ported-bugs interlude (2026-12-07, spec
+# traces/llm/specs/2026-12-06-ported-bugs-interlude-design.md, areas A and D)
+# compose checks a width at its full 64 bits before it stores anything, stores
+# `unsigned` as 0 or 1, and refuses to change the width of a type
+# that is composed or in use. The older cases are unchanged; the comments at
+# them that speak of a rejected or narrowed value left in the type, or of a
+# second compose taking effect, describe the C until then. What each of those
+# cases printed before and prints now is in traces/llm/bench/pb-expected/
+# A.tsv and D.tsv, with the rule; the cases the interlude added are in the
+# section before the loops.
 # Every output line is
 #     <case name>: <result>
 # and a caught exception prints
@@ -477,6 +488,45 @@ t('opaque.retyped.narrow', {
     "$before_bind bound " ~ retyped_attributes()
 });
 t('opaque.retyped.wide', { compose_float($retyped_type, nqp::hash('bits', 64)); retyped_attributes() });
+
+# ---------------------- what the ported-bugs interlude fixed (areas A, D)
+
+# Cases added with the fixes of traces/llm/specs/
+# 2026-12-06-ported-bugs-interlude-design.md (the list is
+# traces/llm/bench/pb-expected/new-cases.tsv), so that the fixed behaviour is
+# compared between the builds from then on. They are after the older cases
+# and before the loops, so that no older line moves.
+
+# Area A: a refused compose on a 64-bit type leaves it as it was (the older
+# cases have the refused compose on a 32-bit type).
+for (0, 16, 128) -> $bits {
+    my str $case := 'compose.rejected.after64.' ~ value_name($bits);
+    my $type := num_type(64);
+    try { compose_float($type, nqp::hash('bits', $bits)); CATCH { } }
+    t("$case.spec", { spec_of($type) });
+    t("$case.stores", { stored_as($type) });
+}
+
+# Area D: a second compose to the width the type has is accepted and changes
+# nothing.
+for (32, 64) -> $bits {
+    my $type := num_type($bits);
+    t("compose.second.same.$bits.spec", { compose_float($type, nqp::hash('bits', $bits)); spec_of($type) });
+    t("compose.second.same.$bits.stores", { stored_as($type) });
+}
+
+# Area D: the first compose of a type that has been used. The type is new
+# (64 bits, never composed); one object of it is made by box_n or by cloning
+# a box, and then the type is composed to 32 bits, which is refused, or to
+# what it is, which is accepted.
+sub first_compose_after(str $case, &use_type, int $bits) {
+    my $type := new_num_type('instantiated');
+    use_type($type);
+    t("compose.instance.first.$case", { compose_float($type, nqp::hash('bits', $bits)); 'composed; ' ~ spec_of($type) });
+}
+first_compose_after('box.32', -> $type { box_num($pattern, $type) }, 32);
+first_compose_after('clone.32', -> $type { nqp::clone(box_num($pattern, $type)) }, 32);
+first_compose_after('same', -> $type { box_num($pattern, $type) }, 64);
 
 # ---------------------------------------------------------------- the loops
 

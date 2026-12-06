@@ -8,6 +8,17 @@
 # width; the int cache; isint; clone; integer attributes of every width inside
 # a P6opaque object; and the same operations in loops long enough to be
 # specialised and compiled.
+#
+# Since the ported-bugs interlude (2026-12-07, spec
+# traces/llm/specs/2026-12-06-ported-bugs-interlude-design.md, areas A and D)
+# compose checks a width at its full 64 bits before it stores anything, stores
+# `unsigned` as 0 or 1, and refuses to change the width or signedness of a type
+# that is composed or in use. The older cases are unchanged; the comments at
+# them that speak of a rejected or narrowed value left in the type, or of a
+# second compose taking effect, describe the C until then. What each of those
+# cases printed before and prints now is in traces/llm/bench/pb-expected/
+# A.tsv and D.tsv, with the rule; the cases the interlude added are in the
+# section before the loops.
 # Every output line is
 #     <case name>: <result>
 # and a caught exception prints
@@ -704,6 +715,62 @@ retyped_step(32, 1, -1);
 retyped_step(4, 0, 85);
 retyped_step(2, 1, 170);
 retyped_step(1, 0, 1);
+
+# ------------------------- what the ported-bugs interlude fixed (areas A, D)
+
+# Cases added with the fixes of traces/llm/specs/
+# 2026-12-06-ported-bugs-interlude-design.md (the list is
+# traces/llm/bench/pb-expected/new-cases.tsv), so that the fixed behaviour is
+# compared between the builds from then on. They are after the older cases
+# and before the loops, so that no older line moves.
+
+# Area A: `unsigned` is stored as 0 or 1. What a box of each type of
+# compose.unsigned.<value>.spec stores: the spec line alone does not show
+# that the reads agree with it.
+$unsigned_index := 0;
+while $unsigned_index < nqp::elems(@unsigned_values) {
+    my int $unsigned_value := nqp::atpos_i(@unsigned_values, $unsigned_index);
+    t('compose.unsigned.' ~ value_name($unsigned_value) ~ '.stores', {
+        stored_as(compose_integer(new_int_type('unsigned'), nqp::hash('bits', 16, 'unsigned', $unsigned_value)))
+    });
+    $unsigned_index++;
+}
+
+# Area D: a second compose with the same result is accepted and changes
+# nothing.
+for (1, 2, 4, 8, 16, 32, 64) -> $bits {
+    for (0, 1) -> $unsigned {
+        my str $case := "compose.second.same.$bits." ~ signed_name($unsigned);
+        my $type := int_type($bits, $unsigned);
+        t("$case.spec", { compose_integer($type, nqp::hash('bits', $bits, 'unsigned', $unsigned)); spec_of($type) });
+        t("$case.stores", { stored_as($type) });
+    }
+}
+# The same when the second compose names the width and leaves `unsigned`
+# out: the type keeps the signedness it has.
+my $unsigned_omitted_type := int_type(16, 1);
+t('compose.second.same.unsigned.omitted.spec', { compose_integer($unsigned_omitted_type, nqp::hash('bits', 16)); spec_of($unsigned_omitted_type) });
+t('compose.second.same.unsigned.omitted.stores', { stored_as($unsigned_omitted_type) });
+
+# Area D: the first compose of a type that has been used. The type is new
+# (64 bits, signed, never composed); one object of it is made by box_i, by
+# create or by cloning a box, and then the type is composed to another width
+# or signedness, which is refused, or to what it is, which is accepted.
+sub first_compose_after(str $case, &use_type, $integer_info) {
+    my $type := new_int_type('instantiated');
+    use_type($type);
+    t("compose.instance.first.$case", { compose_integer($type, $integer_info); 'composed; ' ~ spec_of($type) });
+}
+first_compose_after('box.8', -> $type { box_signed($pattern, $type) }, nqp::hash('bits', 8));
+first_compose_after('box.16u', -> $type { box_signed($pattern, $type) }, nqp::hash('bits', 16, 'unsigned', 1));
+first_compose_after('create.8', -> $type { nqp::create($type) }, nqp::hash('bits', 8));
+first_compose_after('create.16u', -> $type { nqp::create($type) }, nqp::hash('bits', 16, 'unsigned', 1));
+first_compose_after('clone.8', -> $type { nqp::clone(box_signed($pattern, $type)) }, nqp::hash('bits', 8));
+first_compose_after('clone.16u', -> $type { nqp::clone(box_signed($pattern, $type)) }, nqp::hash('bits', 16, 'unsigned', 1));
+first_compose_after('same', -> $type { box_signed($pattern, $type) }, nqp::hash('bits', 64, 'unsigned', 0));
+# No object of the type at all: a class laid an attribute slot out from it
+# (no object of the class either).
+first_compose_after('attribute', -> $type { opaque_class('FirstAttribute', nqp::list(attribute('$!value', $type))) }, nqp::hash('bits', 8));
 
 # ---------------------------------------------------------------- the loops
 
