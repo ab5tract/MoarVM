@@ -252,16 +252,16 @@ pub fn copyTo(tc: Tc, st: St, source: ?*anyopaque, destination_root: Obj, destin
     shared.byWidth(void, storage, shared.reprDataOf(ReprData, st).*.bits, copyArm, .{ source, destination });
 }
 
-/// `MVMP6int_is_unsigned` (P6int.c 99-101): the 16 bits the REPR data holds
-/// for `unsigned`, not a truth value: 256 for a type composed with 256
-/// (C3). Its one caller is nativecall.c (D12).
+/// `MVMP6int_is_unsigned` (P6int.c): what the REPR data holds for
+/// `unsigned`, which is 0 or 1 (`compose` and the deserializer store
+/// nothing else). Its one caller is nativecall.c (D12).
 pub fn isUnsigned(st: St) callconv(.c) c.MVMint16 {
     return shared.reprDataOf(ReprData, st).*.is_unsigned;
 }
 
 // ---- the storage spec ------------------------------------------------------------
 
-/// The spec of a type without REPR data or with `bits` 0 (P6int.c 108-115):
+/// The spec of a type without REPR data (P6int.c `default_storage_spec`):
 /// 64 bits, signed.
 pub const default_storage_spec: c.MVMStorageSpec = .{
     .inlineable = c.MVM_STORAGE_SPEC_INLINED,
@@ -273,12 +273,10 @@ pub const default_storage_spec: c.MVMStorageSpec = .{
 };
 
 /// `mk_storage_spec` (P6int.c 9-23): fills `spec` from the REPR data's two
-/// 16-bit fields, which the C passes as `MVMuint16`. `bits` is written as
-/// it is, so a width a failed compose left arrives in the spec (D13).
-/// `is_unsigned` decides the boxed primitive as a 16-bit truth value and is
-/// then narrowed to the spec's 8 bits: 256 gives an unsigned boxed
-/// primitive with `is_unsigned` 0 (C3). The alignment is that of the width
-/// `bits` is stored in (`storage`).
+/// 16-bit fields, which the C passes as `MVMuint16`. `bits` is one of the
+/// seven accepted widths and `is_unsigned` is 0 or 1 (its callers store
+/// nothing else), so the spec's 8-bit `is_unsigned` holds the same value.
+/// The alignment is that of the width `bits` is stored in (`storage`).
 fn makeStorageSpec(bits: c.MVMint16, is_unsigned: c.MVMint16, spec: *c.MVMStorageSpec) void {
     spec.inlineable = c.MVM_STORAGE_SPEC_INLINED;
     spec.boxed_primitive = if (is_unsigned != 0) c.MVM_STORAGE_SPEC_BP_UINT64 else c.MVM_STORAGE_SPEC_BP_INT;
@@ -288,8 +286,8 @@ fn makeStorageSpec(bits: c.MVMint16, is_unsigned: c.MVMint16, spec: *c.MVMStorag
     spec.@"align" = shared.byWidth(c.MVMuint16, storage, bits, alignArm, .{});
 }
 
-/// `get_storage_spec` (P6int.c 119-124): the type's own spec, or
-/// `default_storage_spec` without REPR data or with `bits` 0 (C6).
+/// `get_storage_spec` (P6int.c): the type's own spec, or
+/// `default_storage_spec` without REPR data.
 pub const getStorageSpec = shared.storageSpecGetter(ReprData, &default_storage_spec);
 
 // ---- compose ---------------------------------------------------------------------
@@ -313,55 +311,49 @@ const c_type_codes = .{
     .{ c.MVM_P6INT_C_TYPE_ATOMIC, c.AO_t },
 };
 
-/// The format of both width checks' throw; `compose` passes the stored
-/// field and `deserialize_repr_data` a copy read before the data is freed,
-/// each the narrowed value with its sign (D11).
-const unsupported_size_format = "MVMP6int: Unsupported int size (%dbit)";
+/// The format of both width checks' throw; `compose` and
+/// `deserialize_repr_data` pass the 64-bit integer they were given or read
+/// (for a C type code, the width it stands for).
+const unsupported_size_format = "MVMP6int: Unsupported int size (%" ++ c.PRId64 ++ "bit)";
 
-/// `compose` (P6int.c 127-167): reads `{ integer => { bits, unsigned } }`
-/// into the REPR data and makes the storage spec again. In the C's order
-/// and with its effects:
+/// `compose` (P6int.c `compose`): reads `{ integer => { bits, unsigned } }`
+/// and, when every read and check has passed, stores the width and the
+/// signedness and makes the storage spec from them. A compose that throws
+/// leaves the type exactly as it was (until the ported-bugs interlude the
+/// width was stored before it was checked: p6-differences.md C1, D4, D13,
+/// D15).
 ///
-/// - `bits` is narrowed to the REPR data's 16 bits and stored, then a C
-///   type code is replaced by its width and stored, and only then is the
-///   width checked, so a refused width stays in the REPR data while the
-///   spec is the old one (C1, D4); 65536 + 16 is accepted as 16, 65535 is
-///   the code -1. From then on the two disagree: the box functions and
-///   `copy_to` here go by the REPR data's width, while P6opaque's spesh
-///   hook takes an attribute's width from the spec (D15);
-/// - `integer` without `bits` (or with a null under it) resets the width to
-///   64 (C2);
-/// - `unsigned` is narrowed to 16 bits and replaces the old value only when
-///   the key is there: it is sticky (C3, D3). After a refused width it is
-///   not read at all;
-/// - without the `integer` key nothing is read or checked. Then, in every
-///   case that did not throw, the spec is made from what the REPR data
-///   holds unless `bits` is 0, a width an earlier failed compose left
-///   included (D13).
+/// - `bits` is read as a 64-bit integer, a C type code is replaced by its
+///   width, and that 64-bit value is checked against the seven widths:
+///   65536 + 16 is refused, 65535 is no code. The message prints the value;
+/// - `integer` without `bits` (or with a null under it) means 64 bits (C2);
+/// - `unsigned` means unsigned for any value that is not 0, and is stored
+///   as 0 or 1; without the key the type keeps the signedness it has (D3);
+/// - without the `integer` key nothing is read and nothing changes (the
+///   spec is always the one of the width the type has).
 pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
     const repr_data = shared.reprDataOf(ReprData, st);
     // The C copies the string constants; they do not change.
     const str_consts = &tc.*.instance.*.str_consts;
 
     const info = c.MVM_repr_at_key_o(tc, info_hash, str_consts.integer);
-    if (c.MVM_is_null(tc, info) == 0) {
-        const bits_object = c.MVM_repr_at_key_o(tc, info, str_consts.bits);
-        const is_unsigned_object = c.MVM_repr_at_key_o(tc, info, str_consts.unsigned_str);
+    if (c.MVM_is_null(tc, info) != 0) return;
+    const bits_object = c.MVM_repr_at_key_o(tc, info, str_consts.bits);
+    const is_unsigned_object = c.MVM_repr_at_key_o(tc, info, str_consts.unsigned_str);
 
-        if (c.MVM_is_null(tc, bits_object) == 0) {
-            repr_data.*.bits = @truncate(c.MVM_repr_get_int(tc, bits_object));
-            repr_data.*.bits = shared.bitsOfCTypeCode(c_type_codes, repr_data.*.bits);
-            if (!shared.isOneOf(&shared.integer_widths, repr_data.*.bits))
-                c.MVM_exception_throw_adhoc(tc, unsupported_size_format, @as(c_int, repr_data.*.bits));
-        } else {
-            repr_data.*.bits = @bitCast(default_storage_spec.bits);
-        }
-
-        if (c.MVM_is_null(tc, is_unsigned_object) == 0)
-            repr_data.*.is_unsigned = @truncate(c.MVM_repr_get_int(tc, is_unsigned_object));
+    var new_bits: c.MVMint64 = default_storage_spec.bits;
+    var new_is_unsigned = repr_data.*.is_unsigned != 0;
+    if (c.MVM_is_null(tc, bits_object) == 0) {
+        new_bits = shared.bitsOfCTypeCode(c_type_codes, c.MVM_repr_get_int(tc, bits_object));
+        if (!shared.isOneOf(&shared.integer_widths, new_bits))
+            c.MVM_exception_throw_adhoc(tc, unsupported_size_format, new_bits);
     }
-    if (repr_data.*.bits != 0)
-        makeStorageSpec(repr_data.*.bits, repr_data.*.is_unsigned, &repr_data.*.storage_spec);
+    if (c.MVM_is_null(tc, is_unsigned_object) == 0)
+        new_is_unsigned = c.MVM_repr_get_int(tc, is_unsigned_object) != 0;
+
+    repr_data.*.bits = @intCast(new_bits);
+    repr_data.*.is_unsigned = @intFromBool(new_is_unsigned);
+    makeStorageSpec(repr_data.*.bits, repr_data.*.is_unsigned, &repr_data.*.storage_spec);
 }
 
 // ---- serialization ---------------------------------------------------------------
@@ -370,8 +362,8 @@ pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
 /// sizeof(MVMP6int)`.
 pub const deserializeStableSize = shared.deserializeStableSize(Instance);
 
-/// `serialize_repr_data` (P6int.c 175-179): the width, then the signedness,
-/// each as the 16-bit value the REPR data holds.
+/// `serialize_repr_data` (P6int.c): the width, then the signedness (0 or
+/// 1), as the REPR data holds them.
 pub fn serializeReprData(tc: Tc, st: St, writer: Writer) callconv(.c) void {
     const repr_data = shared.reprDataOf(ReprData, st);
     c.MVM_serialization_write_int(tc, writer, repr_data.*.bits);
@@ -410,26 +402,25 @@ pub fn TypeHooks(comptime Source: type) type {
             return repr_data;
         }
 
-        /// `deserialize_repr_data` (P6int.c 182-199): new REPR data
-        /// (allocated before the reads, as the C), the width and the
-        /// signedness read and narrowed to 16 bits each, then the width
-        /// checked: 65536 + 16 arrives as 16 and is accepted (D14). A
-        /// refused width frees the data and throws with the narrowed value,
-        /// and the STable is left without REPR data. Otherwise the spec is
-        /// made and the data stored. Unlike `compose` this accepts no C
-        /// type code (D7).
+        /// `deserialize_repr_data` (P6int.c): the width and the signedness
+        /// are read as the 64-bit integers that were written, the width is
+        /// checked, and only then is the REPR data allocated and filled,
+        /// with the spec made. Both reads throw when the data ends early
+        /// and the check throws for a width no type can have; either leaves
+        /// the STable without REPR data and no block behind (OB36: the
+        /// block used to be allocated first). Any `unsigned` that is not 0
+        /// is read as 1, as `compose` stores it. Unlike `compose` this
+        /// accepts no C type code (D7).
         pub fn deserializeReprData(tc: Tc, st: St, reader: Reader) callconv(.c) void {
+            const read_bits = c.MVM_serialization_read_int(tc, reader);
+            const read_is_unsigned = c.MVM_serialization_read_int(tc, reader);
+
+            if (!shared.isOneOf(&shared.integer_widths, read_bits))
+                c.MVM_exception_throw_adhoc(tc, unsupported_size_format, read_bits);
+
             const repr_data = Data.create();
-
-            repr_data.bits = @truncate(c.MVM_serialization_read_int(tc, reader));
-            repr_data.is_unsigned = @truncate(c.MVM_serialization_read_int(tc, reader));
-
-            if (!shared.isOneOf(&shared.integer_widths, repr_data.bits)) {
-                const refused_bits = repr_data.bits;
-                Data.destroy(repr_data);
-                c.MVM_exception_throw_adhoc(tc, unsupported_size_format, @as(c_int, refused_bits));
-            }
-
+            repr_data.bits = @intCast(read_bits);
+            repr_data.is_unsigned = @intFromBool(read_is_unsigned != 0);
             makeStorageSpec(repr_data.bits, repr_data.is_unsigned, &repr_data.storage_spec);
 
             st.*.REPR_data = repr_data;

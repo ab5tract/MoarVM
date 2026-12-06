@@ -185,7 +185,7 @@ pub fn copyTo(tc: Tc, st: St, source: ?*anyopaque, destination_root: Obj, destin
 
 // ---- the storage spec ------------------------------------------------------------
 
-/// The spec of a type without REPR data or with `bits` 0 (P6num.c 70-77):
+/// The spec of a type without REPR data (P6num.c `default_storage_spec`):
 /// 64 bits.
 pub const default_storage_spec: c.MVMStorageSpec = .{
     .inlineable = c.MVM_STORAGE_SPEC_INLINED,
@@ -197,10 +197,10 @@ pub const default_storage_spec: c.MVMStorageSpec = .{
 };
 
 /// `mk_storage_spec` (P6num.c 6-17): fills `spec` from the REPR data's
-/// `bits`, which the C passes as `MVMuint16`. `bits` is written as it is,
-/// so a width a failed compose left arrives in the spec (D13); the
-/// alignment is that of the width `bits` is stored in (`storage`: a
-/// num32's for 32, a num64's for 64 and for every other value).
+/// `bits`, which the C passes as `MVMuint16` and which is a width that was
+/// checked (its callers store nothing else); the alignment is that of the
+/// width `bits` is stored in (`storage`: a num32's for 32, a num64's
+/// otherwise).
 fn makeStorageSpec(bits: c.MVMint16, spec: *c.MVMStorageSpec) void {
     spec.bits = @bitCast(bits);
     spec.inlineable = c.MVM_STORAGE_SPEC_INLINED;
@@ -210,82 +210,68 @@ fn makeStorageSpec(bits: c.MVMint16, spec: *c.MVMStorageSpec) void {
     spec.@"align" = shared.byWidth(c.MVMuint16, storage, bits, alignArm, .{});
 }
 
-/// `get_storage_spec` (P6num.c 81-86): the type's own spec, or
-/// `default_storage_spec` without REPR data or with `bits` 0 (C6).
+/// `get_storage_spec` (P6num.c): the type's own spec, or
+/// `default_storage_spec` without REPR data.
 pub const getStorageSpec = shared.storageSpecGetter(ReprData, &default_storage_spec);
 
 // ---- compose ---------------------------------------------------------------------
 
-/// The C type codes `compose` accepts for `bits` (P6num.h, P6num.c 100-104)
-/// and the C type each stands for, for `shared.bitsOfCTypeCode`: -1 `float`,
-/// -2 `double`, -3 `long double` (D6). The width is that type's on the
-/// build's platform, so the long double code is 128 bits on x86-64, which
-/// the check then refuses (C5). Any other negative value is no code: it
-/// goes to the width check as it is and is in the message with its sign
-/// (D6).
+/// The C type codes `compose` accepts for `bits` (P6num.h, the `switch` in
+/// P6num.c's `compose`) and the C type each stands for, for
+/// `shared.bitsOfCTypeCode`: -1 `float`, -2 `double`, -3 `long double` (D6).
+/// The width is that type's on the build's platform, so the long double
+/// code is 128 bits on x86-64, which the check then refuses with that
+/// width in its message (C5). Any other negative value is no code: it goes
+/// to the width check as it is and is in the message with its sign (D6).
 const c_type_codes = .{
     .{ c.MVM_P6NUM_C_TYPE_FLOAT, f32 },
     .{ c.MVM_P6NUM_C_TYPE_DOUBLE, f64 },
     .{ c.MVM_P6NUM_C_TYPE_LONGDOUBLE, c_longdouble },
 };
 
-/// The widths `compose` accepts (P6num.c 106). The deserializer's list is
-/// another: `shared.integer_widths` (C4).
-const composable_widths = [_]c.MVMint16{ 32, 64 };
+/// The widths `compose` accepts (P6num.c `compose`). The deserializer's
+/// list is another: `shared.integer_widths` (C4).
+const composable_widths = [_]c.MVMint64{ 32, 64 };
 
-/// The format of `compose`'s throw for a refused width (P6num.c 107); it
-/// passes the stored field, the narrowed value with its sign (D11).
-const unsupported_num_size_format = "MVMP6num: Unsupported num size (%dbit)";
+/// The format of `compose`'s throw for a refused width; it passes the
+/// 64-bit integer it was given (for a C type code, the width it stands
+/// for).
+const unsupported_num_size_format = "MVMP6num: Unsupported num size (%" ++ c.PRId64 ++ "bit)";
 
-/// The format of `deserialize_repr_data`'s throw (P6num.c 136): another
-/// text than `compose`'s, "int size", as the C has it (C4). It passes a
-/// copy of the narrowed value read before the data is freed.
-const unsupported_int_size_format = "MVMP6num: Unsupported int size (%dbit)";
+/// The format of `deserialize_repr_data`'s throw: another text than
+/// `compose`'s, "int size", as the C has it (C4). It passes the 64-bit
+/// integer that was read.
+const unsupported_int_size_format = "MVMP6num: Unsupported int size (%" ++ c.PRId64 ++ "bit)";
 
-/// `compose` (P6num.c 89-112): reads `{ float => { bits } }` into the REPR
-/// data and makes the storage spec again. In the C's order and with its
-/// effects:
+/// `compose` (P6num.c `compose`): reads `{ float => { bits } }` and, when
+/// the read and the check have passed, stores the width and makes the
+/// storage spec from it. A compose that throws leaves the type exactly as
+/// it was (until the ported-bugs interlude the width was stored before it
+/// was checked: p6-differences.md C1, D13, D15).
 ///
-/// - `bits` is narrowed to the REPR data's 16 bits and stored, then a C
-///   type code is replaced by its width and stored, and only then is the
-///   width checked, so a refused width stays in the REPR data while the
-///   spec is the old one (C1); 65536 + 32 is accepted as 32, 65535 is the
-///   code -1. The message has the narrowed value with its sign (D11). From
-///   then on the two disagree: `set_num`, `get_num` and `copy_to` here go
-///   by the REPR data's width, while P6opaque's spesh hook takes an
-///   attribute's width from the spec (D15);
+/// - `bits` is read as a 64-bit integer, a C type code is replaced by its
+///   width, and that 64-bit value is checked against 32 and 64: 65536 + 32
+///   is refused, 65535 is no code. The message prints the value;
 /// - `float` without `bits` (or with a null under it) leaves the width as
-///   it is, where P6int resets its own to 64 (C2);
-/// - without the `float` key nothing is read or checked. Then, in every
-///   case that did not throw, the spec is made from what the REPR data
-///   holds unless `bits` is 0, a width an earlier failed compose left
-///   included (D13);
-/// - a throw while `bits` is read (`MVM_repr_get_int` on an object that
-///   does not unbox to an integer) comes before anything is stored and
-///   leaves the type as it was (D4): P6num has one key, so there is no
-///   state between two stores as in P6int;
-/// - nothing guards against a second compose. A box made before it is
-///   read, written and copied through the new width from then on: one
-///   made at 64 bits and read after a compose to 32 gives the first four
-///   bytes of its num64 as a num32 (D5).
+///   it is, where P6int takes 64 for its own (C2);
+/// - without the `float` key nothing is read and nothing changes (the spec
+///   is always the one of the width the type has).
 pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
     const repr_data = shared.reprDataOf(ReprData, st);
     // The C copies the string constants; they do not change.
     const str_consts = &tc.*.instance.*.str_consts;
 
     const info = c.MVM_repr_at_key_o(tc, info_hash, str_consts.float_str);
-    if (c.MVM_is_null(tc, info) == 0) {
-        const bits_object = c.MVM_repr_at_key_o(tc, info, str_consts.bits);
+    if (c.MVM_is_null(tc, info) != 0) return;
+    const bits_object = c.MVM_repr_at_key_o(tc, info, str_consts.bits);
+    if (c.MVM_is_null(tc, bits_object) != 0) return;
 
-        if (c.MVM_is_null(tc, bits_object) == 0) {
-            repr_data.*.bits = @truncate(c.MVM_repr_get_int(tc, bits_object));
-            repr_data.*.bits = shared.bitsOfCTypeCode(c_type_codes, repr_data.*.bits);
-            if (!shared.isOneOf(&composable_widths, repr_data.*.bits))
-                c.MVM_exception_throw_adhoc(tc, unsupported_num_size_format, @as(c_int, repr_data.*.bits));
-        }
-    }
-    if (repr_data.*.bits != 0)
-        makeStorageSpec(repr_data.*.bits, &repr_data.*.storage_spec);
+    const new_bits = shared.bitsOfCTypeCode(c_type_codes, c.MVM_repr_get_int(tc, bits_object));
+    if (!shared.isOneOf(&composable_widths, new_bits))
+        c.MVM_exception_throw_adhoc(tc, unsupported_num_size_format, new_bits);
+
+    repr_data.*.bits = @intCast(new_bits);
+    makeStorageSpec(repr_data.*.bits, &repr_data.*.storage_spec);
 }
 
 // ---- serialization ---------------------------------------------------------------
@@ -330,28 +316,23 @@ pub fn TypeHooks(comptime Source: type) type {
             return repr_data;
         }
 
-        /// `deserialize_repr_data` (P6num.c 126-142): new REPR data
-        /// (allocated before the read, as the C: OB36), the width read and
-        /// narrowed to 16 bits, then checked: 65536 + 32 arrives as 32 and
-        /// is accepted (D14). The check is against the integer widths, 1 to
+        /// `deserialize_repr_data` (P6num.c): the width is read as the
+        /// 64-bit integer that was written and checked, and only then is
+        /// the REPR data allocated and filled, with the spec made. The read
+        /// throws when the data ends early and the check throws for a
+        /// width that is not accepted; either leaves the STable without
+        /// REPR data and no block behind (OB36: the block used to be
+        /// allocated first). The check is against the integer widths, 1 to
         /// 64, and its message says "int size", though `compose` accepts
-        /// only 32 and 64 and says "num size" (C4): a type a failed compose
-        /// left at 16 bits is read back, and stored as 64 bits (D1). A
-        /// refused width frees the data and throws with the narrowed value,
-        /// and the STable is left without REPR data. Otherwise the spec is
-        /// made and the data stored. (The C makes the spec only `if
-        /// (repr_data->bits)`; no accepted width is 0, D7.)
+        /// only 32 and 64 and says "num size" (C4).
         pub fn deserializeReprData(tc: Tc, st: St, reader: Reader) callconv(.c) void {
+            const read_bits = c.MVM_serialization_read_int(tc, reader);
+
+            if (!shared.isOneOf(&shared.integer_widths, read_bits))
+                c.MVM_exception_throw_adhoc(tc, unsupported_int_size_format, read_bits);
+
             const repr_data = Data.create();
-
-            repr_data.bits = @truncate(c.MVM_serialization_read_int(tc, reader));
-
-            if (!shared.isOneOf(&shared.integer_widths, repr_data.bits)) {
-                const refused_bits = repr_data.bits;
-                Data.destroy(repr_data);
-                c.MVM_exception_throw_adhoc(tc, unsupported_int_size_format, @as(c_int, refused_bits));
-            }
-
+            repr_data.bits = @intCast(read_bits);
             makeStorageSpec(repr_data.bits, &repr_data.storage_spec);
 
             st.*.REPR_data = repr_data;
@@ -367,22 +348,20 @@ pub fn TypeHooks(comptime Source: type) type {
 /// The REPR's `spesh` (P6num.c 153-202), each rewrite with P6num's own
 /// condition (D8):
 ///
-/// - `box_n` into a type of exactly 64 bits without a finalizer becomes
+/// - `box_n` into a type of 64 bits without a finalizer becomes
 ///   `sp_fastcreate` then `sp_bind_n` (`shared.boxIntoNewObject`); a 32-bit
-///   type, a width a failed compose left and a type with a finalizer are
-///   left alone;
-/// - `unbox_n` and `decont_n` of a type of 64 bits **or of 0** become
-///   `sp_get_n` (`shared.lowerToDirectRead`); 0 is what a failed compose
-///   can leave, and such a box is stored as 64 bits (C8; P6int's hook
-///   leaves a width of 0 alone). A finalizer does not matter here. A 32-bit
-///   type and every other width are left alone;
+///   type and a type with a finalizer are left alone;
+/// - `unbox_n` and `decont_n` of a type of 64 bits become `sp_get_n`
+///   (`shared.lowerToDirectRead`). A finalizer does not matter here. A
+///   32-bit type is left alone. (The C also took a width of 0 here, which a
+///   failed compose could leave; no path stores one any more.)
 /// - every other instruction is left as it is.
 pub fn spesh(tc: Tc, st: St, graph: shared.Graph, basic_block: shared.BasicBlock, ins: shared.Ins) callconv(.c) void {
     const repr_data = shared.reprDataOf(ReprData, st);
     switch (moar.opcodeOf(ins.*.info)) {
         c.MVM_OP_box_n => if (repr_data.*.bits == 64 and (st.*.mode_flags & c.MVM_FINALIZE_TYPE) == 0)
             shared.boxIntoNewObject(Instance, tc, st, graph, basic_block, ins, c.MVM_OP_sp_bind_n),
-        c.MVM_OP_unbox_n, c.MVM_OP_decont_n => if (repr_data.*.bits == 64 or repr_data.*.bits == 0)
+        c.MVM_OP_unbox_n, c.MVM_OP_decont_n => if (repr_data.*.bits == 64)
             shared.lowerToDirectRead(Instance, tc, st, graph, ins, c.MVM_OP_sp_get_n),
         else => {},
     }

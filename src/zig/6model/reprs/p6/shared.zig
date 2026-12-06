@@ -187,12 +187,15 @@ pub fn ReprDataStore(comptime Source: type, comptime Data: type) type {
 }
 
 /// The `get_storage_spec` function of a REPR whose REPR data struct `Data`
-/// has the fields `bits` and `storage_spec` (P6int.c 119-124, P6num.c
-/// 81-86): one function per REPR that returns the spec inside the STable's
-/// REPR data, or `default_spec` when the STable has no REPR data or its
-/// `bits` is 0, which a failed compose can leave (p6-differences.md C6).
-/// `default_spec` is the address of the REPR's own constant, the C's static
-/// `default_storage_spec`.
+/// has the field `storage_spec` (P6int.c and P6num.c `get_storage_spec`):
+/// one function per REPR that returns the spec inside the STable's REPR
+/// data, or `default_spec` when the STable has no REPR data (a stub that
+/// is not yet deserialized). `default_spec` is the address of the REPR's
+/// own constant, the C's static `default_storage_spec`. REPR data always
+/// holds a width that was checked (the new type's 64, or what `compose` or
+/// the deserializer accepted) and the spec made from it, so there is no
+/// test for a width of 0 (until the ported-bugs interlude a failed compose
+/// could leave one: p6-differences.md C6).
 pub fn storageSpecGetter(
     comptime Data: type,
     comptime default_spec: *const c.MVMStorageSpec,
@@ -201,9 +204,7 @@ pub fn storageSpecGetter(
         fn getStorageSpec(tc: Tc, st: St) callconv(.c) [*c]const c.MVMStorageSpec {
             _ = tc;
             const repr_data: ?*const Data = @ptrCast(@alignCast(st.*.REPR_data));
-            if (repr_data) |held_repr_data| {
-                if (held_repr_data.bits != 0) return &held_repr_data.storage_spec;
-            }
+            if (repr_data) |held_repr_data| return &held_repr_data.storage_spec;
             return default_spec;
         }
     }.getStorageSpec;
@@ -215,15 +216,14 @@ pub fn storageSpecGetter(
 /// generates what the C writes as `switch (repr_data->bits)` in `copy_to`,
 /// in each box function and in `mk_storage_spec`. It is not the only place
 /// that looks at `bits`: int.zig's `directReadOpFor` is a second generated
-/// chain, by exact width; the spesh hooks compare `bits` with 64 (P6num's
-/// also with 0); `storageSpecGetter` tests it for 0; `compose` and the
-/// deserializers check it against the accepted widths (`isOneOf`); and
-/// `compose` makes the storage spec only when it is not 0.
+/// chain, by exact width; the spesh hooks compare `bits` with 64; and
+/// `compose` and the deserializers check the width they were given against
+/// the accepted widths (`isOneOf`) before they store it.
 ///
 /// `stored` is a REPR's table of stored widths: `stored.exact` lists the
 /// rows chosen when `bits` is exactly the row's `bits`, and
 /// `stored.otherwise` is the row for every other value, the C's `default:`
-/// arm (so also for a width a failed compose left). `arm` is a function
+/// arm. `arm` is a function
 /// whose first parameter is a comptime row; it is instantiated once per row
 /// and called as `arm(row, args...)`, and `Result` is what it returns. With
 /// P6int's table (int.zig) the call
@@ -238,8 +238,8 @@ pub fn storageSpecGetter(
 /// ```
 ///
 /// with each `storeArm` inlined, which compiles to the C's four-armed
-/// switch. P6num's table has one exact row (32 bits) and stores every
-/// other width as 64 bits.
+/// switch. P6num's table has one exact row (32 bits); its other row is for
+/// 64 bits, the only other width a P6num type can have.
 pub inline fn byWidth(
     comptime Result: type,
     comptime stored: anytype,
@@ -253,9 +253,9 @@ pub inline fn byWidth(
     return @call(.always_inline, arm, .{stored.otherwise} ++ args);
 }
 
-/// The width in bits that `compose` puts in place of a C type code
-/// (P6int.c 139-152, P6num.c 100-104): a negative `bits` that names a C
-/// type stands for that type's size on the build's platform.
+/// The width in bits that `compose` puts in place of a C type code (the
+/// `switch` in P6int.c's and P6num.c's `compose`): a negative `bits` that
+/// names a C type stands for that type's size on the build's platform.
 ///
 /// `c_type_codes` is the REPR's list of `.{ code, Type }` pairs. The result
 /// is `8 * sizeof(Type)` of the pair whose code `bits` equals, or `bits`
@@ -268,9 +268,9 @@ pub inline fn byWidth(
 /// return bits;
 /// ```
 ///
-/// `bits` is the value already narrowed to the REPR data's 16 bits, as the
-/// C switches on the stored field: 65535 is the code -1 (C1).
-pub inline fn bitsOfCTypeCode(comptime c_type_codes: anytype, bits: c.MVMint16) c.MVMint16 {
+/// `bits` is the 64-bit integer `compose` was given, as the C switches on
+/// its 64-bit local: only the codes themselves are codes (65535 is not -1).
+pub inline fn bitsOfCTypeCode(comptime c_type_codes: anytype, bits: c.MVMint64) c.MVMint64 {
     inline for (c_type_codes) |c_type_code| {
         if (bits == c_type_code[0]) return 8 * @sizeOf(c_type_code[1]);
     }
@@ -278,16 +278,17 @@ pub inline fn bitsOfCTypeCode(comptime c_type_codes: anytype, bits: c.MVMint16) 
 }
 
 /// The widths P6int's `compose` and the `deserialize_repr_data` of P6int
-/// and of P6num accept (the C writes the list out three times; P6num's
-/// deserializer has the integer list too, C4).
-pub const integer_widths = [_]c.MVMint16{ 1, 2, 4, 8, 16, 32, 64 };
+/// and of P6num accept (P6int.c `width_is_supported`; P6num's deserializer
+/// has the integer list too, C4).
+pub const integer_widths = [_]c.MVMint64{ 1, 2, 4, 8, 16, 32, 64 };
 
 /// Whether `bits` is one of `accepted`: the comparison chain the C writes
-/// as `bits != 1 && bits != 2 && ...` before its "Unsupported ... size"
-/// throw, negated. `isOneOf(&integer_widths, bits)` expands to
-/// `bits == 1 or bits == 2 or bits == 4 or bits == 8 or bits == 16 or
-/// bits == 32 or bits == 64`.
-pub inline fn isOneOf(comptime accepted: []const c.MVMint16, bits: c.MVMint16) bool {
+/// before its "Unsupported ... size" throw. `isOneOf(&integer_widths,
+/// bits)` expands to `bits == 1 or bits == 2 or bits == 4 or bits == 8 or
+/// bits == 16 or bits == 32 or bits == 64`. `bits` is the 64-bit integer
+/// that was given or read, not yet narrowed to the REPR data's 16 bits, so
+/// 65536 + 16 is not 16.
+pub inline fn isOneOf(comptime accepted: []const c.MVMint64, bits: c.MVMint64) bool {
     inline for (accepted) |accepted_bits| {
         if (bits == accepted_bits) return true;
     }
