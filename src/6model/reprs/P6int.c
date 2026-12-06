@@ -143,7 +143,14 @@ static MVMint32 width_is_supported(MVMint64 bits) {
 
 /* Compose the representation. The width and the signedness are read and
  * checked as the 64-bit integers they are given as, and stored only when every
- * read and check has passed: a compose that throws leaves the type as it was. */
+ * read and check has passed: a compose that throws leaves the type as it was.
+ *
+ * A type's width and signedness are what its boxes, the attribute slots laid
+ * out from it and the code specialized for it were made with. So once they
+ * are settled (a compose with the "integer" key has succeeded, or the type
+ * was read from serialized data) or the type has been used, a compose that
+ * would change either is refused; one that says what the type already is
+ * does nothing. */
 static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
     MVMP6intREPRData *repr_data = (MVMP6intREPRData *)st->REPR_data;
     MVMStringConsts  str_consts = tc->instance->str_consts;
@@ -183,9 +190,18 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
         if (!MVM_is_null(tc, is_unsigned_object))
             new_is_unsigned = MVM_repr_get_int(tc, is_unsigned_object) != 0;
 
+        if ((repr_data->composed || st->type_has_been_used)
+                && (new_bits != repr_data->bits || new_is_unsigned != repr_data->is_unsigned)) {
+            const char *debug_name = MVM_6model_get_stable_debug_name(tc, st);
+            MVM_exception_throw_adhoc(tc,
+                "MVMP6int: Type %s is already composed with another width or signedness",
+                *debug_name ? debug_name : "<anon>");
+        }
+
         repr_data->bits        = (MVMint16)new_bits;
         repr_data->is_unsigned = (MVMint16)new_is_unsigned;
         mk_storage_spec(tc, repr_data->bits, repr_data->is_unsigned, &repr_data->storage_spec);
+        repr_data->composed    = 1;
     }
 }
 
