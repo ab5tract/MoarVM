@@ -77,38 +77,46 @@ static const MVMStorageSpec default_storage_spec = {
 };
 
 
-/* Gets the storage specification for this representation. */
+/* Gets the storage specification for this representation. An STable that was
+ * stubbed and not yet deserialized has no REPR data; it answers with the
+ * default. REPR data always holds a width that was checked (the new type's 64,
+ * or what compose or the deserializer accepted), and its spec is made from
+ * that width. */
 static const MVMStorageSpec * get_storage_spec(MVMThreadContext *tc, MVMSTable *st) {
     MVMP6numREPRData *repr_data = (MVMP6numREPRData *)st->REPR_data;
-    if (repr_data && repr_data->bits)
+    if (repr_data)
         return &repr_data->storage_spec;
     return &default_storage_spec;
 }
 
-/* Compose the representation. */
+/* Compose the representation. The width is read and checked as the 64-bit
+ * integer it is given as, and stored only when the read and the check have
+ * passed: a compose that throws leaves the type as it was. */
 static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
     MVMP6numREPRData *repr_data = (MVMP6numREPRData *)st->REPR_data;
     MVMStringConsts  str_consts = tc->instance->str_consts;
 
     MVMObject *info = MVM_repr_at_key_o(tc, info_hash, str_consts.float_str);
     if (!MVM_is_null(tc, info)) {
-        MVMObject *bits_o = MVM_repr_at_key_o(tc, info, str_consts.bits);
+        MVMObject *bits_object = MVM_repr_at_key_o(tc, info, str_consts.bits);
 
-        if (!MVM_is_null(tc, bits_o)) {
-            repr_data->bits = MVM_repr_get_int(tc, bits_o);
+        /* Without "bits" the width is the one the type has. */
+        if (!MVM_is_null(tc, bits_object)) {
+            MVMint64 new_bits = MVM_repr_get_int(tc, bits_object);
 
-            switch (repr_data->bits) {
-                case MVM_P6NUM_C_TYPE_FLOAT:      repr_data->bits = 8 * sizeof(float);       break;
-                case MVM_P6NUM_C_TYPE_DOUBLE:     repr_data->bits = 8 * sizeof(double);      break;
-                case MVM_P6NUM_C_TYPE_LONGDOUBLE: repr_data->bits = 8 * sizeof(long double); break;
+            switch (new_bits) {
+                case MVM_P6NUM_C_TYPE_FLOAT:      new_bits = 8 * sizeof(float);       break;
+                case MVM_P6NUM_C_TYPE_DOUBLE:     new_bits = 8 * sizeof(double);      break;
+                case MVM_P6NUM_C_TYPE_LONGDOUBLE: new_bits = 8 * sizeof(long double); break;
             }
 
-            if (repr_data->bits != 32 && repr_data->bits != 64)
-                MVM_exception_throw_adhoc(tc, "MVMP6num: Unsupported num size (%dbit)", repr_data->bits);
+            if (new_bits != 32 && new_bits != 64)
+                MVM_exception_throw_adhoc(tc, "MVMP6num: Unsupported num size (%"PRId64"bit)", new_bits);
+
+            repr_data->bits = (MVMint16)new_bits;
+            mk_storage_spec(tc, repr_data->bits, &repr_data->storage_spec);
         }
     }
-    if (repr_data->bits)
-        mk_storage_spec(tc, repr_data->bits, &repr_data->storage_spec);
 }
 
 /* Set the size of the STable. */
@@ -122,22 +130,20 @@ static void serialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializ
     MVM_serialization_write_int(tc, writer, repr_data->bits);
 }
 
-/* Deserializes representation data. */
+/* Deserializes representation data. The read throws when the data ends early
+ * and the check throws for a width that is not accepted, so the REPR data is
+ * allocated after them: a throw leaves nothing behind. */
 static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {
-    MVMP6numREPRData *repr_data = (MVMP6numREPRData *)MVM_malloc(sizeof(MVMP6numREPRData));
+    MVMint64 bits = MVM_serialization_read_int(tc, reader);
+    MVMP6numREPRData *repr_data;
 
+    if (bits !=  1 && bits !=  2 && bits !=  4 && bits != 8
+     && bits != 16 && bits != 32 && bits != 64)
+        MVM_exception_throw_adhoc(tc, "MVMP6num: Unsupported int size (%"PRId64"bit)", bits);
 
-    repr_data->bits        = MVM_serialization_read_int(tc, reader);
-
-    if (repr_data->bits !=  1 && repr_data->bits !=  2 && repr_data->bits !=  4 && repr_data->bits != 8
-     && repr_data->bits != 16 && repr_data->bits != 32 && repr_data->bits != 64) {
-        MVMint16 bits = repr_data->bits;
-        MVM_free(repr_data);
-        MVM_exception_throw_adhoc(tc, "MVMP6num: Unsupported int size (%dbit)", bits);
-    }
-
-    if (repr_data->bits)
-        mk_storage_spec(tc, repr_data->bits, &repr_data->storage_spec);
+    repr_data = (MVMP6numREPRData *)MVM_malloc(sizeof(MVMP6numREPRData));
+    repr_data->bits = (MVMint16)bits;
+    mk_storage_spec(tc, repr_data->bits, &repr_data->storage_spec);
     st->REPR_data = repr_data;
 }
 
@@ -183,7 +189,7 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
         }
         case MVM_OP_unbox_n:
         case MVM_OP_decont_n: {
-            if (repr_data->bits == 64 || !repr_data->bits) {
+            if (repr_data->bits == 64) {
                 /* Lower into a direct memory read. */
                 MVMSpeshOperand *orig_operands = ins->operands;
 

@@ -115,55 +115,70 @@ static const MVMStorageSpec default_storage_spec = {
 };
 
 
-/* Gets the storage specification for this representation. */
+/* Gets the storage specification for this representation. An STable that was
+ * stubbed and not yet deserialized has no REPR data; it answers with the
+ * default. REPR data always holds one of the supported widths (the new type's
+ * 64, or what compose or the deserializer checked), and its spec is made from
+ * that width. */
 static const MVMStorageSpec * get_storage_spec(MVMThreadContext *tc, MVMSTable *st) {
     MVMP6intREPRData *repr_data = (MVMP6intREPRData *)st->REPR_data;
-    if (repr_data && repr_data->bits)
+    if (repr_data)
         return &repr_data->storage_spec;
     return &default_storage_spec;
 }
 
-/* Compose the representation. */
+/* The widths a type of this representation can have. */
+static MVMint32 width_is_supported(MVMint64 bits) {
+    return bits ==  1 || bits ==  2 || bits ==  4 || bits == 8
+        || bits == 16 || bits == 32 || bits == 64;
+}
+
+/* Compose the representation. The width and the signedness are read and
+ * checked as the 64-bit integers they are given as, and stored only when every
+ * read and check has passed: a compose that throws leaves the type as it was. */
 static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
     MVMP6intREPRData *repr_data = (MVMP6intREPRData *)st->REPR_data;
     MVMStringConsts  str_consts = tc->instance->str_consts;
 
     MVMObject *info = MVM_repr_at_key_o(tc, info_hash, str_consts.integer);
     if (!MVM_is_null(tc, info)) {
-        MVMObject *bits_o        = MVM_repr_at_key_o(tc, info, str_consts.bits);
-        MVMObject *is_unsigned_o = MVM_repr_at_key_o(tc, info, str_consts.unsigned_str);
+        MVMObject *bits_object        = MVM_repr_at_key_o(tc, info, str_consts.bits);
+        MVMObject *is_unsigned_object = MVM_repr_at_key_o(tc, info, str_consts.unsigned_str);
+        /* Without "bits" the width is the default's; without "unsigned" the
+         * signedness is the one the type has. */
+        MVMint64 new_bits        = default_storage_spec.bits;
+        MVMint64 new_is_unsigned = repr_data->is_unsigned;
 
-        if (!MVM_is_null(tc, bits_o)) {
-            repr_data->bits = MVM_repr_get_int(tc, bits_o);
+        if (!MVM_is_null(tc, bits_object)) {
+            new_bits = MVM_repr_get_int(tc, bits_object);
 
-            switch (repr_data->bits) {
-                case MVM_P6INT_C_TYPE_CHAR:     repr_data->bits = 8 * sizeof(char);      break;
-                case MVM_P6INT_C_TYPE_SHORT:    repr_data->bits = 8 * sizeof(short);     break;
-                case MVM_P6INT_C_TYPE_INT:      repr_data->bits = 8 * sizeof(int);       break;
-                case MVM_P6INT_C_TYPE_LONG:     repr_data->bits = 8 * sizeof(long);      break;
-                case MVM_P6INT_C_TYPE_LONGLONG: repr_data->bits = 8 * sizeof(long long); break;
-                case MVM_P6INT_C_TYPE_SIZE_T:   repr_data->bits = 8 * sizeof(size_t);    break;
+            switch (new_bits) {
+                case MVM_P6INT_C_TYPE_CHAR:     new_bits = 8 * sizeof(char);      break;
+                case MVM_P6INT_C_TYPE_SHORT:    new_bits = 8 * sizeof(short);     break;
+                case MVM_P6INT_C_TYPE_INT:      new_bits = 8 * sizeof(int);       break;
+                case MVM_P6INT_C_TYPE_LONG:     new_bits = 8 * sizeof(long);      break;
+                case MVM_P6INT_C_TYPE_LONGLONG: new_bits = 8 * sizeof(long long); break;
+                case MVM_P6INT_C_TYPE_SIZE_T:   new_bits = 8 * sizeof(size_t);    break;
 #ifdef MVM_BOOL
-                case MVM_P6INT_C_TYPE_BOOL:     repr_data->bits = 8 * sizeof(MVM_BOOL);  break;
+                case MVM_P6INT_C_TYPE_BOOL:     new_bits = 8 * sizeof(MVM_BOOL);  break;
 #else
-                case MVM_P6INT_C_TYPE_BOOL:     repr_data->bits = 8 * sizeof(char);      break;
+                case MVM_P6INT_C_TYPE_BOOL:     new_bits = 8 * sizeof(char);      break;
 #endif
-                case MVM_P6INT_C_TYPE_ATOMIC:   repr_data->bits = 8 * sizeof(AO_t);      break;
+                case MVM_P6INT_C_TYPE_ATOMIC:   new_bits = 8 * sizeof(AO_t);      break;
             }
 
-            if (repr_data->bits !=  1 && repr_data->bits !=  2 && repr_data->bits !=  4 && repr_data->bits != 8
-             && repr_data->bits != 16 && repr_data->bits != 32 && repr_data->bits != 64)
-                MVM_exception_throw_adhoc(tc, "MVMP6int: Unsupported int size (%dbit)", repr_data->bits);
-        } else {
-            repr_data->bits = default_storage_spec.bits;
+            if (!width_is_supported(new_bits))
+                MVM_exception_throw_adhoc(tc, "MVMP6int: Unsupported int size (%"PRId64"bit)", new_bits);
         }
 
-        if (!MVM_is_null(tc, is_unsigned_o)) {
-            repr_data->is_unsigned = MVM_repr_get_int(tc, is_unsigned_o);
-        }
-    }
-    if (repr_data->bits)
+        /* Any value that is not 0 means unsigned. */
+        if (!MVM_is_null(tc, is_unsigned_object))
+            new_is_unsigned = MVM_repr_get_int(tc, is_unsigned_object) != 0;
+
+        repr_data->bits        = (MVMint16)new_bits;
+        repr_data->is_unsigned = (MVMint16)new_is_unsigned;
         mk_storage_spec(tc, repr_data->bits, repr_data->is_unsigned, &repr_data->storage_spec);
+    }
 }
 
 /* Set the size of the STable. */
@@ -178,21 +193,21 @@ static void serialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializ
     MVM_serialization_write_int(tc, writer, repr_data->is_unsigned);
 }
 
-/* Deserializes representation data. */
+/* Deserializes representation data. The two reads throw when the data ends
+ * early and the check throws for a width no type can have, so the REPR data is
+ * allocated after them: a throw leaves nothing behind. */
 static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {
-    MVMP6intREPRData *repr_data = (MVMP6intREPRData *)MVM_malloc(sizeof(MVMP6intREPRData));
+    MVMint64 bits        = MVM_serialization_read_int(tc, reader);
+    MVMint64 is_unsigned = MVM_serialization_read_int(tc, reader);
+    MVMP6intREPRData *repr_data;
 
+    if (!width_is_supported(bits))
+        MVM_exception_throw_adhoc(tc, "MVMP6int: Unsupported int size (%"PRId64"bit)", bits);
 
-    repr_data->bits        = MVM_serialization_read_int(tc, reader);
-    repr_data->is_unsigned = MVM_serialization_read_int(tc, reader);
-
-    if (repr_data->bits !=  1 && repr_data->bits !=  2 && repr_data->bits !=  4 && repr_data->bits != 8
-     && repr_data->bits != 16 && repr_data->bits != 32 && repr_data->bits != 64) {
-        MVMint16 bits = repr_data->bits;
-        MVM_free(repr_data);
-        MVM_exception_throw_adhoc(tc, "MVMP6int: Unsupported int size (%dbit)", bits);
-    }
-
+    repr_data = (MVMP6intREPRData *)MVM_malloc(sizeof(MVMP6intREPRData));
+    repr_data->bits        = (MVMint16)bits;
+    /* Any value that is not 0 means unsigned, as in compose. */
+    repr_data->is_unsigned = is_unsigned != 0;
     mk_storage_spec(tc, repr_data->bits, repr_data->is_unsigned, &repr_data->storage_spec);
 
     st->REPR_data = repr_data;
