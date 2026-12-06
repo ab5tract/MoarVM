@@ -18,9 +18,12 @@
 //! here (the tests call the slots through `test_table`).
 //!
 //! In-process only paths that do not throw are tested (a throw longjmps out
-//! of the test), and the specializer hook is not called here: the
-//! differential programs of tools/bench/repr cover the throws, and their
-//! spesh census the hook, instruction for instruction.
+//! of the test); a path that throws runs in a forked child (`childRun`),
+//! which prints what the throw left and whose output the test reads. The
+//! specializer hook is not called here: the differential programs of
+//! tools/bench/repr hold it with their spesh census, instruction for
+//! instruction, and traces/llm/bench/ob-repro/PB-D-fast-emission.nqp the
+//! mark it leaves on a type whose fast box it emits.
 const std = @import("std");
 const moar = @import("moar");
 const c = moar.c;
@@ -126,8 +129,7 @@ fn expectSameReprData(want: *const ReprData, got: *const ReprData) !void {
 const legal_bits = [_]i64{ 1, 2, 4, 8, 16, 32, 64 };
 
 /// How many bytes a type stores whose REPR data says `bits`: 8, 4 and 2 for
-/// 64, 32 and 16, and one byte for every other value, the legal 8, 4, 2 and
-/// 1 and whatever a failed compose left (p6-differences.md D1).
+/// 64, 32 and 16, and one byte for the other legal widths (8, 4, 2 and 1).
 fn storedBytes(bits: i64) usize {
     return switch (bits) {
         64 => 8,
@@ -193,9 +195,14 @@ test "the table built from the Zig functions dumps as the recorded C table" {
     defer out.deinit();
     try repr.dumpOps(test_table, &out.writer);
     try std.testing.expectEqualStrings(@embedFile("p6int_vtable_c.tsv"), out.written());
-    // The dump says `own` for any function in the allocate slot; it has to
-    // be the collector's (serialization.c allocates boot int boxes with it).
-    try expectEqual(@intFromPtr(&c.MVM_gc_allocate_object), @intFromPtr(test_table.allocate.?));
+    // The dump says `own` for any function in the allocate slot. It is the
+    // REPR's own and not the collector's: it marks the type as used before
+    // it allocates, so that a compose to another width is refused once an
+    // object exists (the refusals are tested below). serialization.c
+    // allocates boot int boxes with the collector's function directly; that
+    // stays right, because BOOTInt is used from the VM's start (the int
+    // cache is filled through this slot) and nothing composes it.
+    try expect(@intFromPtr(&c.MVM_gc_allocate_object) != @intFromPtr(test_table.allocate.?));
 }
 
 // ---- the layouts -----------------------------------------------------------
@@ -316,42 +323,6 @@ test "set and get of every width and signedness, on a box and inside another obj
     }
 }
 
-test "a width the REPR data holds after a failed compose is stored as one byte" {
-    // p6-differences.md D1 and D4: compose stores the width before it
-    // checks it, so 3, 128, 0 or a negative number can be what the
-    // functions switch on. The REPR data is set by hand here (the compose
-    // that leaves it so throws).
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
-
-    const int_type = newIntType(tc);
-    const st = int_type.st;
-    const library = &st.*.REPR.*.box_funcs;
-    for ([_]i16{ 3, 128, 0, -9, -32768, 63, 65, 31, 33, 15, 17 }) |left_bits| {
-        errdefer std.debug.print("bits {d}\n", .{left_bits});
-        reprDataOf(int_type).bits = left_bits;
-        for (edge_values) |value| {
-            var zig_buffer: [24]u8 = @splat(marker);
-            var library_buffer: [24]u8 = @splat(marker);
-            var expected_buffer: [24]u8 = @splat(marker);
-            expected_buffer[9] = @truncate(value);
-            set_int(tc, st, null, &zig_buffer[9], @bitCast(value));
-            library.set_int.?(tc, st, null, &library_buffer[9], @bitCast(value));
-            try expectEqualSlices(u8, &expected_buffer, &zig_buffer);
-            try expectEqualSlices(u8, &library_buffer, &zig_buffer);
-            try expectEqual(signedRead(value, 1), get_int(tc, st, null, &zig_buffer[9]));
-            try expectEqual(unsignedRead(value, 1), get_uint(tc, st, null, &zig_buffer[9]));
-            zig_buffer = @splat(marker);
-            set_uint(tc, st, null, &zig_buffer[9], value);
-            try expectEqualSlices(u8, &expected_buffer, &zig_buffer);
-        }
-    }
-    reprDataOf(int_type).bits = 64;
-}
-
 test "copy_to copies the width's bytes and no other" {
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
@@ -401,7 +372,7 @@ test "copy_to copies the width's bytes and no other" {
 
 // ---- the storage spec --------------------------------------------------------
 
-test "get_storage_spec: a composed type's own spec, and the default for bits 0 and for no REPR data" {
+test "get_storage_spec: a composed type's own spec, and the default for no REPR data" {
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
@@ -440,13 +411,11 @@ test "get_storage_spec: a composed type's own spec, and the default for bits 0 a
         }
     }
 
-    // `bits` 0, which a failed compose leaves (C6): the default, whatever
-    // the type's own spec says, as the library answers.
-    const zero_type = composedType(tc, 16, true);
-    reprDataOf(zero_type).bits = 0;
-    try expectEqual(@intFromPtr(default_spec), @intFromPtr(int.getStorageSpec(tc, zero_type.st)));
-    try expectSameSpec(storageSpecOf(tc, zero_type), int.getStorageSpec(tc, zero_type.st));
-    reprDataOf(zero_type).bits = 16;
+    // A type never composed: its own spec too, 64 bits and signed (no path
+    // stores a width of 0, so the function does not test for one).
+    const fresh_type = newIntType(tc);
+    try expectEqual(@intFromPtr(&reprDataOf(fresh_type).storage_spec), @intFromPtr(int.getStorageSpec(tc, fresh_type.st)));
+    try expectSameSpec(default_spec, int.getStorageSpec(tc, fresh_type.st));
 
     // An STable without REPR data (a stub never deserialized): the default.
     var stub_st = std.mem.zeroes(c.MVMSTable);
@@ -458,8 +427,9 @@ test "get_storage_spec: a composed type's own spec, and the default for bits 0 a
 test "compose leaves the REPR data the library's compose leaves" {
     // Each row is a sequence of composes on one type; after every step the
     // type composed by the Zig function and its twin composed by the linked
-    // library hold the same width, signedness and spec. Only widths the
-    // check accepts: a refused one throws (the differential's `compose.*`).
+    // library hold the same width, signedness and spec. Only composes that
+    // are accepted: a refused one throws (the tests in the forked child,
+    // below).
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
@@ -477,43 +447,68 @@ test "compose leaves the REPR data the library's compose leaves" {
         expected_unsigned: ?i16 = null,
     };
     const sequences = [_][]const Step{
-        // Every legal width, signed and unsigned.
-        &.{ .{ .bits = 1, .expected_bits = 1 }, .{ .bits = 2, .unsigned = 1 }, .{ .bits = 4 }, .{ .bits = 8, .unsigned = 0 } },
-        &.{ .{ .bits = 16, .unsigned = 1 }, .{ .bits = 32 }, .{ .bits = 64, .unsigned = 0 }, .{ .bits = 8 } },
-        // The C type codes (D6): char, short, int, long, long long, size_t,
+        // Every legal width, signed and unsigned, each on a type of its own
+        // (a second compose to another width is refused: the tests of the
+        // refusals are below).
+        &.{.{ .bits = 1, .expected_bits = 1, .expected_unsigned = 0 }},
+        &.{.{ .bits = 2, .unsigned = 1, .expected_bits = 2, .expected_unsigned = 1 }},
+        &.{.{ .bits = 4, .expected_bits = 4 }},
+        &.{.{ .bits = 8, .unsigned = 0, .expected_bits = 8, .expected_unsigned = 0 }},
+        &.{.{ .bits = 16, .unsigned = 1, .expected_bits = 16, .expected_unsigned = 1 }},
+        &.{.{ .bits = 32, .expected_bits = 32 }},
+        &.{.{ .bits = 64, .unsigned = 0, .expected_bits = 64 }},
+        &.{.{ .bits = 64, .unsigned = 1, .expected_bits = 64, .expected_unsigned = 1 }},
+        // The C type codes: char, short, int, long, long long, size_t,
         // bool, atomic.
-        &.{
-            .{ .bits = -1, .expected_bits = 8 },  .{ .bits = -2, .expected_bits = 16 }, .{ .bits = -3, .expected_bits = 32 },
-            .{ .bits = -4, .expected_bits = 64 }, .{ .bits = -5, .expected_bits = 64 }, .{ .bits = -6, .expected_bits = 64 },
-            .{ .bits = -7, .expected_bits = 8 },  .{ .bits = -8, .expected_bits = 64 },
-        },
-        // A value that is legal only after the narrowing to 16 bits (C1),
-        // and one that narrows to a C type code.
-        &.{
-            .{ .bits = 65536 + 16, .expected_bits = 16 },    .{ .bits = 3 * 65536 + 1, .expected_bits = 1 },
-            .{ .bits = -65536 + 32, .expected_bits = 32 },   .{ .bits = 65535, .expected_bits = 8 },
-            .{ .bits = 0x1_0000_0040, .expected_bits = 64 }, .{ .bits = 65536 - 2, .expected_bits = 16 },
-        },
-        // `integer` without `bits` resets the width to 64 (C2).
-        &.{ .{ .bits = 16, .unsigned = 1 }, .{ .expected_bits = 64, .expected_unsigned = 1 } },
-        &.{ .{ .bits = 8 }, .{ .unsigned = 1, .expected_bits = 64, .expected_unsigned = 1 } },
+        &.{.{ .bits = -1, .expected_bits = 8 }},
+        &.{.{ .bits = -2, .expected_bits = 16 }},
+        &.{.{ .bits = -3, .expected_bits = 32 }},
+        &.{.{ .bits = -4, .expected_bits = 64 }},
+        &.{.{ .bits = -5, .expected_bits = 64 }},
+        &.{.{ .bits = -6, .expected_bits = 64 }},
+        &.{.{ .bits = -7, .expected_bits = 8 }},
+        &.{.{ .bits = -8, .expected_bits = 64 }},
+        // `integer` without `bits` means 64 bits (C2), and without
+        // `unsigned` the signedness the type has.
+        &.{.{ .expected_bits = 64, .expected_unsigned = 0 }},
+        &.{.{ .unsigned = 1, .expected_bits = 64, .expected_unsigned = 1 }},
+        &.{ .{ .bits = 64, .unsigned = 1 }, .{ .expected_bits = 64, .expected_unsigned = 1 } },
         // No `integer` key, a null under it, a null in place of the hash:
-        // nothing is read and the spec is made again from what is there.
+        // nothing is read and nothing changes; and such a compose does not
+        // count as the type's compose (the one with the key that follows
+        // may still choose the width).
         &.{
             .{ .bits = 16, .unsigned = 1 },
             .{ .shape = .empty_hash, .expected_bits = 16, .expected_unsigned = 1 },
             .{ .shape = .vm_null, .expected_bits = 16, .expected_unsigned = 1 },
             .{ .shape = .integer_null, .expected_bits = 16, .expected_unsigned = 1 },
         },
-        // `unsigned` is narrowed to 16 bits and is sticky (C3, D3).
         &.{
-            .{ .bits = 32, .unsigned = 256, .expected_unsigned = 256 },     .{ .bits = 8, .expected_unsigned = 256 },
-            .{ .bits = 8, .unsigned = 65536, .expected_unsigned = 0 },      .{ .bits = 8, .unsigned = -1, .expected_unsigned = -1 },
-            .{ .bits = 8, .unsigned = 32768, .expected_unsigned = -32768 },
+            .{ .shape = .empty_hash, .expected_bits = 64, .expected_unsigned = 0 },
+            .{ .shape = .vm_null, .expected_bits = 64, .expected_unsigned = 0 },
+            .{ .shape = .integer_null, .expected_bits = 64, .expected_unsigned = 0 },
+            .{ .bits = 8, .unsigned = 1, .expected_bits = 8, .expected_unsigned = 1 },
         },
-        // On a type never composed before.
-        &.{.{ .shape = .empty_hash, .expected_bits = 64, .expected_unsigned = 0 }},
-        &.{.{ .unsigned = 2, .expected_bits = 64, .expected_unsigned = 2 }},
+        // `unsigned` is stored as 0 or 1: any value that is not 0 means
+        // unsigned, whatever its low 16 bits are (C3).
+        &.{.{ .bits = 32, .unsigned = 2, .expected_unsigned = 1 }},
+        &.{.{ .bits = 32, .unsigned = 256, .expected_unsigned = 1 }},
+        &.{.{ .bits = 8, .unsigned = 65536, .expected_unsigned = 1 }},
+        &.{.{ .bits = 8, .unsigned = -1, .expected_unsigned = 1 }},
+        &.{.{ .bits = 8, .unsigned = 32768, .expected_unsigned = 1 }},
+        &.{.{ .bits = 8, .unsigned = 0x1_0000_0000, .expected_unsigned = 1 }},
+        &.{.{ .unsigned = 2, .expected_bits = 64, .expected_unsigned = 1 }},
+        // A second compose with the same result is accepted: the same
+        // width and signedness, the width as its C type code, another
+        // non-zero `unsigned`, and `unsigned` left out (the signedness the
+        // type has is kept).
+        &.{
+            .{ .bits = 16, .unsigned = 1 },
+            .{ .bits = 16, .unsigned = 1, .expected_bits = 16, .expected_unsigned = 1 },
+            .{ .bits = -2, .unsigned = 7, .expected_bits = 16, .expected_unsigned = 1 },
+            .{ .bits = 16, .expected_bits = 16, .expected_unsigned = 1 },
+        },
+        &.{ .{ .bits = 8 }, .{ .bits = 8, .unsigned = 0, .expected_bits = 8, .expected_unsigned = 0 }, .{ .bits = -1, .expected_bits = 8 } },
     };
     for (sequences, 0..) |sequence, sequence_index| {
         const zig_type = newIntType(tc);
@@ -535,50 +530,347 @@ test "compose leaves the REPR data the library's compose leaves" {
             try expectSameReprData(reprDataOf(library_type), reprDataOf(zig_type));
             if (step.expected_bits) |expected_bits| try expectEqual(expected_bits, reprDataOf(zig_type).bits);
             if (step.expected_unsigned) |expected_unsigned| try expectEqual(expected_unsigned, reprDataOf(zig_type).is_unsigned);
+            // The spec is made from what the REPR data holds, at every step.
+            const spec = &reprDataOf(zig_type).storage_spec;
+            try expectEqual(@as(u16, @intCast(reprDataOf(zig_type).bits)), spec.bits);
+            try expectEqual(@as(u8, @intCast(reprDataOf(zig_type).is_unsigned)), spec.is_unsigned);
         }
     }
 }
 
-test "compose after a failed compose makes the spec from the width that was left" {
-    // D13: with no `integer` key nothing is checked, and the spec is made
-    // from whatever `bits` holds unless that is 0. The rejected width is
-    // put there by hand (the compose that leaves it throws).
+// ---- throwing paths, in a forked child -----------------------------------------
+
+extern "c" fn pipe(fds: *[2]c_int) c_int;
+extern "c" fn dup2(old_fd: c_int, new_fd: c_int) c_int;
+extern "c" fn read(fd: c_int, buffer: [*]u8, length: usize) isize;
+extern "c" fn write(fd: c_int, buffer: [*]const u8, length: usize) isize;
+extern "c" fn close(fd: c_int) c_int;
+extern "c" fn fork() c_int;
+extern "c" fn atexit(handler: *const fn () callconv(.c) void) c_int;
+extern "c" fn exit(status: c_int) noreturn;
+extern "c" fn alarm(seconds: c_uint) c_uint;
+extern "c" fn prctl(option: c_int, ...) c_int;
+const PR_SET_DUMPABLE = 4;
+
+/// What a `childRun` child prints when it exits, set by the child before
+/// the call that may throw: the state the throw left behind.
+pub var child_exit_report: ?*const fn () void = null;
+
+fn reportAtChildExit() callconv(.c) void {
+    if (child_exit_report) |report| report();
+}
+
+/// Writes formatted text to fd 1 (in a `childRun` child, the pipe).
+pub fn childPrint(comptime format: []const u8, args: anytype) void {
+    var text_buffer: [512]u8 = undefined;
+    const text = std.fmt.bufPrint(&text_buffer, format, args) catch unreachable;
+    _ = write(1, text.ptr, text.len);
+}
+
+/// What a `childRun` child printed and how it ended.
+pub const ChildResult = struct {
+    output: [4096]u8 = undefined,
+    length: usize = 0,
+    /// The exit status, or null when the child died of a signal.
+    exit_code: ?u8 = null,
+    signal: ?std.c.SIG = null,
+
+    pub fn text(result: *const ChildResult) []const u8 {
+        return result.output[0..result.length];
+    }
+    /// Expects `needle` in the output (printed with the output if absent).
+    pub fn expectHas(result: *const ChildResult, needle: []const u8) !void {
+        if (std.mem.find(u8, result.text(), needle) == null) {
+            std.debug.print("child output lacks \"{s}\" (signal {?}, exit {?}):\n{s}\n", .{ needle, result.signal, result.exit_code, result.text() });
+            return error.TestUnexpectedResult;
+        }
+    }
+    /// Expects the child to have thrown `message` with no handler (the VM
+    /// prints "Unhandled exception: <message>" and exits 1).
+    pub fn expectThrew(result: *const ChildResult, message: []const u8) !void {
+        var needle_buffer: [512]u8 = undefined;
+        try result.expectHas(std.fmt.bufPrint(&needle_buffer, "Unhandled exception: {s}\n", .{message}) catch unreachable);
+        try expectEqual(@as(?u8, 1), result.exit_code);
+    }
+    /// Expects the call to have returned (no throw).
+    pub fn expectReturned(result: *const ChildResult) !void {
+        try result.expectHas("returned\n");
+        try expectEqual(@as(?u8, 0), result.exit_code);
+    }
+};
+
+/// Runs `function(args...)` in a forked child, with fds 1 and 2 on a pipe
+/// the parent reads, and returns what it printed and how it ended. A throw
+/// has no handler there (no interpreter frame), so the VM prints "Unhandled
+/// exception: <message>" and exits 1; `child_exit_report`, which the
+/// function sets, runs at that exit and prints what the throw left. If the
+/// call returns, the child prints "returned" and exits 0 (reporting too).
+/// So a test checks a throwing path, which in-process would longjmp out of
+/// the test. (The array's tests have the same helper for their bodies,
+/// vmarray_elements_test.zig `childThrow`.)
+pub fn childRun(comptime function: anytype, args: anytype) !ChildResult {
+    var pipe_fds: [2]c_int = undefined;
+    try expectEqual(@as(c_int, 0), pipe(&pipe_fds));
+    const pid = fork();
+    if (pid == 0) {
+        _ = close(pipe_fds[0]);
+        _ = dup2(pipe_fds[1], 1);
+        _ = dup2(pipe_fds[1], 2);
+        _ = prctl(PR_SET_DUMPABLE, @as(c_ulong, 0));
+        // A child that hangs dies of SIGALRM instead of stalling the test.
+        _ = alarm(60);
+        _ = atexit(&reportAtChildExit);
+        @call(.auto, function, args);
+        childPrint("returned\n", .{});
+        exit(0);
+    }
+    _ = close(pipe_fds[1]);
+    try expect(pid > 0);
+    var result: ChildResult = .{};
+    while (result.length < result.output.len) {
+        const read_length = read(pipe_fds[0], result.output[result.length..].ptr, result.output.len - result.length);
+        if (read_length <= 0) break;
+        result.length += @intCast(read_length);
+    }
+    _ = close(pipe_fds[0]);
+    var status: c_int = 0;
+    try expectEqual(pid, std.c.waitpid(pid, &status, 0));
+    const wait_status: u32 = @bitCast(status);
+    if (std.c.W.IFSIGNALED(wait_status))
+        result.signal = std.c.W.TERMSIG(wait_status)
+    else
+        result.exit_code = @intCast(std.c.W.EXITSTATUS(wait_status));
+    return result;
+}
+
+/// Whose function a child calls: the Zig one directly, or the linked
+/// library's (the C file or, when `-Dzig-reprs` selects it, the Zig one
+/// over the VM's allocator).
+pub const Side = enum { zig, library };
+pub const both_sides = [_]Side{ .zig, .library };
+
+/// The STable whose REPR data a child reports when it exits.
+var watched_st: ?*c.MVMSTable = null;
+
+/// `state: bits=B unsigned=U spec=bits/align/boxed_primitive/is_unsigned`,
+/// or `state: no REPR data`.
+fn reportWatchedType() void {
+    const st = watched_st orelse return;
+    const held_repr_data: ?*const ReprData = @ptrCast(@alignCast(st.REPR_data));
+    const repr_data = held_repr_data orelse return childPrint("state: no REPR data\n", .{});
+    const spec = &repr_data.storage_spec;
+    childPrint("state: bits={d} unsigned={d} spec={d}/{d}/{d}/{d}\n", .{ repr_data.bits, repr_data.is_unsigned, spec.bits, spec.@"align", spec.boxed_primitive, spec.is_unsigned });
+}
+
+/// The states the tests leave a type in before the compose under test.
+const state_fresh = "state: bits=64 unsigned=0 spec=64/8/1/0\n";
+const state_16_unsigned = "state: bits=16 unsigned=1 spec=16/2/10/1\n";
+
+/// What a compose's `bits` or `unsigned` is in a child: left out, a boxed
+/// integer, or an object no integer can be read from (the BOOTInt type
+/// object, for which `MVM_repr_get_int` throws).
+const Given = union(enum) {
+    absent,
+    integer: i64,
+    unreadable,
+
+    fn object(given: Given, tc: *c.MVMThreadContext) ?*Object {
+        return switch (given) {
+            .absent => null,
+            .integer => |value| c.MVM_repr_box_int(tc, tc.instance.*.boot_types.BOOTInt, value),
+            .unreadable => tc.instance.*.boot_types.BOOTInt,
+        };
+    }
+};
+const unreadable_message = "Cannot unbox a type object (BOOTInt) to int.";
+
+/// The hash `{ integer => { bits => ..., unsigned => ... } }` from two
+/// `Given`s.
+fn integerInfoFrom(tc: *c.MVMThreadContext, bits: Given, unsigned: Given) *Object {
+    const str_consts = &tc.instance.*.str_consts;
+    const boot_types = &tc.instance.*.boot_types;
+    const info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    const integer_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    if (bits.object(tc)) |bits_object| c.MVM_repr_bind_key_o(tc, integer_info, str_consts.bits, bits_object);
+    if (unsigned.object(tc)) |unsigned_object| c.MVM_repr_bind_key_o(tc, integer_info, str_consts.unsigned_str, unsigned_object);
+    c.MVM_repr_bind_key_o(tc, info, str_consts.integer, integer_info);
+    return info;
+}
+
+/// What happened to a type before the compose under test.
+const Prior = enum {
+    /// Made and nothing else: 64 bits, signed, not composed, not used.
+    fresh,
+    /// Composed to 16 bits, unsigned.
+    composed_16_unsigned,
+    /// Composed to 64 bits, signed (what a fresh type is, but composed).
+    composed_64_signed,
+    /// Not composed; an object of it boxed (`MVM_repr_box_int`).
+    boxed,
+    /// Not composed; an object of it allocated (`MVM_repr_alloc_init`).
+    allocated,
+    /// Not composed; a box of it cloned.
+    cloned,
+};
+
+/// In a child: a type in the state `prior`, with the debug name `name` when
+/// given, composed on `side` with `bits` and `unsigned`. The exit report
+/// prints the type's REPR data.
+fn composeInChild(tc: *c.MVMThreadContext, side: Side, prior: Prior, name: ?[*:0]const u8, bits: Given, unsigned: Given) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const int_type = newIntType(tc);
+    if (name) |debug_name|
+        c.MVM_6model_set_debug_name(tc, int_type, c.MVM_string_ascii_decode_nt(tc, tc.instance.*.VMString, debug_name));
+    switch (prior) {
+        .fresh => {},
+        .composed_16_unsigned => composeInteger(tc, int_type, 16, 1),
+        .composed_64_signed => composeInteger(tc, int_type, 64, 0),
+        .boxed => _ = c.MVM_repr_box_int(tc, int_type, 5),
+        .allocated => _ = c.MVM_repr_alloc_init(tc, int_type),
+        .cloned => _ = c.MVM_repr_clone(tc, c.MVM_repr_box_int(tc, int_type, 5)),
+    }
+    const info = integerInfoFrom(tc, bits, unsigned);
+    watched_st = int_type.st;
+    child_exit_report = &reportWatchedType;
+    switch (side) {
+        .zig => int.compose(tc, int_type.st, info),
+        .library => c.MVM_repr_compose(tc, int_type, info),
+    }
+}
+
+test "a compose that throws leaves the type as it was" {
+    // Area A (p6-differences.md C1, C6, D4, D7, D11, D13, D15): the width
+    // and the signedness are read into 64-bit locals and checked there, and
+    // stored only when every read and check has passed. Before, the width
+    // was stored first (so a refused one stayed in the REPR data, with the
+    // spec of the compose before), and it was checked after the narrowing
+    // to 16 bits (so 65544 was 8 bits and 65535 the C type code -1).
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
 
-    for ([_]i16{ 3, 128, -9, 0 }) |left_bits| {
-        errdefer std.debug.print("bits {d}\n", .{left_bits});
-        const zig_type = composedType(tc, 16, true);
-        const library_type = composedType(tc, 16, true);
-        reprDataOf(zig_type).bits = left_bits;
-        reprDataOf(library_type).bits = left_bits;
-        const empty_info = c.MVM_repr_alloc_init(tc, tc.instance.*.boot_types.BOOTHash);
-        int.compose(tc, zig_type.st, empty_info);
-        c.MVM_repr_compose(tc, library_type, empty_info);
-        try expectSameReprData(reprDataOf(library_type), reprDataOf(zig_type));
-        // 0 leaves the old spec (16 bits); any other value is written into
-        // the spec as 16 unsigned bits, with a byte's alignment.
-        const spec = &reprDataOf(zig_type).storage_spec;
-        if (left_bits == 0) {
-            try expectEqual(@as(u16, 16), spec.bits);
-            try expectEqual(@as(u16, 2), spec.@"align");
-        } else {
-            try expectEqual(@as(u16, @bitCast(left_bits)), spec.bits);
-            try expectEqual(@as(u16, 1), spec.@"align");
+    const Row = struct { prior: Prior, bits: Given, unsigned: Given = .absent, message: []const u8 };
+    const rows = [_]Row{
+        // The width is refused, with the value given in the message.
+        .{ .prior = .fresh, .bits = .{ .integer = 3 }, .message = "MVMP6int: Unsupported int size (3bit)" },
+        .{ .prior = .fresh, .bits = .{ .integer = 0 }, .message = "MVMP6int: Unsupported int size (0bit)" },
+        .{ .prior = .fresh, .bits = .{ .integer = 128 }, .unsigned = .{ .integer = 1 }, .message = "MVMP6int: Unsupported int size (128bit)" },
+        .{ .prior = .composed_16_unsigned, .bits = .{ .integer = 3 }, .message = "MVMP6int: Unsupported int size (3bit)" },
+        .{ .prior = .composed_16_unsigned, .bits = .{ .integer = -9 }, .message = "MVMP6int: Unsupported int size (-9bit)" },
+        // Values whose low 16 bits are a legal width or a C type code.
+        .{ .prior = .fresh, .bits = .{ .integer = 65536 + 8 }, .message = "MVMP6int: Unsupported int size (65544bit)" },
+        .{ .prior = .composed_16_unsigned, .bits = .{ .integer = 65536 + 16 }, .message = "MVMP6int: Unsupported int size (65552bit)" },
+        .{ .prior = .fresh, .bits = .{ .integer = 32768 }, .message = "MVMP6int: Unsupported int size (32768bit)" },
+        .{ .prior = .fresh, .bits = .{ .integer = 65535 }, .message = "MVMP6int: Unsupported int size (65535bit)" },
+        .{ .prior = .fresh, .bits = .{ .integer = 0x1_0000_0040 }, .message = "MVMP6int: Unsupported int size (4294967360bit)" },
+        .{ .prior = .fresh, .bits = .{ .integer = -65536 + 32 }, .message = "MVMP6int: Unsupported int size (-65504bit)" },
+        // A read throws: of `bits`, and of `unsigned` after a width that
+        // was read and accepted.
+        .{ .prior = .fresh, .bits = .unreadable, .unsigned = .{ .integer = 1 }, .message = unreadable_message },
+        .{ .prior = .fresh, .bits = .{ .integer = 8 }, .unsigned = .unreadable, .message = unreadable_message },
+        .{ .prior = .fresh, .bits = .absent, .unsigned = .unreadable, .message = unreadable_message },
+        .{ .prior = .composed_16_unsigned, .bits = .{ .integer = 32 }, .unsigned = .unreadable, .message = unreadable_message },
+    };
+    for (rows, 0..) |row, row_index| {
+        for (both_sides) |side| {
+            errdefer std.debug.print("row {d}, {t}\n", .{ row_index, side });
+            const result = try childRun(composeInChild, .{ tc, side, row.prior, null, row.bits, row.unsigned });
+            try result.expectThrew(row.message);
+            try result.expectHas(if (row.prior == .fresh) state_fresh else state_16_unsigned);
         }
     }
 }
 
-test "MVMP6int_is_unsigned answers with the 16 bits the REPR data holds" {
+test "a compose to another width or signedness is refused once the type is composed or used" {
+    // Area D (p6-differences.md C8, D5): a type's width and signedness are
+    // what its boxes, the attribute slots laid out from it and the code
+    // specialised for it were made with. Once a compose with the `integer`
+    // key has succeeded, or an object of the type has been allocated, a
+    // compose whose result differs throws and leaves the type as it was; a
+    // compose with the same result is accepted. (A type that the
+    // specialiser emitted a fast box for, that a class laid a slot out
+    // from, or that was read from a serialized blob is refused the same
+    // way: ob-repro/PB-D-fast-emission.nqp and PB-D-recompose.nqp 6 and 7,
+    // and for the blob the deserializer's test below.)
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const refusal_of_anonymous = "MVMP6int: Type <anon> is already composed with another width or signedness";
+    const refusal_of_named = "MVMP6int: Type narrow is already composed with another width or signedness";
+    const Row = struct { prior: Prior, name: ?[*:0]const u8 = null, bits: Given, unsigned: Given = .absent, refusal: ?[]const u8, state: []const u8 };
+    const state_64_signed = state_fresh;
+    const rows = [_]Row{
+        // After a compose: another width, another signedness, and `integer`
+        // without `bits`, which means 64 bits.
+        .{ .prior = .composed_16_unsigned, .bits = .{ .integer = 32 }, .unsigned = .{ .integer = 1 }, .refusal = refusal_of_anonymous, .state = state_16_unsigned },
+        .{ .prior = .composed_16_unsigned, .bits = .{ .integer = 8 }, .refusal = refusal_of_anonymous, .state = state_16_unsigned },
+        .{ .prior = .composed_16_unsigned, .bits = .{ .integer = 16 }, .unsigned = .{ .integer = 0 }, .refusal = refusal_of_anonymous, .state = state_16_unsigned },
+        .{ .prior = .composed_16_unsigned, .bits = .absent, .refusal = refusal_of_anonymous, .state = state_16_unsigned },
+        .{ .prior = .composed_16_unsigned, .bits = .{ .integer = -3 }, .refusal = refusal_of_anonymous, .state = state_16_unsigned },
+        .{ .prior = .composed_16_unsigned, .name = "narrow", .bits = .{ .integer = 64 }, .refusal = refusal_of_named, .state = state_16_unsigned },
+        .{ .prior = .composed_64_signed, .bits = .{ .integer = 64 }, .unsigned = .{ .integer = 1 }, .refusal = refusal_of_anonymous, .state = state_64_signed },
+        .{ .prior = .composed_64_signed, .bits = .{ .integer = 32 }, .refusal = refusal_of_anonymous, .state = state_64_signed },
+        // A refused width is reported before the refusal of the compose,
+        // and so is a read that throws.
+        .{ .prior = .composed_16_unsigned, .bits = .{ .integer = 65536 + 16 }, .refusal = "MVMP6int: Unsupported int size (65552bit)", .state = state_16_unsigned },
+        .{ .prior = .composed_16_unsigned, .bits = .{ .integer = 32 }, .unsigned = .unreadable, .refusal = unreadable_message, .state = state_16_unsigned },
+        // The same result is accepted.
+        .{ .prior = .composed_16_unsigned, .bits = .{ .integer = 16 }, .unsigned = .{ .integer = 256 }, .refusal = null, .state = state_16_unsigned },
+        .{ .prior = .composed_16_unsigned, .bits = .{ .integer = -2 }, .refusal = null, .state = state_16_unsigned },
+        .{ .prior = .composed_64_signed, .bits = .absent, .refusal = null, .state = state_64_signed },
+        // A type never composed that has an object, by each way the VM's
+        // own code allocates one through the REPR: its first compose may
+        // only say what the type is.
+        .{ .prior = .boxed, .bits = .{ .integer = 8 }, .refusal = refusal_of_anonymous, .state = state_64_signed },
+        .{ .prior = .boxed, .name = "narrow", .bits = .{ .integer = 64 }, .unsigned = .{ .integer = 1 }, .refusal = refusal_of_named, .state = state_64_signed },
+        .{ .prior = .allocated, .bits = .{ .integer = 16 }, .refusal = refusal_of_anonymous, .state = state_64_signed },
+        .{ .prior = .cloned, .bits = .{ .integer = 32 }, .refusal = refusal_of_anonymous, .state = state_64_signed },
+        .{ .prior = .boxed, .bits = .{ .integer = 64 }, .unsigned = .{ .integer = 0 }, .refusal = null, .state = state_64_signed },
+        .{ .prior = .allocated, .bits = .absent, .refusal = null, .state = state_64_signed },
+        // A fresh type composes to anything (the control).
+        .{ .prior = .fresh, .bits = .{ .integer = 16 }, .unsigned = .{ .integer = 1 }, .refusal = null, .state = state_16_unsigned },
+    };
+    for (rows, 0..) |row, row_index| {
+        for (both_sides) |side| {
+            errdefer std.debug.print("row {d}, {t}\n", .{ row_index, side });
+            const result = try childRun(composeInChild, .{ tc, side, row.prior, row.name, row.bits, row.unsigned });
+            if (row.refusal) |refusal| try result.expectThrew(refusal) else try result.expectReturned();
+            try result.expectHas(row.state);
+        }
+    }
+}
+
+/// In a child: a type made by the test table (the Zig REPR over the
+/// testing allocator), an object of it allocated through the table's own
+/// `allocate` slot, then composed to 8 bits by the Zig function.
+fn composeAfterOwnAllocateInChild(tc: *c.MVMThreadContext) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const zig_type: *Object = test_table.type_object_for.?(tc, null);
+    _ = test_table.allocate.?(tc, zig_type.st);
+    watched_st = zig_type.st;
+    child_exit_report = &reportWatchedType;
+    test_table.compose.?(tc, zig_type.st, integerInfo(tc, 8, null));
+}
+
+test "the Zig table's allocate slot marks the type: its first compose to another width is refused" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    const result = try childRun(composeAfterOwnAllocateInChild, .{tc});
+    try result.expectThrew("MVMP6int: Type <anon> is already composed with another width or signedness");
+    try result.expectHas(state_fresh);
+}
+
+test "MVMP6int_is_unsigned answers 0 or 1" {
     // The function's one caller is a native call with a P6int object in a
     // variadic position (nativecall.c, determine_type_from_arg), and its
     // answer changes nothing a program prints (OB34), so the differential
-    // cannot hold it; this does. `unsigned` is narrowed to 16 bits in the
-    // REPR data, which the function returns, and to 8 in the storage spec
-    // (p6-differences.md C3), and it is sticky across composes (D3).
+    // cannot hold it; this does. Compose stores `unsigned` as 0 or 1: any
+    // value that is not 0 means unsigned (before area A it was narrowed to
+    // 16 bits in the REPR data and to 8 in the storage spec, so 256 was
+    // unsigned by one and signed by the other and 65536 was signed:
+    // p6-differences.md C3).
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
@@ -596,50 +888,29 @@ test "MVMP6int_is_unsigned answers with the 16 bits the REPR data holds" {
     try expectEqual(@as(u8, 0), storageSpecOf(tc, signed_type).is_unsigned);
     try expectEqual(@as(u16, c.MVM_STORAGE_SPEC_BP_INT), storageSpecOf(tc, signed_type).boxed_primitive);
 
-    // What compose was given, the answer, and what the storage spec says:
-    // 256 is unsigned by the answer and by the boxed primitive while the
-    // spec's 8-bit field reads 0; 65536 is 0 after the narrowing, a signed
-    // type; -1 is -1 in 16 bits and 255 in 8.
-    const Case = struct { given: i64, answer: i16, spec_is_unsigned: u8, boxed_primitive: u16 };
-    const cases = [_]Case{
-        .{ .given = 0, .answer = 0, .spec_is_unsigned = 0, .boxed_primitive = c.MVM_STORAGE_SPEC_BP_INT },
-        .{ .given = 1, .answer = 1, .spec_is_unsigned = 1, .boxed_primitive = c.MVM_STORAGE_SPEC_BP_UINT64 },
-        .{ .given = 2, .answer = 2, .spec_is_unsigned = 2, .boxed_primitive = c.MVM_STORAGE_SPEC_BP_UINT64 },
-        .{ .given = 255, .answer = 255, .spec_is_unsigned = 255, .boxed_primitive = c.MVM_STORAGE_SPEC_BP_UINT64 },
-        .{ .given = 256, .answer = 256, .spec_is_unsigned = 0, .boxed_primitive = c.MVM_STORAGE_SPEC_BP_UINT64 },
-        .{ .given = 257, .answer = 257, .spec_is_unsigned = 1, .boxed_primitive = c.MVM_STORAGE_SPEC_BP_UINT64 },
-        .{ .given = 32767, .answer = 32767, .spec_is_unsigned = 255, .boxed_primitive = c.MVM_STORAGE_SPEC_BP_UINT64 },
-        .{ .given = 32768, .answer = -32768, .spec_is_unsigned = 0, .boxed_primitive = c.MVM_STORAGE_SPEC_BP_UINT64 },
-        .{ .given = -1, .answer = -1, .spec_is_unsigned = 255, .boxed_primitive = c.MVM_STORAGE_SPEC_BP_UINT64 },
-        .{ .given = 65536, .answer = 0, .spec_is_unsigned = 0, .boxed_primitive = c.MVM_STORAGE_SPEC_BP_INT },
-        .{ .given = 65537, .answer = 1, .spec_is_unsigned = 1, .boxed_primitive = c.MVM_STORAGE_SPEC_BP_UINT64 },
-    };
-    for (cases) |case| {
+    // What compose was given; the answer, the spec's field and the boxed
+    // primitive agree for every value.
+    for ([_]i64{ 0, 1, 2, 255, 256, 257, 32767, 32768, -1, 65536, 65537, 0x1_0000_0000, std.math.minInt(i64) }) |given| {
         for ([_]i64{ 8, 16, 32, 64 }) |bits| {
             const composed_type = newIntType(tc);
-            composeInteger(tc, composed_type, bits, case.given);
+            composeInteger(tc, composed_type, bits, given);
             const spec = storageSpecOf(tc, composed_type);
-            errdefer std.debug.print("unsigned => {d}, bits => {d}\n", .{ case.given, bits });
-            try expectEqual(case.answer, c.MVMP6int_is_unsigned(composed_type.st));
-            try expectEqual(case.answer, int.isUnsigned(composed_type.st));
-            try expectEqual(case.spec_is_unsigned, spec.is_unsigned);
-            try expectEqual(case.boxed_primitive, spec.boxed_primitive);
+            errdefer std.debug.print("unsigned => {d}, bits => {d}\n", .{ given, bits });
+            const answer: i16 = @intFromBool(given != 0);
+            try expectEqual(answer, c.MVMP6int_is_unsigned(composed_type.st));
+            try expectEqual(answer, int.isUnsigned(composed_type.st));
+            try expectEqual(@as(u8, @intCast(answer)), spec.is_unsigned);
+            try expectEqual(@as(u16, if (given != 0) c.MVM_STORAGE_SPEC_BP_UINT64 else c.MVM_STORAGE_SPEC_BP_INT), spec.boxed_primitive);
             try expectEqual(@as(u16, @intCast(bits)), spec.bits);
         }
     }
 
-    // Sticky: a later compose without the key keeps the answer, one with
-    // the key replaces it.
-    const sticky_type = newIntType(tc);
-    composeInteger(tc, sticky_type, 16, 256);
-    composeInteger(tc, sticky_type, 32, null);
-    try expectEqual(@as(i16, 256), c.MVMP6int_is_unsigned(sticky_type.st));
-    composeInteger(tc, sticky_type, null, null);
-    try expectEqual(@as(i16, 256), c.MVMP6int_is_unsigned(sticky_type.st));
-    try expectEqual(@as(i16, 256), int.isUnsigned(sticky_type.st));
-    composeInteger(tc, sticky_type, 32, 0);
-    try expectEqual(@as(i16, 0), c.MVMP6int_is_unsigned(sticky_type.st));
-    try expectEqual(@as(i16, 0), int.isUnsigned(sticky_type.st));
+    // A later compose that leaves `unsigned` out keeps the answer.
+    const kept_type = newIntType(tc);
+    composeInteger(tc, kept_type, 16, 256);
+    composeInteger(tc, kept_type, 16, null);
+    try expectEqual(@as(i16, 1), c.MVMP6int_is_unsigned(kept_type.st));
+    try expectEqual(@as(i16, 1), int.isUnsigned(kept_type.st));
 }
 
 // ---- REPR data and the allocator ---------------------------------------------
@@ -688,9 +959,16 @@ test "type_object_for makes a 64-bit signed type that the VM boxes, composes and
     try expectEqual(@as(i16, 64), reprDataOf(zig_type).bits);
     try expectEqual(@as(i16, 0), reprDataOf(zig_type).is_unsigned);
 
-    // The VM's own paths reach the Zig functions through the table.
-    const box = c.MVM_repr_box_int(tc, zig_type, -5);
-    try expectEqual(@intFromPtr(st), @intFromPtr(box.*.st));
+    // The VM's own paths reach the Zig functions through the table. A
+    // 64-bit box on a twin, because the type composed below may not have an
+    // object before its compose (the compose would be refused: area D).
+    const wide_type: *Object = test_table.type_object_for.?(tc, null);
+    defer {
+        TestHooks.gcFreeReprData(tc, wide_type.st);
+        wide_type.st.*.REPR_data = null;
+    }
+    const box = c.MVM_repr_box_int(tc, wide_type, -5);
+    try expectEqual(@intFromPtr(wide_type.st), @intFromPtr(box.*.st));
     try expectEqual(@as(i64, -5), c.MVM_repr_get_int(tc, box));
     try expectEqual(bitsOf(-5), c.MVM_repr_get_uint(tc, box));
     c.MVM_repr_compose(tc, zig_type, integerInfo(tc, 16, 1));
@@ -785,7 +1063,7 @@ test "REPR data is serialized as the library serializes it and deserialized into
     defer c.MVM_gc_allocate_gen2_default_clear(tc);
 
     for (legal_bits) |bits| {
-        // 256 and -1: unsigned by the 16 bits, 0 and 255 in the spec (C3).
+        // 256 and -1: unsigned, stored and written as 1.
         for ([_]?i64{ null, 1, 256, -1 }) |unsigned| {
             errdefer std.debug.print("bits => {d}, unsigned => {?d}\n", .{ bits, unsigned });
             const int_type = newIntType(tc);
@@ -816,57 +1094,155 @@ test "REPR data is serialized as the library serializes it and deserialized into
     }
 }
 
-test "deserialize_repr_data narrows the width and the signedness to 16 bits before it checks the width" {
-    // p6-differences.md D14: the reader's 64-bit integers go into the REPR
-    // data's 16-bit fields, and the check looks at the field. No build
-    // serializes such a blob (`serialize_repr_data` writes the 16-bit
-    // fields), so these are made by hand: the width and the signedness as
-    // written, and what they are after the narrowing. Only widths the check
-    // then accepts: a refused one throws.
+test "deserialize_repr_data reads the seven widths, and `unsigned` as 0 or 1" {
+    // Area A applied to the deserializer: the two integers are read into
+    // 64-bit locals and checked there; any `unsigned` that is not 0 is read
+    // as 1. No build writes another value than 0 or 1 (`serialize_repr_data`
+    // writes what compose stored), so the others are written by hand.
+    // Before, both went into 16-bit fields first (p6-differences.md D14):
+    // 65536 was signed and 256 was unsigned with a spec that said signed.
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
     const library_ops = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int);
 
-    const Row = struct { written_bits: i64, written_unsigned: i64, bits: i16, is_unsigned: i16 };
-    const rows = [_]Row{
-        .{ .written_bits = 65536 + 16, .written_unsigned = 65537, .bits = 16, .is_unsigned = 1 },
-        .{ .written_bits = 3 * 65536 + 64, .written_unsigned = 65536, .bits = 64, .is_unsigned = 0 },
-        .{ .written_bits = -65536 + 8, .written_unsigned = 65536 + 256, .bits = 8, .is_unsigned = 256 },
-        .{ .written_bits = 0x1_0000_0001, .written_unsigned = -1, .bits = 1, .is_unsigned = -1 },
-        .{ .written_bits = 32, .written_unsigned = 32768, .bits = 32, .is_unsigned = -32768 },
+    for (legal_bits) |written_bits| {
+        for ([_]i64{ 0, 1, 2, 256, -1, 32768, 65536, 65537, 0x1_0000_0000 }) |written_unsigned| {
+            errdefer std.debug.print("bits written as {d}, unsigned as {d}\n", .{ written_bits, written_unsigned });
+            var blob: GrowBuffer = undefined;
+            blob.init();
+            defer blob.deinit();
+            c.MVM_serialization_write_int(tc, &blob.writer, written_bits);
+            c.MVM_serialization_write_int(tc, &blob.writer, written_unsigned);
+            const expected_unsigned: i16 = @intFromBool(written_unsigned != 0);
+
+            // The Zig function, through the table's slot, over the testing
+            // allocator.
+            var zig_buffer: OneBuffer = undefined;
+            zig_buffer.init(blob.written());
+            var zig_st = std.mem.zeroes(c.MVMSTable);
+            test_table.deserialize_repr_data.?(tc, &zig_st, &zig_buffer.reader);
+            defer test_table.gc_free_repr_data.?(tc, &zig_st);
+            try expectEqual(@as(c.MVMint32, @intCast(blob.written().len)), zig_buffer.read_offset);
+            const zig_repr_data: *const ReprData = @ptrCast(@alignCast(zig_st.REPR_data.?));
+            try expectEqual(@as(i16, @intCast(written_bits)), zig_repr_data.bits);
+            try expectEqual(expected_unsigned, zig_repr_data.is_unsigned);
+            try expectEqual(@as(u16, @intCast(written_bits)), zig_repr_data.storage_spec.bits);
+            try expectEqual(@as(u8, @intCast(expected_unsigned)), zig_repr_data.storage_spec.is_unsigned);
+            try expectEqual(@as(u16, if (written_unsigned != 0) c.MVM_STORAGE_SPEC_BP_UINT64 else c.MVM_STORAGE_SPEC_BP_INT), zig_repr_data.storage_spec.boxed_primitive);
+
+            // The linked library's function on the same bytes; what it
+            // allocated goes back through its own `gc_free_repr_data`.
+            var library_buffer: OneBuffer = undefined;
+            library_buffer.init(blob.written());
+            var library_st = std.mem.zeroes(c.MVMSTable);
+            library_ops.*.deserialize_repr_data.?(tc, &library_st, &library_buffer.reader);
+            defer library_ops.*.gc_free_repr_data.?(tc, &library_st);
+            try expectEqual(zig_buffer.read_offset, library_buffer.read_offset);
+            const library_repr_data: *const ReprData = @ptrCast(@alignCast(library_st.REPR_data.?));
+            try expectSameReprData(library_repr_data, zig_repr_data);
+        }
+    }
+}
+
+/// An allocator source that counts: the deserializer's tests in the child
+/// print how many blocks the function asked for before it threw.
+const CountingSource = struct {
+    var counting_allocator: std.testing.FailingAllocator = .init(std.heap.page_allocator, .{});
+    pub fn get() std.mem.Allocator {
+        return counting_allocator.allocator();
+    }
+};
+const counting_table: *const c.MVMREPROps = &int.Repr(CountingSource).table;
+
+/// The STable a child deserializes REPR data into, and the reader's three
+/// cursors (the reader itself is `MVM_calloc`ed: a read past the end frees
+/// it, serialization.c `fail_deserialize`).
+var child_st: c.MVMSTable = std.mem.zeroes(c.MVMSTable);
+var child_read_buffer: [*c]u8 = null;
+var child_read_offset: c.MVMint32 = 0;
+var child_read_end: [*c]u8 = null;
+
+fn reportChildStable() void {
+    childPrint("allocations={d}\n", .{CountingSource.counting_allocator.allocations});
+    reportWatchedType();
+}
+
+/// What a child does with the STable after `deserialize_repr_data`
+/// returned.
+const AfterRead = enum { nothing, compose_32_signed, compose_16_unsigned };
+
+/// In a child: the integers of `written` serialized into a blob (none, one
+/// or two: a blob that ends early makes the read throw), and `side`'s
+/// `deserialize_repr_data` on it, into a zeroed STable; then `after_read`,
+/// by `side`'s compose. The Zig side runs over `CountingSource`.
+fn deserializeInChild(tc: *c.MVMThreadContext, side: Side, written: []const i64, after_read: AfterRead) void {
+    const repr_ops: *const c.MVMREPROps = switch (side) {
+        .zig => counting_table,
+        .library => c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int),
     };
-    for (rows) |row| {
-        errdefer std.debug.print("bits written as {d}, unsigned as {d}\n", .{ row.written_bits, row.written_unsigned });
-        var blob: GrowBuffer = undefined;
-        blob.init();
-        defer blob.deinit();
-        c.MVM_serialization_write_int(tc, &blob.writer, row.written_bits);
-        c.MVM_serialization_write_int(tc, &blob.writer, row.written_unsigned);
+    var blob: GrowBuffer = undefined;
+    blob.init();
+    for (written) |written_integer| c.MVM_serialization_write_int(tc, &blob.writer, written_integer);
+    child_read_buffer = blob.written().ptr;
+    child_read_end = blob.written().ptr + blob.written().len;
+    const reader: *c.MVMSerializationReader = @ptrCast(@alignCast(c.MVM_calloc(1, @sizeOf(c.MVMSerializationReader))));
+    reader.cur_read_buffer = &child_read_buffer;
+    reader.cur_read_offset = &child_read_offset;
+    reader.cur_read_end = &child_read_end;
+    child_st.REPR = repr_ops;
+    watched_st = &child_st;
+    child_exit_report = &reportChildStable;
+    repr_ops.deserialize_repr_data.?(tc, &child_st, reader);
+    childPrint("read\n", .{});
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    switch (after_read) {
+        .nothing => {},
+        .compose_32_signed => repr_ops.compose.?(tc, &child_st, integerInfo(tc, 32, 0)),
+        .compose_16_unsigned => repr_ops.compose.?(tc, &child_st, integerInfo(tc, 16, 1)),
+    }
+}
 
-        // The Zig function, through the table's slot, over the testing
-        // allocator.
-        var zig_buffer: OneBuffer = undefined;
-        zig_buffer.init(blob.written());
-        var zig_st = std.mem.zeroes(c.MVMSTable);
-        test_table.deserialize_repr_data.?(tc, &zig_st, &zig_buffer.reader);
-        defer test_table.gc_free_repr_data.?(tc, &zig_st);
-        try expectEqual(@as(c.MVMint32, @intCast(blob.written().len)), zig_buffer.read_offset);
-        const zig_repr_data: *const ReprData = @ptrCast(@alignCast(zig_st.REPR_data.?));
-        try expectEqual(row.bits, zig_repr_data.bits);
-        try expectEqual(row.is_unsigned, zig_repr_data.is_unsigned);
-        try expectEqual(@as(u16, @bitCast(row.bits)), zig_repr_data.storage_spec.bits);
+test "deserialize_repr_data checks what it read before it allocates, and a type it read is composed and used" {
+    // Area A (the width as the 64-bit number that was written, in the
+    // check and in the message), area C (OB36: the reads and the check
+    // come before the allocation, so a read past the blob's end or a
+    // refused width leaves no block behind; the Zig side counts the
+    // blocks) and area D (a type read from a blob counts as composed and
+    // as used: the blob may hold objects of it).
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-        // The linked library's function on the same bytes; what it
-        // allocated goes back through its own `gc_free_repr_data`.
-        var library_buffer: OneBuffer = undefined;
-        library_buffer.init(blob.written());
-        var library_st = std.mem.zeroes(c.MVMSTable);
-        library_ops.*.deserialize_repr_data.?(tc, &library_st, &library_buffer.reader);
-        defer library_ops.*.gc_free_repr_data.?(tc, &library_st);
-        try expectEqual(zig_buffer.read_offset, library_buffer.read_offset);
-        const library_repr_data: *const ReprData = @ptrCast(@alignCast(library_st.REPR_data.?));
-        try expectSameReprData(library_repr_data, zig_repr_data);
+    const past_the_end = "Read past end of serialization data buffer";
+    const Row = struct { written: []const i64, after_read: AfterRead = .nothing, message: ?[]const u8, allocations: usize, state: []const u8 };
+    const rows = [_]Row{
+        // A refused width.
+        .{ .written = &.{ 0, 0 }, .message = "MVMP6int: Unsupported int size (0bit)", .allocations = 0, .state = "state: no REPR data\n" },
+        .{ .written = &.{ 3, 1 }, .message = "MVMP6int: Unsupported int size (3bit)", .allocations = 0, .state = "state: no REPR data\n" },
+        .{ .written = &.{ -1, 0 }, .message = "MVMP6int: Unsupported int size (-1bit)", .allocations = 0, .state = "state: no REPR data\n" },
+        .{ .written = &.{ 65536 + 16, 1 }, .message = "MVMP6int: Unsupported int size (65552bit)", .allocations = 0, .state = "state: no REPR data\n" },
+        .{ .written = &.{ 0x1_0000_0001, 0 }, .message = "MVMP6int: Unsupported int size (4294967297bit)", .allocations = 0, .state = "state: no REPR data\n" },
+        // A blob that ends before the width, and before the signedness.
+        .{ .written = &.{}, .message = past_the_end, .allocations = 0, .state = "state: no REPR data\n" },
+        .{ .written = &.{16}, .message = past_the_end, .allocations = 0, .state = "state: no REPR data\n" },
+        // Read; then composed to something else, and to what it is.
+        .{ .written = &.{ 16, 1 }, .message = null, .allocations = 1, .state = state_16_unsigned },
+        .{ .written = &.{ 16, 1 }, .after_read = .compose_32_signed, .message = "MVMP6int: Type <anon> is already composed with another width or signedness", .allocations = 1, .state = state_16_unsigned },
+        .{ .written = &.{ 16, 7 }, .after_read = .compose_16_unsigned, .message = null, .allocations = 1, .state = state_16_unsigned },
+        .{ .written = &.{ 64, 0 }, .after_read = .compose_32_signed, .message = "MVMP6int: Type <anon> is already composed with another width or signedness", .allocations = 1, .state = state_fresh },
+    };
+    for (rows, 0..) |row, row_index| {
+        for (both_sides) |side| {
+            errdefer std.debug.print("row {d}, {t}\n", .{ row_index, side });
+            const result = try childRun(deserializeInChild, .{ tc, side, row.written, row.after_read });
+            if (row.message) |message| try result.expectThrew(message) else try result.expectReturned();
+            try result.expectHas(row.state);
+            if (side == .zig) {
+                var allocations_buffer: [32]u8 = undefined;
+                try result.expectHas(std.fmt.bufPrint(&allocations_buffer, "allocations={d}\n", .{row.allocations}) catch unreachable);
+            }
+        }
     }
 }
 

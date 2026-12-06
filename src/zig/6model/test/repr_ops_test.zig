@@ -375,10 +375,10 @@ test "the linked library's P6int, P6num and P6str tables have the C tables' shap
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc = instance.*.main_thread;
-    const recorded_tables = [_]struct { name: []const u8, ops: *const c.MVMREPROps, recorded_dump: []const u8 }{
-        .{ .name = "P6int", .ops = c.MVMP6int_initialize(tc), .recorded_dump = @embedFile("p6int_vtable_c.tsv") },
-        .{ .name = "P6num", .ops = c.MVMP6num_initialize(tc), .recorded_dump = @embedFile("p6num_vtable_c.tsv") },
-        .{ .name = "P6str", .ops = c.MVMP6str_initialize(tc), .recorded_dump = @embedFile("p6str_vtable_c.tsv") },
+    const recorded_tables = [_]struct { name: []const u8, ops: *const c.MVMREPROps, recorded_dump: []const u8, allocates_with_the_collector: bool }{
+        .{ .name = "P6int", .ops = c.MVMP6int_initialize(tc), .recorded_dump = @embedFile("p6int_vtable_c.tsv"), .allocates_with_the_collector = false },
+        .{ .name = "P6num", .ops = c.MVMP6num_initialize(tc), .recorded_dump = @embedFile("p6num_vtable_c.tsv"), .allocates_with_the_collector = false },
+        .{ .name = "P6str", .ops = c.MVMP6str_initialize(tc), .recorded_dump = @embedFile("p6str_vtable_c.tsv"), .allocates_with_the_collector = true },
     };
     for (recorded_tables) |recorded_table| {
         const text = try dump(recorded_table.ops);
@@ -389,12 +389,21 @@ test "the linked library's P6int, P6num and P6str tables have the C tables' shap
         };
         // The dump prints `own` for any function in the allocate slot, so it
         // cannot tell the collector's MVM_gc_allocate_object from a function
-        // of the REPR's own. It has to be that very function: the
-        // deserializer allocates boot int and str boxes with it directly
-        // (serialization.c, REFVAR_VM_INT and REFVAR_VM_STR), which is right
-        // only while the REPR's allocate does nothing else.
-        std.testing.expectEqual(addr(&c.MVM_gc_allocate_object), addr(recorded_table.ops.allocate.?)) catch |err| {
-            std.debug.print("{s}: the allocate slot is not MVM_gc_allocate_object\n", .{recorded_table.name});
+        // of the REPR's own. P6str's has to be the collector's: the
+        // deserializer allocates boot str boxes with it directly
+        // (serialization.c, REFVAR_VM_STR), which is right only while the
+        // REPR's allocate does nothing else. P6int's and P6num's are their
+        // own since the ported-bugs interlude: they mark the type as used
+        // (a byte of its STable) before they allocate, so that a compose to
+        // another width is refused once an object exists. The deserializer's
+        // direct allocation of boot int boxes (REFVAR_VM_INT) skips that
+        // mark and stays right: it allocates BOOTInt only, which is used
+        // from the VM's start (the int cache is filled through the slot,
+        // bootstrap.c) and which nothing composes; boot num boxes go
+        // through the slot (MVM_repr_alloc_init).
+        const allocates_with_the_collector = addr(&c.MVM_gc_allocate_object) == addr(recorded_table.ops.allocate.?);
+        std.testing.expectEqual(recorded_table.allocates_with_the_collector, allocates_with_the_collector) catch |err| {
+            std.debug.print("{s}: the allocate slot is MVM_gc_allocate_object: {}\n", .{ recorded_table.name, allocates_with_the_collector });
             return err;
         };
     }
@@ -433,6 +442,9 @@ fn tStorageSpec(_: Tc, _: St) callconv(.c) [*c]const c.MVMStorageSpec {
 fn tSerialize(_: Tc, _: St, _: ?*anyopaque, _: [*c]c.MVMSerializationWriter) callconv(.c) void {}
 fn tDeserialize(_: Tc, _: St, _: Obj, _: ?*anyopaque, _: [*c]c.MVMSerializationReader) callconv(.c) void {}
 fn tSerializeReprData(_: Tc, _: St, _: [*c]c.MVMSerializationWriter) callconv(.c) void {}
+fn tAllocate(_: Tc, _: St) callconv(.c) Obj {
+    return null;
+}
 fn tStReader(_: Tc, _: St, _: [*c]c.MVMSerializationReader) callconv(.c) void {}
 fn tFreeReprData(_: Tc, _: St) callconv(.c) void {}
 fn tCompose(_: Tc, _: St, _: Obj) callconv(.c) void {}
@@ -445,7 +457,7 @@ const P6int = struct {
     pub const name = "P6int";
     pub const ID = c.MVM_REPR_ID_P6int;
     pub const type_object_for = tObjectFor;
-    pub const allocate = &c.MVM_gc_allocate_object;
+    pub const allocate = tAllocate;
     pub const copy_to = tCopyTo;
     pub const box_funcs = struct {
         pub const set_int = tSetInt;
@@ -498,7 +510,7 @@ test "P6int and MVMCode, declared for repr.Ops, get their C tables' shape" {
     defer std.testing.allocator.free(p6int_dump);
     try std.testing.expectEqualStrings(@embedFile("p6int_vtable_c.tsv"), p6int_dump);
     try expectSameShape(c.MVMCode_initialize(tc), &code);
-    // The C function in the allocate slot is the very one, as serialization.c
-    // expects.
-    try std.testing.expectEqual(addr(&c.MVM_gc_allocate_object), addr(p6int.allocate.?));
+    // The function in the allocate slot is the very one the declaration
+    // names (P6int's own, which marks the type as used: P6int.c).
+    try std.testing.expectEqual(addr(&tAllocate), addr(p6int.allocate.?));
 }
