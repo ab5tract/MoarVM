@@ -170,6 +170,22 @@ pub inline fn noteTypeUsed(st: St) void {
     c.MVM_6model_note_type_used(st);
 }
 
+/// Whether `compose` of P6int and of P6num may still change what the type
+/// is: not once the type is composed (`composed`: the REPR data's byte, set
+/// by a compose with the REPR's key that succeeded and by the
+/// deserializer) or has been used (the STable's byte, `noteTypeUsed`).
+pub inline fn isSettled(st: St, composed: c.MVMuint8) bool {
+    return composed != 0 or st.*.type_has_been_used != 0;
+}
+
+/// The name a refused compose prints for the type of `st`: its debug name,
+/// or `<anon>` when it has none (the C's `*debug_name ? debug_name :
+/// "<anon>"`).
+pub inline fn nameForRefusal(tc: Tc, st: St) [*c]const u8 {
+    const debug_name: [*c]const u8 = c.MVM_6model_get_stable_debug_name(tc, st);
+    return if (debug_name[0] != 0) debug_name else "<anon>";
+}
+
 /// The `allocate` slot of P6int and of P6num (the static `allocate` of
 /// P6int.c and of P6num.c): notes that the type has an object, then
 /// allocates with the collector's function. P6str's slot is the

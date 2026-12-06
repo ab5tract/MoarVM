@@ -961,11 +961,16 @@ test "the type's used byte and the REPR data's composed byte are set where the t
     try expectEqual(@as(u8, 1), library_type.st.*.type_has_been_used);
     try expectEqual(@as(u8, 1), zig_type.st.*.type_has_been_used);
     // On a stub STable too (no REPR data yet: the deserializer allocates
-    // objects before it reads their type's REPR data).
+    // objects before it reads their type's REPR data). The stub is a
+    // variable here, marked as old so that the object's reference to it
+    // meets no write barrier.
     var stub_st = std.mem.zeroes(c.MVMSTable);
+    stub_st.header.flags2 = c.MVM_CF_SECOND_GEN;
+    stub_st.REPR = test_table;
     stub_st.size = @sizeOf(c.MVMP6int);
     _ = test_table.allocate.?(tc, &stub_st);
     try expectEqual(@as(u8, 1), stub_st.type_has_been_used);
+    try expect(stub_st.REPR_data == null);
 
     // REPR data that was read is composed, and its type used.
     var blob: GrowBuffer = undefined;

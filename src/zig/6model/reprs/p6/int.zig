@@ -319,6 +319,10 @@ const c_type_codes = .{
 /// (for a C type code, the width it stands for).
 const unsupported_size_format = "MVMP6int: Unsupported int size (%" ++ c.PRId64 ++ "bit)";
 
+/// The format of `compose`'s refusal to change a type that is composed or
+/// used; the argument is the type's debug name or `<anon>`.
+const already_composed_format = "MVMP6int: Type %s is already composed with another width or signedness";
+
 /// `compose` (P6int.c `compose`): reads `{ integer => { bits, unsigned } }`
 /// and, when every read and check has passed, stores the width and the
 /// signedness and makes the storage spec from them. A compose that throws
@@ -333,7 +337,15 @@ const unsupported_size_format = "MVMP6int: Unsupported int size (%" ++ c.PRId64 
 /// - `unsigned` means unsigned for any value that is not 0, and is stored
 ///   as 0 or 1; without the key the type keeps the signedness it has (D3);
 /// - without the `integer` key nothing is read and nothing changes (the
-///   spec is always the one of the width the type has).
+///   spec is always the one of the width the type has), and the compose
+///   does not count as the type's;
+/// - once the type is composed or used (`shared.isSettled`), a result that
+///   differs from the width and the signedness the type has is refused
+///   with `already_composed_format`, after the reads and the width check:
+///   boxes, attribute slots and specialised code were made with what the
+///   type is (C8, D5). The same result is accepted, so a compose that
+///   names the type's width and leaves `unsigned` out is, and `integer`
+///   without `bits` is refused on a type of another width than 64.
 pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
     const repr_data = shared.reprDataOf(ReprData, st);
     // The C copies the string constants; they do not change.
@@ -354,9 +366,14 @@ pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
     if (c.MVM_is_null(tc, is_unsigned_object) == 0)
         new_is_unsigned = c.MVM_repr_get_int(tc, is_unsigned_object) != 0;
 
+    if (shared.isSettled(st, repr_data.*.composed) and
+        (new_bits != repr_data.*.bits or new_is_unsigned != (repr_data.*.is_unsigned != 0)))
+        c.MVM_exception_throw_adhoc(tc, already_composed_format, shared.nameForRefusal(tc, st));
+
     repr_data.*.bits = @intCast(new_bits);
     repr_data.*.is_unsigned = @intFromBool(new_is_unsigned);
     makeStorageSpec(repr_data.*.bits, repr_data.*.is_unsigned, &repr_data.*.storage_spec);
+    repr_data.*.composed = 1;
 }
 
 // ---- serialization ---------------------------------------------------------------

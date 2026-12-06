@@ -243,6 +243,10 @@ const supported_widths = [_]c.MVMint64{ 32, 64 };
 /// (for a C type code, the width it stands for).
 const unsupported_size_format = "MVMP6num: Unsupported num size (%" ++ c.PRId64 ++ "bit)";
 
+/// The format of `compose`'s refusal to change a type that is composed or
+/// used; the argument is the type's debug name or `<anon>`.
+const already_composed_format = "MVMP6num: Type %s is already composed with another width";
+
 /// `compose` (P6num.c `compose`): reads `{ float => { bits } }` and, when
 /// the read and the check have passed, stores the width and makes the
 /// storage spec from it. A compose that throws leaves the type exactly as
@@ -255,7 +259,13 @@ const unsupported_size_format = "MVMP6num: Unsupported num size (%" ++ c.PRId64 
 /// - `float` without `bits` (or with a null under it) leaves the width as
 ///   it is, where P6int takes 64 for its own (C2);
 /// - without the `float` key nothing is read and nothing changes (the spec
-///   is always the one of the width the type has).
+///   is always the one of the width the type has), and the compose does not
+///   count as the type's;
+/// - once the type is composed or used (`shared.isSettled`), the other
+///   width is refused with `already_composed_format`, after the read and
+///   the width check: boxes, attribute slots and specialised code were made
+///   with the width the type has (C8, D5). The width the type has is
+///   accepted, and so is `float` without `bits`.
 pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
     const repr_data = shared.reprDataOf(ReprData, st);
     // The C copies the string constants; they do not change.
@@ -264,14 +274,20 @@ pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
     const info = c.MVM_repr_at_key_o(tc, info_hash, str_consts.float_str);
     if (c.MVM_is_null(tc, info) != 0) return;
     const bits_object = c.MVM_repr_at_key_o(tc, info, str_consts.bits);
-    if (c.MVM_is_null(tc, bits_object) != 0) return;
 
-    const new_bits = shared.bitsOfCTypeCode(c_type_codes, c.MVM_repr_get_int(tc, bits_object));
-    if (!shared.isOneOf(&supported_widths, new_bits))
-        c.MVM_exception_throw_adhoc(tc, unsupported_size_format, new_bits);
+    var new_bits: c.MVMint64 = repr_data.*.bits;
+    if (c.MVM_is_null(tc, bits_object) == 0) {
+        new_bits = shared.bitsOfCTypeCode(c_type_codes, c.MVM_repr_get_int(tc, bits_object));
+        if (!shared.isOneOf(&supported_widths, new_bits))
+            c.MVM_exception_throw_adhoc(tc, unsupported_size_format, new_bits);
+    }
+
+    if (shared.isSettled(st, repr_data.*.composed) and new_bits != repr_data.*.bits)
+        c.MVM_exception_throw_adhoc(tc, already_composed_format, shared.nameForRefusal(tc, st));
 
     repr_data.*.bits = @intCast(new_bits);
     makeStorageSpec(repr_data.*.bits, &repr_data.*.storage_spec);
+    repr_data.*.composed = 1;
 }
 
 // ---- serialization ---------------------------------------------------------------
