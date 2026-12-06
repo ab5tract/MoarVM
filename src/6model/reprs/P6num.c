@@ -89,6 +89,11 @@ static const MVMStorageSpec * get_storage_spec(MVMThreadContext *tc, MVMSTable *
     return &default_storage_spec;
 }
 
+/* The widths a type of this representation can have. */
+static MVMint32 width_is_supported(MVMint64 bits) {
+    return bits == 32 || bits == 64;
+}
+
 /* Compose the representation. The width is read and checked as the 64-bit
  * integer it is given as, and stored only when the read and the check have
  * passed: a compose that throws leaves the type as it was. */
@@ -110,7 +115,7 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                 case MVM_P6NUM_C_TYPE_LONGDOUBLE: new_bits = 8 * sizeof(long double); break;
             }
 
-            if (new_bits != 32 && new_bits != 64)
+            if (!width_is_supported(new_bits))
                 MVM_exception_throw_adhoc(tc, "MVMP6num: Unsupported num size (%"PRId64"bit)", new_bits);
 
             repr_data->bits = (MVMint16)new_bits;
@@ -131,15 +136,14 @@ static void serialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializ
 }
 
 /* Deserializes representation data. The read throws when the data ends early
- * and the check throws for a width that is not accepted, so the REPR data is
- * allocated after them: a throw leaves nothing behind. */
+ * and the check throws for a width no type can have (the two compose accepts),
+ * so the REPR data is allocated after them: a throw leaves nothing behind. */
 static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {
     MVMint64 bits = MVM_serialization_read_int(tc, reader);
     MVMP6numREPRData *repr_data;
 
-    if (bits !=  1 && bits !=  2 && bits !=  4 && bits != 8
-     && bits != 16 && bits != 32 && bits != 64)
-        MVM_exception_throw_adhoc(tc, "MVMP6num: Unsupported int size (%"PRId64"bit)", bits);
+    if (!width_is_supported(bits))
+        MVM_exception_throw_adhoc(tc, "MVMP6num: Unsupported num size (%"PRId64"bit)", bits);
 
     repr_data = (MVMP6numREPRData *)MVM_malloc(sizeof(MVMP6numREPRData));
     repr_data->bits = (MVMint16)bits;
