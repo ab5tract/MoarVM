@@ -1192,10 +1192,12 @@ fn deserializeInChild(tc: *c.MVMThreadContext, side: Side, written: []const i64,
     reader.cur_read_end = &child_read_end;
     child_st.REPR = repr_ops;
     watched_st = &child_st;
+    // As the deserializer runs it (serialization.c enters the gen2 default
+    // before it reads, and `fail_deserialize` leaves it).
+    c.MVM_gc_allocate_gen2_default_set(tc);
     child_exit_report = &reportChildStable;
     repr_ops.deserialize_repr_data.?(tc, &child_st, reader);
     childPrint("read\n", .{});
-    c.MVM_gc_allocate_gen2_default_set(tc);
     switch (after_read) {
         .nothing => {},
         .compose_32_signed => repr_ops.compose.?(tc, &child_st, integerInfo(tc, 32, 0)),
