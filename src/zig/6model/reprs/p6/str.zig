@@ -12,9 +12,12 @@
 //!   object of the old generation is not kept by the next collection;
 //! - `gcMark` gives the collector the slot, so it keeps the string and
 //!   writes its new address into the box when it moves it;
+//! - `describeRefs` gives the heap snapshot the string by name ("Boxed
+//!   string"). Until the ported-bugs interlude the slot was null, in the C
+//!   and here, and the snapshot took the reference from `gcMark`, without a
+//!   description (p6-differences.md C9);
 //! - there is no width and no REPR data: one storage spec for every type,
-//!   an empty `compose`, no allocator. `describe_refs` stays null, as in
-//!   the C, though the body holds a reference (p6-differences.md C9);
+//!   an empty `compose`, no allocator;
 //! - the specializer rewrites every type, a finalizer excepted for the box.
 //!
 //! The null string is a value like any other: it is stored, read, copied,
@@ -27,14 +30,16 @@
 //! The one function here that takes `data` as aligned is `gcMark`: the
 //! collector's worklist holds aligned slot addresses (`moar.worklistAdd`
 //! casts to one itself), and every caller of a P6str's `gc_mark` passes an
-//! aligned slot. A build has three callers. Two pass an object's body: the
+//! aligned slot. A build has two callers. One passes an object's body: the
 //! collector, where it marks an object (`markCollectable` in
 //! src/zig/gc/collect.zig in the default build, `MVM_gc_mark_collectable`
-//! in src/gc/collect.c with `-Dzig-gc=false`; a build has one of the two),
-//! and the heap snapshot (`process_object` in src/profiler/heapsnapshot.c,
-//! which goes by `gc_mark` because P6str has no `describe_refs`). The
-//! third, P6opaque's own `gc_mark` (src/6model/reprs/P6opaque.c), passes a
-//! flattened attribute at the storage spec's alignment. `root` is
+//! in src/gc/collect.c with `-Dzig-gc=false`; a build has one of the two).
+//! The other, P6opaque's own `gc_mark` (src/6model/reprs/P6opaque.c),
+//! passes a flattened attribute at the storage spec's alignment; the heap
+//! snapshot reaches a flattened attribute the same way, since P6opaque has
+//! no `describe_refs` (`process_object` in src/profiler/heapsnapshot.c).
+//! For a box the snapshot calls `describeRefs`, which reads the slot and
+//! assumes no alignment. `root` is
 //! dereferenced by the barrier, as in the C, and is an object wherever the
 //! C calls these functions; `getStr` does not use it.
 //!
@@ -118,6 +123,23 @@ pub fn gcMark(tc: Tc, st: St, data: ?*anyopaque, worklist: [*c]c.MVMGCWorklist) 
     moar.worklistAdd(tc, worklist, &body.*.value);
 }
 
+// ---- the heap snapshot -----------------------------------------------------------
+
+/// The name a heap snapshot gives the reference from a box to its string.
+/// A constant with static storage: the snapshot keeps the pointer and does
+/// not free it (`MVM_profile_heap_add_collectable_rel_const_cstr`).
+const boxed_string_description: [*:0]const u8 = "Boxed string";
+
+/// `describe_refs` (P6str.c 124-127): reports the string in the slot at
+/// `data` to the heap snapshot as one reference with a name. The null
+/// string is no reference (the C function called here skips it). The slot
+/// is read, not handed over, so nothing is assumed of its alignment.
+pub fn describeRefs(tc: Tc, snapshot_state: [*c]c.MVMHeapSnapshotState, st: St, data: ?*anyopaque) callconv(.c) void {
+    _ = st;
+    const string = shared.valueAt(Value, data).*;
+    c.MVM_profile_heap_add_collectable_rel_const_cstr(tc, snapshot_state, @ptrCast(string), boxed_string_description);
+}
+
 // ---- the storage spec and compose ------------------------------------------------
 
 /// The one storage spec of every P6str type (P6str.c 35-42): a pointer's
@@ -195,10 +217,10 @@ pub fn spesh(tc: Tc, st: St, graph: shared.Graph, basic_block: shared.BasicBlock
 /// The REPR as `repr.Ops` reads it: each public declaration fills the
 /// vtable slot of its name (the nested `box_funcs` the slots of
 /// `MVMREPROps_Boxing`), in the C table's order. Of the slots not
-/// declared, ten have no default function and are null: `initialize`,
+/// declared, nine have no default function and are null: `initialize`,
 /// `change_type`, `serialize_repr_data`, `deserialize_repr_data` and
 /// `gc_free_repr_data` (there is no REPR data), `gc_free`, `gc_cleanup`,
-/// `gc_mark_repr_data`, `unmanaged_size` and `describe_refs` (C9). Every
+/// `gc_mark_repr_data` and `unmanaged_size`. Every
 /// other one gets its `MVM_REPR_DEFAULT_*` function: `attr_funcs`,
 /// `pos_funcs`, `ass_funcs`, `elems` and the int, uint, num and boxed-ref
 /// slots of `box_funcs`. That is P6str.c's table, slot for slot
@@ -231,6 +253,7 @@ pub const declaration = struct {
     pub const gc_mark = gcMark;
     pub const compose = functions.compose;
     pub const spesh = functions.spesh;
+    pub const describe_refs = describeRefs;
 };
 
 /// P6str's vtable, with static storage as the C's `P6str_this_repr`.
