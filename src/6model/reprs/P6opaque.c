@@ -31,9 +31,15 @@ MVM_STATIC_INLINE void align_to(MVMuint64 *size, MVMuint32 align) {
 /* The number of bytes an attribute takes in the object's body when the type
  * flattened into it has a storage spec of this many bits. The three places
  * that lay a class out (compose, deserialize_stable_size and
- * deserialize_repr_data) all ask here, so that they cannot disagree. */
+ * deserialize_repr_data) all ask here, so that they cannot disagree.
+ *
+ * A width that is not a whole number of bytes is rounded up. Only P6int has
+ * such widths (1, 2 and 4 bits), and it stores a value of each as one byte,
+ * so such an attribute has one byte of its own. Rounded down, as it was, it
+ * had none: its byte was the first byte of the next attribute or, for the
+ * last attribute of a class, the first byte after the object. */
 MVM_STATIC_INLINE MVMuint32 attribute_storage_bytes(MVMuint32 bits) {
-    return bits / 8;
+    return (bits + 7) / 8;
 }
 
 /* Helper for finding a slot number. */
@@ -1069,7 +1075,8 @@ static void deserialize_stable_size(MVMThreadContext *tc, MVMSTable *st, MVMSeri
             MVMSTable *st = MVM_serialization_read_stable_ref(tc, reader);
             const MVMStorageSpec *ss = st->REPR->get_storage_spec(tc, st);
             if (ss->inlineable) {
-                /* TODO: Review if/when we get sub-byte things. */
+                /* A width below a byte takes one byte, here as in compose
+                 * and in deserialize_repr_data (attribute_storage_bytes). */
                 align_to(&cur_offset, (MVMuint32)ss->align);
                 cur_offset += attribute_storage_bytes(ss->bits);
             }
