@@ -331,8 +331,8 @@ pub fn Serial(comptime S: type) type {
         /// object arrays; once it has been used (`noteTypeUsed`) such
         /// arrays may exist, so a first compose may only say what the type
         /// already is, an object array type, and one that asks for another
-        /// kind throws "MVMArray: Type <name> already has instances and
-        /// cannot be composed with another element kind". Nothing is stored
+        /// kind throws "MVMArray: Type <name> is already in use and cannot
+        /// be composed with another element kind". Nothing is stored
         /// before either throw. Then the element type is stored and the
         /// kind set, and when the kind was taken from the element type's
         /// storage spec (any kind but object) that type is noted as used,
@@ -357,7 +357,7 @@ pub fn Serial(comptime S: type) type {
             if (composed.elem_type != null and (kind.slot_type != composed.slot_type or kind.elem_size != composed.elem_size))
                 c.MVM_exception_throw_adhoc(tc, "MVMArray: Type %s is already composed with another element kind", nameForRefusal(tc, st));
             if (composed.elem_type == null and st.*.type_has_been_used != 0 and kind.slot_type != c.MVM_ARRAY_OBJ)
-                c.MVM_exception_throw_adhoc(tc, "MVMArray: Type %s already has instances and cannot be composed with another element kind", nameForRefusal(tc, st));
+                c.MVM_exception_throw_adhoc(tc, "MVMArray: Type %s is already in use and cannot be composed with another element kind", nameForRefusal(tc, st));
             moar.assignRef(tc, &st.*.header, &composed.elem_type, element_type);
             composed.slot_type = kind.slot_type;
             composed.elem_size = kind.elem_size;
