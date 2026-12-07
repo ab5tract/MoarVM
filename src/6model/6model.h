@@ -366,7 +366,9 @@ struct MVMSTable {
      * type was composed can then refuse a compose that would change that.
      * It is set with MVM_6model_note_type_used, by these and no others:
      * - P6int and P6num, for their own type: allocate, the box rewrites of
-     *   spesh (which emit a fast allocation) and deserialize_repr_data;
+     *   spesh (which emit a fast allocation) and deserialize_repr_data, which
+     *   their deserialize_stable_size calls when the STable is stubbed: a
+     *   type read from serialized data counts as used from then;
      * - VMArray, for the array type: allocate, the create rewrite of spesh
      *   (a fast allocation) and deserialize_repr_data;
      * - src/spesh/args.c, for the slurpy positional array's type, where its
