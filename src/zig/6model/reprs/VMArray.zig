@@ -22,8 +22,8 @@
 //!   `elems`, `copy_to`, `gc_free`, `unmanaged_size`) and the per-kind entry
 //!   points;
 //! - mark.zig: `gc_mark`, `describe_refs`, `gc_mark_repr_data`;
-//! - serial.zig: `type_object_for`, `compose`, `gc_free_repr_data` and
-//!   serialization;
+//! - serial.zig: `type_object_for`, `allocate`, `compose`,
+//!   `gc_free_repr_data` and serialization;
 //! - spesh.zig (imported as `spesh_hooks`): the specializer hook and the
 //!   JIT's fast-path lookup.
 const std = @import("std");
@@ -73,8 +73,10 @@ const VMArray = struct {
     // value of `table` (`table.name`) would be a dependency loop, since
     // `repr.Ops` reads every slot's value to build `table`.
     pub const type_object_for = Ser.typeObjectFor(&table);
-    /// The C function itself: serialization.c compares against it.
-    pub const allocate = &c.MVM_gc_allocate_object;
+    /// A function of the array's own since the ported-bugs interlude (it
+    /// was the collector's `MVM_gc_allocate_object` itself): it notes that
+    /// the type has an array before it allocates one.
+    pub const allocate = serial.allocate;
     pub const copy_to = E.copyTo;
     pub const pos_funcs = struct {
         pub const at_pos = E.atPos;

@@ -9,6 +9,7 @@ const c = moar.c;
 const kinds = @import("kinds.zig");
 const storage = @import("storage.zig");
 const elements = @import("elements.zig");
+const serial = @import("serial.zig");
 
 const Kind = kinds.Kind;
 const Tc = [*c]c.MVMThreadContext;
@@ -26,7 +27,9 @@ const elems_offset_lit: c.MVMint16 = @offsetOf(c.MVMArray, "body") + @offsetOf(c
 /// - `create` of a type without `MVM_FINALIZE_TYPE` becomes
 ///   `sp_fastcreate target, sizeof(MVMArray), <spesh slot of the STable>`;
 ///   the type register's usage by it is deleted and the target is known to
-///   be a concrete object of the type.
+///   be a concrete object of the type. The type is noted as used
+///   (`serial.noteTypeUsed`): the specialised code allocates without the
+///   REPR's `allocate` slot.
 /// - `elems` becomes `sp_get_i64 target, obj, offsetof(MVMArray,
 ///   body.elems)`, with the comment "specialized from elems on VMArray".
 /// Every other instruction is left as it is.
@@ -44,6 +47,7 @@ pub fn spesh(tc: Tc, st: St, g: [*c]c.MVMSpeshGraph, bb: [*c]c.MVMSpeshBB, ins: 
             ins.*.operands[1].lit_i16 = array_size_lit;
             ins.*.operands[2].lit_i16 = c.MVM_spesh_add_spesh_slot(tc, g, @ptrCast(st));
             c.MVM_spesh_usages_delete_by_reg(tc, g, type_reg, ins);
+            serial.noteTypeUsed(st);
 
             tgt_facts.*.flags |= c.MVM_SPESH_FACT_KNOWN_TYPE | c.MVM_SPESH_FACT_CONCRETE;
             tgt_facts.*.type = st.*.WHAT;

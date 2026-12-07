@@ -1,8 +1,9 @@
 //! The VM array's type-level hooks: creating a type (`type_object_for`),
-//! composing it (`compose`, `spec_to_repr_data`), freeing its REPR data
-//! (`gc_free_repr_data`), and serialization (`serialize`, `deserialize`,
-//! `serialize_repr_data`, `deserialize_repr_data`,
-//! `deserialize_stable_size`), as src/6model/reprs/VMArray.c does them.
+//! allocating an array of it (`allocate`), composing it (`compose`,
+//! `spec_to_repr_data`), freeing its REPR data (`gc_free_repr_data`), and
+//! serialization (`serialize`, `deserialize`, `serialize_repr_data`,
+//! `deserialize_repr_data`, `deserialize_stable_size`), as
+//! src/6model/reprs/VMArray.c does them.
 //!
 //! The element loops of `serialize` and `deserialize` are written once,
 //! generic over the kind, and reached through `kinds.dispatch`, like the
@@ -193,6 +194,34 @@ inline fn storageSpecOf(tc: Tc, t: Obj) [*c]const c.MVMStorageSpec {
     return f(tc, t.*.st);
 }
 
+/// Notes that the array type of `st` has been used: an array of it is
+/// being allocated, a fast allocation of it is being emitted into
+/// specialised code, or its REPR data was read from serialized data (which
+/// may hold arrays of it). A type that was never composed makes object
+/// arrays, and `compose` refuses to give a used type another element kind.
+/// This is 6model.h's `MVM_6model_note_type_used` itself (a static inline
+/// function that translate-c hands over), so the C array and this one make
+/// the same store: the STable's `type_has_been_used` byte is tested first
+/// and set only when it is clear, so that allocating an array of a type
+/// that already has one does not write to the STable. The store is not
+/// synchronized (traces/llm/bench/cfix-open-bugs.md OB37 has the windows
+/// that leaves between threads).
+pub inline fn noteTypeUsed(st: St) void {
+    c.MVM_6model_note_type_used(st);
+}
+
+/// The `allocate` slot (the static `allocate` of VMArray.c): notes that the
+/// type has an array, then allocates with the collector's function. The
+/// deserializer allocates arrays of BOOTArray, BOOTIntArray and BOOTStrArray
+/// with the collector's function directly (serialization.c) and so skips
+/// the note; those three do not need it: BOOTArray has arrays from VM
+/// startup, made through this slot, and the other two have an element type
+/// from VM startup, so `compose` refuses to change their kind anyway.
+pub fn allocate(tc: Tc, st: St) callconv(.c) Obj {
+    noteTypeUsed(st);
+    return c.MVM_gc_allocate_object(tc, st);
+}
+
 /// The type-level hooks over the slot storage `S` (a
 /// `storage.Storage(Source)`): a namespace of functions, each with its
 /// VMArray vtable slot's C type (`repr.Ops` checks them), plus
@@ -253,13 +282,16 @@ pub fn Serial(comptime S: type) type {
         /// (allocated before the read, as the C), the element type read
         /// and stored through the write barrier, an object array until,
         /// when there is an element type, its STable is forced and
-        /// `specToReprData` composes from its storage spec (row 33).
+        /// `specToReprData` composes from its storage spec (row 33). The
+        /// type is noted as used once its REPR data is stored: serialized
+        /// data may hold arrays of it.
         pub fn deserializeReprData(tc: Tc, st: St, reader: Reader) callconv(.c) void {
             // OBJ, pointer-sized elements, as the C sets them (1352-1353).
             const repr_data = S.createReprData();
             const t = c.MVM_serialization_read_ref(tc, reader);
             moar.assignRef(tc, &st.*.header, &repr_data.elem_type, t);
             st.*.REPR_data = repr_data;
+            noteTypeUsed(st);
             if (t != null) {
                 c.MVM_serialization_force_stable(tc, reader, t.*.st);
                 specToReprData(tc, repr_data, storageSpecOf(tc, t));

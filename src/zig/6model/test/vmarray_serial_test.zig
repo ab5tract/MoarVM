@@ -297,7 +297,7 @@ const TestArray = struct {
     pub const name = "VMArray";
     pub const ID = c.MVM_REPR_ID_VMArray;
     pub const type_object_for = Ser.typeObjectFor(&test_table);
-    pub const allocate = &c.MVM_gc_allocate_object;
+    pub const allocate = serial.allocate;
     pub const get_storage_spec = E.getStorageSpec;
     pub const compose = Ser.compose;
     pub const gc_free_repr_data = Ser.gcFreeReprData;
@@ -319,6 +319,38 @@ test "typeObjectFor gives an object array type" {
     try expectEqual(@as(u8, c.MVM_ARRAY_OBJ), rd.slot_type);
     try expectEqual(@as(usize, 8), rd.elem_size);
     try expect(rd.elem_type == null);
+}
+
+test "the Zig table's allocate slot marks the type as used before it allocates" {
+    var vm: Vm = undefined;
+    vm.boot();
+    defer vm.deinit();
+    const tc = vm.tc;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    // The slot is the array's own function, not the collector's.
+    try expect(@intFromPtr(&c.MVM_gc_allocate_object) != @intFromPtr(test_table.allocate.?));
+    const array_type = test_table.type_object_for.?(tc, null);
+    const st = array_type.*.st;
+    try expectEqual(@as(u8, 0), st.*.type_has_been_used);
+    const array = test_table.allocate.?(tc, st);
+    try expectEqual(@as(u8, 1), st.*.type_has_been_used);
+    try expect(array.*.st == st);
+    try expect(moar.isConcrete(array));
+    // A second allocation leaves the byte as it is.
+    _ = test_table.allocate.?(tc, st);
+    try expectEqual(@as(u8, 1), st.*.type_has_been_used);
+    // On a stub STable too (the deserializer allocates the arrays of a
+    // file before it reads their type's REPR data). The stub is a variable
+    // here, marked as old so that the array's reference to it meets no
+    // write barrier.
+    var stub_st = std.mem.zeroes(c.MVMSTable);
+    stub_st.header.flags2 = c.MVM_CF_SECOND_GEN;
+    stub_st.REPR = &test_table;
+    stub_st.size = @sizeOf(c.MVMArray);
+    _ = test_table.allocate.?(tc, &stub_st);
+    try expectEqual(@as(u8, 1), stub_st.type_has_been_used);
+    try expect(stub_st.REPR_data == null);
 }
 
 test "gcFreeReprData leaves an STable without REPR data alone" {
