@@ -15,7 +15,7 @@
 //! | Piece | P6int passes | P6num passes | P6str passes |
 //! |---|---|---|---|
 //! | `typeObjectFor` | its table, `c.MVMP6int`, its `newReprData` | its table, `c.MVMP6num`, its `newReprData` | its table, `c.MVMP6str`, `null` (no REPR data) |
-//! | `deserializeStableSize` | `c.MVMP6int` | `c.MVMP6num` | `c.MVMP6str` |
+//! | `deserializeStableSize` | not used (its own, in its `TypeHooks`, also reads the type's REPR data) | as P6int | `c.MVMP6str` |
 //! | `ReprDataStore` | its allocator, `c.MVMP6intREPRData` | its allocator, `c.MVMP6numREPRData` | not used |
 //! | `storageSpecGetter` | `c.MVMP6intREPRData`, its default spec | `c.MVMP6numREPRData`, its default spec | not used (one static spec) |
 //! | `byWidth` | its stored widths: 64, 32, 16, otherwise 8 bits | its stored widths: 32, otherwise 64 bits | not used |
@@ -161,8 +161,8 @@ comptime {
 /// of 6model.h's comment on `type_has_been_used`):
 ///
 /// - P6int and P6num, for their own type: `allocate`, the box rewrites of
-///   `spesh` and `deserializeReprData` (this function; P6int.c and P6num.c
-///   in a build that has them in C);
+///   `spesh` and `deserializeReprData`, which runs for a stub too (this
+///   function; P6int.c and P6num.c in a build that has them in C);
 /// - the array, for the array type: its `allocate`, the `create` arm of its
 ///   `spesh` and its `deserializeReprData` (vmarray/serial.zig and
 ///   vmarray/spesh.zig, through `serial.noteTypeUsed`, which is this
@@ -219,9 +219,12 @@ pub fn allocate(tc: Tc, st: St) callconv(.c) Obj {
     return c.MVM_gc_allocate_object(tc, st);
 }
 
-/// The `deserialize_stable_size` function of the REPR whose object struct
-/// is `Instance` (P6int.c 209-211, P6num.c 151-153, P6str.c 59-61): one
-/// function per REPR that stores `sizeof(Instance)` in `st->size`.
+/// The `deserialize_stable_size` function of a REPR whose object struct is
+/// `Instance` and whose types have nothing to read when they are stubbed
+/// (P6str.c 59-61): one function per REPR that stores `sizeof(Instance)`
+/// in `st->size`. P6int and P6num do not use it: a stub of theirs also
+/// gets the type's REPR data, which needs the REPR's allocator, so each
+/// has its own function in its `TypeHooks`.
 pub fn deserializeStableSize(comptime Instance: type) fn (Tc, St, Reader) callconv(.c) void {
     return struct {
         fn deserializeStableSize(tc: Tc, st: St, reader: Reader) callconv(.c) void {
@@ -255,14 +258,21 @@ pub fn ReprDataStore(comptime Source: type, comptime Data: type) type {
             Source.get().destroy(repr_data);
         }
 
-        /// `gc_free_repr_data` (P6int.c 112-114, P6num.c 74-76): frees the
-        /// STable's REPR data. An STable that has none (a stub whose
-        /// `deserialize_repr_data` threw or never ran) is left alone, as
-        /// the C's `MVM_free(NULL)` does nothing.
+        /// `gc_free_repr_data` (P6int.c, P6num.c): frees the STable's REPR
+        /// data and clears the pointer, the C's `MVM_free_null`.
+        /// serialization.c calls this on an STable that is being
+        /// repossessed and then goes on with the STable
+        /// (`deserialize_stable`); `deserialize_repr_data` fills the block
+        /// an STable has, so the pointer must not outlive the block. An
+        /// STable that has no REPR data (a stub whose serialized REPR data
+        /// was refused) is left alone.
         pub fn gcFreeReprData(tc: Tc, st: St) callconv(.c) void {
             _ = tc;
             const repr_data: ?*Data = @ptrCast(@alignCast(st.*.REPR_data));
-            if (repr_data) |held_repr_data| destroy(held_repr_data);
+            if (repr_data) |held_repr_data| {
+                destroy(held_repr_data);
+                st.*.REPR_data = null;
+            }
         }
     };
 }
@@ -270,8 +280,13 @@ pub fn ReprDataStore(comptime Source: type, comptime Data: type) type {
 /// The `get_storage_spec` function of a REPR whose REPR data struct `Data`
 /// has the field `storage_spec` (P6int.c and P6num.c `get_storage_spec`):
 /// one function per REPR that returns the spec inside the STable's REPR
-/// data, or `default_spec` when the STable has no REPR data (a stub that
-/// is not yet deserialized). `default_spec` is the address of the REPR's
+/// data, or `default_spec` when the STable has no REPR data. An STable
+/// stubbed from serialized data is not one: it has its REPR data, and so
+/// its own width, from the moment it is stubbed (the REPR's
+/// `TypeHooks.deserializeStableSize`). The ones that are left are an
+/// STable that is being repossessed, from the free of its old REPR data
+/// until `deserialize_repr_data` has run, and a stub whose serialized REPR
+/// data was refused. `default_spec` is the address of the REPR's
 /// own constant, the C's static `default_storage_spec`. REPR data always
 /// holds a width that was checked (the new type's 64, or what `compose` or
 /// the deserializer accepted) and the spec made from it, so there is no

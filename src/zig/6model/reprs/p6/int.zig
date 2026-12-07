@@ -390,9 +390,8 @@ pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
 
 // ---- serialization ---------------------------------------------------------------
 
-/// `deserialize_stable_size` (P6int.c 209-211): `st->size =
-/// sizeof(MVMP6int)`.
-pub const deserializeStableSize = shared.deserializeStableSize(Instance);
+// `deserialize_stable_size` is `TypeHooks.deserializeStableSize`, with the
+// functions that allocate: it reads the REPR data of a stub.
 
 /// `serialize_repr_data` (P6int.c): the width, then the signedness (0 or
 /// 1), as the REPR data holds them.
@@ -416,8 +415,9 @@ pub const serialize = shared.boxSerializer(c.MVM_serialization_write_int, getter
 /// The type-level hooks that allocate or free REPR data, over the REPR's
 /// allocator: `Source` is a struct type with `pub fn get()
 /// std.mem.Allocator` (../P6int.zig returns `moar.mvm_allocator`, the unit
-/// tests `std.testing.allocator`). A namespace of two functions with their
-/// vtable slots' types (`deserializeReprData`, `gcFreeReprData`), plus
+/// tests `std.testing.allocator`). A namespace of three functions with
+/// their vtable slots' types (`deserializeStableSize`,
+/// `deserializeReprData`, `gcFreeReprData`), plus
 /// `newReprData`, which `Repr`'s declaration hands to
 /// `shared.typeObjectFor` to make its `type_object_for`. It has no state.
 pub fn TypeHooks(comptime Source: type) type {
@@ -437,16 +437,21 @@ pub fn TypeHooks(comptime Source: type) type {
 
         /// `deserialize_repr_data` (P6int.c): the width and the signedness
         /// are read as the 64-bit integers that were written, the width is
-        /// checked, and only then is the REPR data allocated and filled,
-        /// with the spec made. Both reads throw when the data ends early
-        /// and the check throws for a width no type can have; either leaves
-        /// the STable without REPR data and no block behind (OB36: the
-        /// block used to be allocated first). Any `unsigned` that is not 0
-        /// is read as 1, as `compose` stores it. Unlike `compose` this
-        /// accepts no C type code (D7). The type then counts as composed
-        /// and as used: the compose that settled the two is not in the
-        /// data, and the data may hold objects of the type that have not
-        /// been asked for yet.
+        /// checked, and only then is the REPR data filled, with the spec
+        /// made. An STable that was stubbed has REPR data already, read
+        /// from these same bytes by `deserializeStableSize`, and it is
+        /// filled in place: no second block. An STable without REPR data
+        /// gets a new block; that is a repossessed STable, whose old data
+        /// serialization.c has freed through `gcFreeReprData`. Both reads
+        /// throw when the data ends early and the check throws for a width
+        /// no type can have; either leaves the STable as it was and no
+        /// block behind (OB36: the block used to be allocated first). Any
+        /// `unsigned` that is not 0 is read as 1, as `compose` stores it.
+        /// Unlike `compose` this accepts no C type code (D7). The type
+        /// then counts as composed and as used, from the moment it is
+        /// stubbed: the compose that settled the two is not in the data,
+        /// and the data may hold objects of the type that have not been
+        /// asked for yet.
         pub fn deserializeReprData(tc: Tc, st: St, reader: Reader) callconv(.c) void {
             const read_bits = c.MVM_serialization_read_int(tc, reader);
             const read_is_unsigned = c.MVM_serialization_read_int(tc, reader);
@@ -454,7 +459,8 @@ pub fn TypeHooks(comptime Source: type) type {
             if (!shared.isOneOf(&shared.integer_widths, read_bits))
                 c.MVM_exception_throw_adhoc(tc, unsupported_size_format, read_bits);
 
-            const repr_data = Data.create();
+            const held_repr_data: ?*ReprData = @ptrCast(@alignCast(st.*.REPR_data));
+            const repr_data = held_repr_data orelse Data.create();
             repr_data.bits = @intCast(read_bits);
             repr_data.is_unsigned = @intFromBool(read_is_unsigned != 0);
             makeStorageSpec(repr_data.bits, repr_data.is_unsigned, &repr_data.storage_spec);
@@ -465,7 +471,28 @@ pub fn TypeHooks(comptime Source: type) type {
             st.*.REPR_data = repr_data;
         }
 
-        /// `gc_free_repr_data` (P6int.c 112-114).
+        /// `deserialize_stable_size` (P6int.c): sets the size of the STable
+        /// and, for an STable that has no REPR data, reads its REPR data
+        /// with `deserializeReprData`. serialization.c calls this when it
+        /// stubs an STable (`stub_stable`), with the reader at the STable's
+        /// serialized REPR data, and restores the reader afterwards; it
+        /// reads the STable itself later, or never. In between, other types
+        /// are laid out from what this one answers for its storage spec:
+        /// P6opaque sizes a class and places its attributes that way, and
+        /// the reader comes to a class before the attribute types it
+        /// stubbed for it. So the stub must answer its own width. With the
+        /// default instead, a class read from the serialized data that also
+        /// holds its 8-bit attribute type had eight bytes for the
+        /// attribute, and another layout than a mixin type composed from it
+        /// later in the process (OB44). A throw of the read leaves the
+        /// size set and the STable without REPR data.
+        pub fn deserializeStableSize(tc: Tc, st: St, reader: Reader) callconv(.c) void {
+            st.*.size = @sizeOf(Instance);
+            if (st.*.REPR_data == null) deserializeReprData(tc, st, reader);
+        }
+
+        /// `gc_free_repr_data` (P6int.c): frees the REPR data and clears
+        /// the STable's pointer to it.
         pub const gcFreeReprData = Data.gcFreeReprData;
     };
 }
@@ -480,13 +507,14 @@ pub fn TypeHooks(comptime Source: type) type {
 /// an exported symbol, as the C's is static); the unit tests pass one that
 /// returns
 /// `std.testing.allocator`, so the table they check is built from this same
-/// declaration and differs from the shipped one only in the three slots
+/// declaration and differs from the shipped one only in the four slots
 /// that allocate or free (`type_object_for`, `deserialize_repr_data`,
-/// `gc_free_repr_data`). `Repr(Source)` is the namespace
+/// `deserialize_stable_size`, `gc_free_repr_data`). `Repr(Source)` is the
+/// namespace
 ///
 /// ```zig
 /// struct {
-///     pub const Hooks = TypeHooks(Source);  // the three hooks that allocate or free
+///     pub const Hooks = TypeHooks(Source);  // the four hooks that allocate or free
 ///     pub const declaration = struct { ... }; // slot name => function, below
 ///     pub const table: c.MVMREPROps = repr.Ops(declaration);
 /// }
@@ -538,7 +566,7 @@ pub fn Repr(comptime Source: type) type {
             pub const deserialize = functions.deserialize;
             pub const serialize_repr_data = serializeReprData;
             pub const deserialize_repr_data = Hooks.deserializeReprData;
-            pub const deserialize_stable_size = deserializeStableSize;
+            pub const deserialize_stable_size = Hooks.deserializeStableSize;
             pub const gc_free_repr_data = Hooks.gcFreeReprData;
             pub const compose = functions.compose;
             pub const spesh = functions.spesh;
