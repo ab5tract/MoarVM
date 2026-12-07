@@ -2215,8 +2215,12 @@ test "a first compose of an array type in use to another element kind is refused
     defer vm.deinit();
     const tc = vm.tc;
 
-    const refusal_of_anonymous = "MVMArray: Type <anon> already has instances and cannot be composed with another element kind";
-    const refusal_of_named = "MVMArray: Type InUse already has instances and cannot be composed with another element kind";
+    // The text of this refusal (the spec's amendment of 2026-12-07 aligned
+    // it with P6int's and P6num's for a type in use; until then it was
+    // "already has instances and cannot be composed ..."). The older
+    // refusal of a type that has an element type keeps its text.
+    const refusal_of_anonymous = "MVMArray: Type <anon> is already in use and cannot be composed with another element kind";
+    const refusal_of_named = "MVMArray: Type InUse is already in use and cannot be composed with another element kind";
     // What a refused compose leaves: the object array type the type was,
     // used, and the element type it named not marked.
     const object_array_in_use = inUseState(c.MVM_ARRAY_OBJ, 8, "none", 1, 0);
@@ -2252,19 +2256,32 @@ test "a first compose of an array type in use to another element kind is refused
         .{ .used_by = .a_compose_to_int64_and_an_array, .element = .uncomposed_int, .refusal = null, .state = inUseState(c.MVM_ARRAY_I64, 8, "the element type", 1, 1) },
         .{ .used_by = .a_compose_to_int64_and_an_array, .element = .int8, .refusal = "MVMArray: Type <anon> is already composed with another element kind", .state = inUseState(c.MVM_ARRAY_I64, 8, "another type", 1, 0) },
     };
+    // Every row is run on both sides, also after one has failed, so that a
+    // run says which rows do not hold.
+    var failed_row_count: usize = 0;
     for (rows, 0..) |row, row_index| {
         for (both_sides) |side| {
-            errdefer std.debug.print("row {d}, {t}\n", .{ row_index, side });
-            const result = try childThrow(composeInUseInChild, .{ tc, side, row.used_by, row.name, row.element }, null, 0);
-            if (row.refusal) |refusal| {
-                try expectThrew(&result, refusal, null);
-            } else {
-                try result.expectHas("returned\n");
-                try expectEqual(@as(?u8, 0), result.exit_code);
-            }
-            try result.expectHas(row.state);
+            expectComposeInUseRow(tc, side, row.used_by, row.name, row.element, row.refusal, row.state) catch |failure| {
+                std.debug.print("row {d}, {t}: {s}\n", .{ row_index, side, @errorName(failure) });
+                failed_row_count += 1;
+            };
         }
     }
+    try expectEqual(@as(usize, 0), failed_row_count);
+}
+
+/// One row of the test above: an array type in the state `used_by` composed
+/// on `side` with `element`; the compose throws `refusal`, or returns when
+/// it is null, and leaves the type in `state`.
+fn expectComposeInUseRow(tc: *c.MVMThreadContext, side: Side, used_by: UsedBy, name: ?[*:0]const u8, element: ElementOf, refusal: ?[]const u8, state: []const u8) !void {
+    const result = try childThrow(composeInUseInChild, .{ tc, side, used_by, name, element }, null, 0);
+    if (refusal) |refusal_text| {
+        try expectThrew(&result, refusal_text, null);
+    } else {
+        try result.expectHas("returned\n");
+        try expectEqual(@as(?u8, 0), result.exit_code);
+    }
+    try result.expectHas(state);
 }
 
 test "an array type's used byte is set where an array is allocated and where the type is read; an element type's where an array type takes its kind from it" {
