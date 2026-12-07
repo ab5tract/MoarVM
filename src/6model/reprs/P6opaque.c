@@ -28,6 +28,14 @@ MVM_STATIC_INLINE void align_to(MVMuint64 *size, MVMuint32 align) {
     }
 }
 
+/* The number of bytes an attribute takes in the object's body when the type
+ * flattened into it has a storage spec of this many bits. The three places
+ * that lay a class out (compose, deserialize_stable_size and
+ * deserialize_repr_data) all ask here, so that they cannot disagree. */
+MVM_STATIC_INLINE MVMuint32 attribute_storage_bytes(MVMuint32 bits) {
+    return bits / 8;
+}
+
 /* Helper for finding a slot number. */
 static MVMint64 try_get_slot(MVMThreadContext *tc, MVMP6opaqueREPRData *repr_data, MVMObject *class_key, MVMString *name) {
     if (repr_data->name_to_index_mapping) {
@@ -1020,7 +1028,7 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
              * Note: This is the only place in this function where cur_alloc_addr can
              * become unaligned.
              */
-            cur_alloc_addr += bits / 8;
+            cur_alloc_addr += attribute_storage_bytes(bits);
 
             /* Increment slot count. */
             cur_slot++;
@@ -1063,7 +1071,7 @@ static void deserialize_stable_size(MVMThreadContext *tc, MVMSTable *st, MVMSeri
             if (ss->inlineable) {
                 /* TODO: Review if/when we get sub-byte things. */
                 align_to(&cur_offset, (MVMuint32)ss->align);
-                cur_offset += ss->bits / 8;
+                cur_offset += attribute_storage_bytes(ss->bits);
             }
             else {
                 align_to(&cur_offset, ALIGNOF(MVMObject *));
@@ -1291,7 +1299,7 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
             repr_data->attribute_offsets[i] = cur_offset;
 
             /* Increment by size reported by representation. */
-            cur_offset += spec->bits / 8;
+            cur_offset += attribute_storage_bytes(spec->bits);
         }
     }
     assert(cur_offset <= st->size + sizeof(MVMP6opaqueBody) - sizeof(MVMP6opaque));
