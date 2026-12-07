@@ -911,7 +911,11 @@ t('compose.second.same.unsigned.omitted.stores', { stored_as($unsigned_omitted_t
 # Area D: the first compose of a type that has been used. The type is new
 # (64 bits, signed, never composed); one object of it is made by box_i, by
 # create or by cloning a box, and then the type is composed to another width
-# or signedness, which is refused, or to what it is, which is accepted.
+# or signedness, which is refused, or to what it is, which is accepted. The
+# refusal of a type that was never composed says "is already in use and
+# cannot be composed with ..."; the refusal of a type that has been composed
+# (every other refused compose of this program) says "is already composed
+# with ...", also when the type has been used as well.
 sub first_compose_after(str $case, &use_type, $integer_info) {
     my $type := new_int_type('instantiated');
     use_type($type);
@@ -927,6 +931,32 @@ first_compose_after('same', -> $type { box_signed($pattern, $type) }, nqp::hash(
 # No object of the type at all: a class laid an attribute slot out from it
 # (no object of the class either).
 first_compose_after('attribute', -> $type { opaque_class('FirstAttribute', nqp::list(attribute('$!value', $type))) }, nqp::hash('bits', 8));
+# A type without a debug name is <anon> in that text too.
+t('compose.instance.first.anon.8', {
+    my $unnamed_type := nqp::newtype(nqp::null(), 'P6int');
+    box_signed($pattern, $unnamed_type);
+    compose_integer($unnamed_type, nqp::hash('bits', 8));
+    'composed; ' ~ spec_of($unnamed_type)
+});
+# One type through both texts. It has a box and was never composed: a
+# compose to 8 bits is refused as "in use", and so is the next one, to 16
+# bits unsigned (the refused compose did not make the type composed). The
+# compose that says what the type is, 64 bits signed, is accepted, and
+# from then on the type is composed: the refusal says so.
+sub compose_outcome($type, $integer_info) {
+    my str $outcome := 'composed';
+    try { compose_integer($type, $integer_info); CATCH { $outcome := 'DIED ' ~ nqp::getmessage($!) } }
+    $outcome
+}
+t('compose.instance.first.then', {
+    my $type := new_int_type('instantiated_then');
+    box_signed($pattern, $type);
+    compose_outcome($type, nqp::hash('bits', 8))
+        ~ ' / ' ~ compose_outcome($type, nqp::hash('bits', 16, 'unsigned', 1))
+        ~ ' / ' ~ compose_outcome($type, nqp::hash('bits', 64, 'unsigned', 0))
+        ~ ' / ' ~ compose_outcome($type, nqp::hash('bits', 8))
+        ~ ' / ' ~ spec_of($type)
+});
 
 # ---------------------------------------------------------------- the loops
 

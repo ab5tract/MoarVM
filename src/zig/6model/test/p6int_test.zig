@@ -720,6 +720,12 @@ const Prior = enum {
     allocated,
     /// Not composed; a box of it cloned.
     cloned,
+    /// Composed to 16 bits, unsigned, and then an object of it boxed:
+    /// composed and used.
+    composed_16_unsigned_then_boxed,
+    /// An object of it boxed, and then composed to 64 bits, signed (what
+    /// it is, so accepted): used and composed.
+    boxed_then_composed_64_signed,
 };
 
 /// In a child: a type in the state `prior`, with the debug name `name` when
@@ -737,6 +743,14 @@ fn composeInChild(tc: *c.MVMThreadContext, side: Side, prior: Prior, name: ?[*:0
         .boxed => _ = c.MVM_repr_box_int(tc, int_type, 5),
         .allocated => _ = c.MVM_repr_alloc_init(tc, int_type),
         .cloned => _ = c.MVM_repr_clone(tc, c.MVM_repr_box_int(tc, int_type, 5)),
+        .composed_16_unsigned_then_boxed => {
+            composeInteger(tc, int_type, 16, 1);
+            _ = c.MVM_repr_box_int(tc, int_type, 5);
+        },
+        .boxed_then_composed_64_signed => {
+            _ = c.MVM_repr_box_int(tc, int_type, 5);
+            composeInteger(tc, int_type, 64, 0);
+        },
     }
     const info = integerInfoFrom(tc, bits, unsigned);
     watched_st = int_type.st;
@@ -801,12 +815,20 @@ test "a compose to another width or signedness is refused once the type is compo
     // from, or that was read from a serialized blob is refused the same
     // way: ob-repro/PB-D-fast-emission.nqp and PB-D-recompose.nqp 6 and 7,
     // and for the blob the deserializer's test below.)
+    //
+    // The refusal says which of the two the type is. A type that has been
+    // composed is "already composed", whether or not it has also been
+    // used; a type that was never composed and is in use is "already in
+    // use" (the spec's amendment of 2026-12-07; until then both had the
+    // first text).
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
 
     const refusal_of_anonymous = "MVMP6int: Type <anon> is already composed with another width or signedness";
     const refusal_of_named = "MVMP6int: Type narrow is already composed with another width or signedness";
+    const in_use_refusal_of_anonymous = "MVMP6int: Type <anon> is already in use and cannot be composed with another width or signedness";
+    const in_use_refusal_of_named = "MVMP6int: Type narrow is already in use and cannot be composed with another width or signedness";
     const Row = struct { prior: Prior, name: ?[*:0]const u8 = null, bits: Given, unsigned: Given = .absent, refusal: ?[]const u8, state: []const u8 };
     const state_64_signed = state_fresh;
     const rows = [_]Row{
@@ -830,24 +852,42 @@ test "a compose to another width or signedness is refused once the type is compo
         .{ .prior = .composed_64_signed, .bits = .absent, .refusal = null, .state = state_64_signed },
         // A type never composed that has an object, by each way the VM's
         // own code allocates one through the REPR: its first compose may
-        // only say what the type is.
-        .{ .prior = .boxed, .bits = .{ .integer = 8 }, .refusal = refusal_of_anonymous, .state = state_64_signed },
-        .{ .prior = .boxed, .name = "narrow", .bits = .{ .integer = 64 }, .unsigned = .{ .integer = 1 }, .refusal = refusal_of_named, .state = state_64_signed },
-        .{ .prior = .allocated, .bits = .{ .integer = 16 }, .refusal = refusal_of_anonymous, .state = state_64_signed },
-        .{ .prior = .cloned, .bits = .{ .integer = 32 }, .refusal = refusal_of_anonymous, .state = state_64_signed },
+        // only say what the type is, and the refusal says "in use".
+        .{ .prior = .boxed, .bits = .{ .integer = 8 }, .refusal = in_use_refusal_of_anonymous, .state = state_64_signed },
+        .{ .prior = .boxed, .name = "narrow", .bits = .{ .integer = 64 }, .unsigned = .{ .integer = 1 }, .refusal = in_use_refusal_of_named, .state = state_64_signed },
+        .{ .prior = .allocated, .bits = .{ .integer = 16 }, .refusal = in_use_refusal_of_anonymous, .state = state_64_signed },
+        .{ .prior = .cloned, .bits = .{ .integer = 32 }, .refusal = in_use_refusal_of_anonymous, .state = state_64_signed },
         .{ .prior = .boxed, .bits = .{ .integer = 64 }, .unsigned = .{ .integer = 0 }, .refusal = null, .state = state_64_signed },
         .{ .prior = .allocated, .bits = .absent, .refusal = null, .state = state_64_signed },
         // A fresh type composes to anything (the control).
         .{ .prior = .fresh, .bits = .{ .integer = 16 }, .unsigned = .{ .integer = 1 }, .refusal = null, .state = state_16_unsigned },
+        // A type that is composed and used, in either order: "composed".
+        .{ .prior = .composed_16_unsigned_then_boxed, .bits = .{ .integer = 32 }, .refusal = refusal_of_anonymous, .state = state_16_unsigned },
+        .{ .prior = .composed_16_unsigned_then_boxed, .name = "narrow", .bits = .{ .integer = 8 }, .refusal = refusal_of_named, .state = state_16_unsigned },
+        .{ .prior = .boxed_then_composed_64_signed, .bits = .{ .integer = 8 }, .refusal = refusal_of_anonymous, .state = state_64_signed },
+        .{ .prior = .boxed_then_composed_64_signed, .name = "narrow", .bits = .{ .integer = 64 }, .unsigned = .{ .integer = 1 }, .refusal = refusal_of_named, .state = state_64_signed },
     };
+    // Every row is run on both sides, also after one has failed, so that a
+    // run says which rows do not hold.
+    var failed_row_count: usize = 0;
     for (rows, 0..) |row, row_index| {
         for (both_sides) |side| {
-            errdefer std.debug.print("row {d}, {t}\n", .{ row_index, side });
-            const result = try childRun(composeInChild, .{ tc, side, row.prior, row.name, row.bits, row.unsigned });
-            if (row.refusal) |refusal| try result.expectThrew(refusal) else try result.expectReturned();
-            try result.expectHas(row.state);
+            expectComposeRow(tc, side, row.prior, row.name, row.bits, row.unsigned, row.refusal, row.state) catch |failure| {
+                std.debug.print("row {d}, {t}: {s}\n", .{ row_index, side, @errorName(failure) });
+                failed_row_count += 1;
+            };
         }
     }
+    try expectEqual(@as(usize, 0), failed_row_count);
+}
+
+/// One row of the test above: a type in the state `prior` composed on
+/// `side`; the compose throws `refusal`, or returns when it is null, and
+/// leaves the type in `state`.
+fn expectComposeRow(tc: *c.MVMThreadContext, side: Side, prior: Prior, name: ?[*:0]const u8, bits: Given, unsigned: Given, refusal: ?[]const u8, state: []const u8) !void {
+    const result = try childRun(composeInChild, .{ tc, side, prior, name, bits, unsigned });
+    if (refusal) |refusal_text| try result.expectThrew(refusal_text) else try result.expectReturned();
+    try result.expectHas(state);
 }
 
 /// In a child: a type made by the test table (the Zig REPR over the
@@ -867,7 +907,7 @@ test "the Zig table's allocate slot marks the type: its first compose to another
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
     const result = try childRun(composeAfterOwnAllocateInChild, .{tc});
-    try result.expectThrew("MVMP6int: Type <anon> is already composed with another width or signedness");
+    try result.expectThrew("MVMP6int: Type <anon> is already in use and cannot be composed with another width or signedness");
     try result.expectHas(state_fresh);
 }
 
@@ -1573,7 +1613,8 @@ test "deserialize_repr_data checks what it read before it allocates, and a type 
     // come before the allocation, so a read past the blob's end or a
     // refused width leaves no block behind; the Zig side counts the
     // blocks) and area D (a type read from a blob counts as composed and
-    // as used: the blob may hold objects of it).
+    // as used: the blob may hold objects of it; being composed, it is
+    // refused with the text for a composed type).
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;

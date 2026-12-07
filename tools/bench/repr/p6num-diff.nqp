@@ -518,7 +518,11 @@ for (32, 64) -> $bits {
 # Area D: the first compose of a type that has been used. The type is new
 # (64 bits, never composed); one object of it is made by box_n or by cloning
 # a box, and then the type is composed to 32 bits, which is refused, or to
-# what it is, which is accepted.
+# what it is, which is accepted. The refusal of a type that was never
+# composed says "is already in use and cannot be composed with another
+# width"; the refusal of a type that has been composed (every other refused
+# compose of this program) says "is already composed with another width",
+# also when the type has been used as well.
 sub first_compose_after(str $case, &use_type, int $bits) {
     my $type := new_num_type('instantiated');
     use_type($type);
@@ -527,6 +531,29 @@ sub first_compose_after(str $case, &use_type, int $bits) {
 first_compose_after('box.32', -> $type { box_num($pattern, $type) }, 32);
 first_compose_after('clone.32', -> $type { nqp::clone(box_num($pattern, $type)) }, 32);
 first_compose_after('same', -> $type { box_num($pattern, $type) }, 64);
+# A type without a debug name is <anon> in that text too.
+t('compose.instance.first.anon.32', {
+    my $unnamed_type := nqp::newtype(nqp::null(), 'P6num');
+    box_num($pattern, $unnamed_type);
+    compose_float($unnamed_type, nqp::hash('bits', 32));
+    'composed; ' ~ spec_of($unnamed_type)
+});
+# One type through both texts. It has a box and was never composed: a
+# compose to 32 bits is refused as "in use", and so is the same compose
+# again (the refused compose did not make the type composed). The compose
+# to the width the type has, 64 bits, is accepted, and from then on the
+# type is composed: the refusal says so.
+sub compose_outcome($type, int $bits) {
+    my str $outcome := 'composed';
+    try { compose_float($type, nqp::hash('bits', $bits)); CATCH { $outcome := 'DIED ' ~ nqp::getmessage($!) } }
+    $outcome
+}
+t('compose.instance.first.then', {
+    my $type := new_num_type('instantiated_then');
+    box_num($pattern, $type);
+    compose_outcome($type, 32) ~ ' / ' ~ compose_outcome($type, 32) ~ ' / ' ~ compose_outcome($type, 64)
+        ~ ' / ' ~ compose_outcome($type, 32) ~ ' / ' ~ spec_of($type)
+});
 
 # ---------------------------------------------------------------- the loops
 

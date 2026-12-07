@@ -568,6 +568,12 @@ const Prior = enum {
     allocated,
     /// Not composed; a box of it cloned.
     cloned,
+    /// Composed to 32 bits, and then an object of it boxed: composed and
+    /// used.
+    composed_32_then_boxed,
+    /// An object of it boxed, and then composed to 64 bits (what it is, so
+    /// accepted): used and composed.
+    boxed_then_composed_64,
 };
 
 /// In a child: a type in the state `prior`, with the debug name `name` when
@@ -585,6 +591,14 @@ fn composeInChild(tc: *c.MVMThreadContext, side: Side, prior: Prior, name: ?[*:0
         .boxed => _ = c.MVM_repr_box_num(tc, num_type, 0.5),
         .allocated => _ = c.MVM_repr_alloc_init(tc, num_type),
         .cloned => _ = c.MVM_repr_clone(tc, c.MVM_repr_box_num(tc, num_type, 0.5)),
+        .composed_32_then_boxed => {
+            c.MVM_repr_compose(tc, num_type, floatInfo(tc, 32));
+            _ = c.MVM_repr_box_num(tc, num_type, 0.5);
+        },
+        .boxed_then_composed_64 => {
+            _ = c.MVM_repr_box_num(tc, num_type, 0.5);
+            c.MVM_repr_compose(tc, num_type, floatInfo(tc, 64));
+        },
     }
     const info = floatInfoFrom(tc, bits);
     watched_st = num_type.st;
@@ -647,12 +661,20 @@ test "a compose to another width is refused once the type is composed or used" {
     // read from a serialized blob is refused the same way:
     // ob-repro/PB-D-fast-emission.nqp and PB-D-recompose.nqp 6 and 7, and
     // for the blob the deserializer's test below.)
+    //
+    // The refusal says which of the two the type is. A type that has been
+    // composed is "already composed", whether or not it has also been
+    // used; a type that was never composed and is in use is "already in
+    // use" (the spec's amendment of 2026-12-07; until then both had the
+    // first text).
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
 
     const refusal_of_anonymous = "MVMP6num: Type <anon> is already composed with another width";
     const refusal_of_named = "MVMP6num: Type narrow is already composed with another width";
+    const in_use_refusal_of_anonymous = "MVMP6num: Type <anon> is already in use and cannot be composed with another width";
+    const in_use_refusal_of_named = "MVMP6num: Type narrow is already in use and cannot be composed with another width";
     const Row = struct { prior: Prior, name: ?[*:0]const u8 = null, bits: Given, refusal: ?[]const u8, state: []const u8 };
     const rows = [_]Row{
         // After a compose.
@@ -671,24 +693,42 @@ test "a compose to another width is refused once the type is composed or used" {
         .{ .prior = .composed_32, .bits = .absent, .refusal = null, .state = state_32 },
         // A type never composed that has an object, by each way the VM's
         // own code allocates one through the REPR: its first compose may
-        // only say what the type is.
-        .{ .prior = .boxed, .bits = .{ .integer = 32 }, .refusal = refusal_of_anonymous, .state = state_64 },
-        .{ .prior = .boxed, .name = "narrow", .bits = .{ .integer = -1 }, .refusal = refusal_of_named, .state = state_64 },
-        .{ .prior = .allocated, .bits = .{ .integer = 32 }, .refusal = refusal_of_anonymous, .state = state_64 },
-        .{ .prior = .cloned, .bits = .{ .integer = 32 }, .refusal = refusal_of_anonymous, .state = state_64 },
+        // only say what the type is, and the refusal says "in use".
+        .{ .prior = .boxed, .bits = .{ .integer = 32 }, .refusal = in_use_refusal_of_anonymous, .state = state_64 },
+        .{ .prior = .boxed, .name = "narrow", .bits = .{ .integer = -1 }, .refusal = in_use_refusal_of_named, .state = state_64 },
+        .{ .prior = .allocated, .bits = .{ .integer = 32 }, .refusal = in_use_refusal_of_anonymous, .state = state_64 },
+        .{ .prior = .cloned, .bits = .{ .integer = 32 }, .refusal = in_use_refusal_of_anonymous, .state = state_64 },
         .{ .prior = .boxed, .bits = .{ .integer = 64 }, .refusal = null, .state = state_64 },
         .{ .prior = .allocated, .bits = .absent, .refusal = null, .state = state_64 },
         // A fresh type composes to either width (the control).
         .{ .prior = .fresh, .bits = .{ .integer = 32 }, .refusal = null, .state = state_32 },
+        // A type that is composed and used, in either order: "composed".
+        .{ .prior = .composed_32_then_boxed, .bits = .{ .integer = 64 }, .refusal = refusal_of_anonymous, .state = state_32 },
+        .{ .prior = .composed_32_then_boxed, .name = "narrow", .bits = .{ .integer = 64 }, .refusal = refusal_of_named, .state = state_32 },
+        .{ .prior = .boxed_then_composed_64, .bits = .{ .integer = 32 }, .refusal = refusal_of_anonymous, .state = state_64 },
+        .{ .prior = .boxed_then_composed_64, .name = "narrow", .bits = .{ .integer = -1 }, .refusal = refusal_of_named, .state = state_64 },
     };
+    // Every row is run on both sides, also after one has failed, so that a
+    // run says which rows do not hold.
+    var failed_row_count: usize = 0;
     for (rows, 0..) |row, row_index| {
         for (both_sides) |side| {
-            errdefer std.debug.print("row {d}, {t}\n", .{ row_index, side });
-            const result = try childRun(composeInChild, .{ tc, side, row.prior, row.name, row.bits });
-            if (row.refusal) |refusal| try result.expectThrew(refusal) else try result.expectReturned();
-            try result.expectHas(row.state);
+            expectComposeRow(tc, side, row.prior, row.name, row.bits, row.refusal, row.state) catch |failure| {
+                std.debug.print("row {d}, {t}: {s}\n", .{ row_index, side, @errorName(failure) });
+                failed_row_count += 1;
+            };
         }
     }
+    try expectEqual(@as(usize, 0), failed_row_count);
+}
+
+/// One row of the test above: a type in the state `prior` composed on
+/// `side`; the compose throws `refusal`, or returns when it is null, and
+/// leaves the type in `state`.
+fn expectComposeRow(tc: *c.MVMThreadContext, side: Side, prior: Prior, name: ?[*:0]const u8, bits: Given, refusal: ?[]const u8, state: []const u8) !void {
+    const result = try childRun(composeInChild, .{ tc, side, prior, name, bits });
+    if (refusal) |refusal_text| try result.expectThrew(refusal_text) else try result.expectReturned();
+    try result.expectHas(state);
 }
 
 /// In a child: a type made by the test table (the Zig REPR over the
@@ -708,7 +748,7 @@ test "the Zig table's allocate slot marks the type: its first compose to another
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
     const result = try childRun(composeAfterOwnAllocateInChild, .{tc});
-    try result.expectThrew("MVMP6num: Type <anon> is already composed with another width");
+    try result.expectThrew("MVMP6num: Type <anon> is already in use and cannot be composed with another width");
     try result.expectHas(state_64);
 }
 
@@ -1028,7 +1068,8 @@ test "deserialize_repr_data accepts 32 and 64 bits, checks before it allocates, 
     // area C (OB36: the read and the check come before the allocation, so
     // a read past the blob's end or a refused width leaves no block behind;
     // the Zig side counts the blocks) and area D (a type read from a blob
-    // counts as composed and as used: the blob may hold objects of it).
+    // counts as composed and as used: the blob may hold objects of it;
+    // being composed, it is refused with the text for a composed type).
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;

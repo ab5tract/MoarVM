@@ -43,6 +43,11 @@
 #                      type that is composed to 8 bits after it was read:
 #                      refused, a type read from a blob counts as composed
 #                      and as used;
+#   num.recomposed.after.read
+#                      (added by the ported-bugs interlude) the same for
+#                      P6num: a 32-bit type that is composed to 64 bits
+#                      after it was read. Both are refused with the text
+#                      for a composed type ("is already composed with ...");
 #   opaque.subbyte.types, opaque.subbyte.earlier, opaque.subbyte.same
 #                      (added by the ported-bugs interlude, area E) a
 #                      P6opaque class with attributes of 4, 2 and 1 bits
@@ -64,7 +69,9 @@
 #                      from a blob: the reader makes the type itself, new
 #                      and unused. Reading the class lays a slot out from
 #                      that type, which counts as a use, so composing the
-#                      type to 8 bits afterwards is refused. In the
+#                      type to 8 bits afterwards is refused, with the text
+#                      for a type that was never composed ("is already in
+#                      use and cannot be composed with ..."). In the
 #                      cross-read nothing but P6opaque's
 #                      deserialize_repr_data has touched the type; in the
 #                      writer's own round trip the class's compose has.
@@ -319,6 +326,10 @@ my %after_read;
 nqp::bindkey(%after_read, 'int.recomposed.after.read', -> $context {
     nqp::composetype(nqp::scgetobj($context, 0), nqp::hash('integer', nqp::hash('bits', 8)));
     ' then composed to 8 bits: ' ~ spec_of(nqp::scgetobj($context, 0))
+});
+nqp::bindkey(%after_read, 'num.recomposed.after.read', -> $context {
+    nqp::composetype(nqp::scgetobj($context, 0), nqp::hash('float', nqp::hash('bits', 64)));
+    ' then composed to 64 bits: ' ~ spec_of(nqp::scgetobj($context, 0))
 });
 
 # The context of opaque.slot.type.unused's attribute type, made on first
@@ -703,6 +714,11 @@ sub write_all() {
         my $type := int_type(16, 1);
         nqp::setdebugtypename($type, 'recomposed');
         int_objects($type)
+    });
+    write_case('num.recomposed.after.read', {
+        my $type := num_type(32);
+        nqp::setdebugtypename($type, 'recomposed_num');
+        num_objects($type)
     });
     # The cases of area E and the one of P6opaque's mark (the header). The
     # attribute types of `earlier` are the objects of `types`, whose context
