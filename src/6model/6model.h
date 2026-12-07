@@ -360,12 +360,23 @@ struct MVMSTable {
     MVMuint8 is_mixin_type;
 
     /* Set once the type has been used: an object of it was allocated, a fast
-     * allocation of it was emitted into specialized code, an attribute slot
-     * was laid out from it, or its REPR data was read from serialized data
-     * (which may hold objects of it). A representation whose objects depend
-     * on how the type was composed can then refuse a compose that would
-     * change that. It is set by the representations that need it (see
-     * MVM_6model_note_type_used), never cleared and not serialized. */
+     * allocation of it was emitted into specialized code, storage was laid
+     * out from it, or its REPR data was read from serialized data (which may
+     * hold objects of it). A representation whose objects depend on how the
+     * type was composed can then refuse a compose that would change that.
+     * It is set with MVM_6model_note_type_used, by these and no others:
+     * - P6int and P6num, for their own type: allocate, the box rewrites of
+     *   spesh (which emit a fast allocation) and deserialize_repr_data;
+     * - VMArray, for the array type: allocate, the create rewrite of spesh
+     *   (a fast allocation) and deserialize_repr_data;
+     * - src/spesh/args.c, for the slurpy positional array's type, where its
+     *   fast allocation is emitted;
+     * - VMArray, for its element type: compose and deserialize_repr_data,
+     *   when the array type takes its slot kind from that type's storage
+     *   spec (so not for an object element type);
+     * - P6opaque, for an attribute's type: compose and
+     *   deserialize_repr_data, when the attribute is stored inline.
+     * It is never cleared and not serialized. */
     MVMuint8 type_has_been_used;
 };
 

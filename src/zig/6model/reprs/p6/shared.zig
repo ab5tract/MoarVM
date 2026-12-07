@@ -154,9 +154,32 @@ comptime {
 /// allocated, a fast allocation of it is being emitted into specialised
 /// code, or its REPR data was read from serialized data (which may hold
 /// objects of it). `compose` of P6int and of P6num then refuses to change
-/// the type's width or signedness. This is 6model.h's
-/// `MVM_6model_note_type_used` itself, a static inline function that
-/// translate-c hands over, so the C REPRs and these make the same store:
+/// the type's width or signedness.
+///
+/// The byte has other setters than the callers of this function, and what
+/// `compose` here reads may come from any of them. All of them (the list
+/// of 6model.h's comment on `type_has_been_used`):
+///
+/// - P6int and P6num, for their own type: `allocate`, the box rewrites of
+///   `spesh` and `deserializeReprData` (this function; P6int.c and P6num.c
+///   in a build that has them in C);
+/// - the array, for the array type: its `allocate`, the `create` arm of its
+///   `spesh` and its `deserializeReprData` (vmarray/serial.zig and
+///   vmarray/spesh.zig, through `serial.noteTypeUsed`, which is this
+///   function again; VMArray.c in a build that has the array in C);
+/// - src/spesh/args.c, for the slurpy positional array's type, where its
+///   fast allocation is emitted;
+/// - the array, for its element type: `compose` and `deserializeReprData`,
+///   when the array type takes its slot kind from the element type's
+///   storage spec (not for an object element type). This is the mark that
+///   makes `compose` here refuse an array's P6int or P6num element type
+///   another width;
+/// - P6opaque (C), for an attribute's type: `compose` and
+///   `deserialize_repr_data`, when the attribute is stored inline.
+///
+/// This is 6model.h's `MVM_6model_note_type_used` itself, a static inline
+/// function that translate-c hands over, so the C REPRs and these make the
+/// same store:
 ///
 /// ```zig
 /// if (st.*.type_has_been_used == 0) st.*.type_has_been_used = 1;
