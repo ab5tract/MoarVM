@@ -363,9 +363,24 @@ test "the linked library's array table has the C table's shape" {
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc = instance.*.main_thread;
-    const text = try dump(c.MVMArray_initialize(tc));
+    const array_ops = c.MVMArray_initialize(tc);
+    const text = try dump(array_ops);
     defer std.testing.allocator.free(text);
     try std.testing.expectEqualStrings(@embedFile("vmarray_vtable_c.tsv"), text);
+    // The dump prints `own` for any function in the allocate slot. The
+    // array's is its own since the ported-bugs interlude, not the
+    // collector's MVM_gc_allocate_object: it marks the type as used (a byte
+    // of its STable) before it allocates, so that a first compose to
+    // another element kind is refused once an array exists. The
+    // deserializer allocates arrays of three boot types with the
+    // collector's function directly (serialization.c read_array_var,
+    // read_array_int, read_array_str), which skips that mark and stays
+    // right: BOOTArray is used from the VM's start (bootstrap.c makes
+    // arrays of it through the slot), and BOOTIntArray and BOOTStrArray
+    // have an element type from the VM's start, so no compose can change
+    // their kind (vmarray_elements_test.zig checks the three).
+    try std.testing.expect(addr(&c.MVM_gc_allocate_object) != addr(array_ops.*.allocate.?));
+    try std.testing.expect(array_ops.*.initialize == null);
 }
 
 // The tables of the three native box REPRs, recorded while all three are C

@@ -19,6 +19,7 @@ const kinds = @import("../reprs/vmarray/kinds.zig");
 const storage = @import("../reprs/vmarray/storage.zig");
 const elements = @import("../reprs/vmarray/elements.zig");
 const mark = @import("../reprs/vmarray/mark.zig");
+const serialization_support = @import("serialization_support.zig");
 
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -2039,6 +2040,322 @@ test "recompose message names an anonymous type <anon>" {
     try expectThrew(&empty_named_result, "MVMArray: Type <anon> is already composed with another element kind", null);
     const named_result = try childThrow(composeWith, .{ tc, named_type, int32_element }, null, 0);
     try expectThrew(&named_result, "MVMArray: Type NamedArray is already composed with another element kind", null);
+}
+
+// ---- a first compose of a type in use, and the element type's mark ---------
+//
+// The ported-bugs interlude, area G (traces/llm/bench/cfix-open-bugs.md OB11
+// and the array's row of OB39). An array type that was never composed makes
+// object arrays; a first compose to another kind changed the arrays that
+// existed in place. The type's STable now has a byte that says the type has
+// been used (an array of it was allocated, a fast allocation of it was
+// emitted into specialised code, or its REPR data was read from serialized
+// data), and a first compose of a used type to anything but an object array
+// is refused. And an array type that takes its kind from an element type's
+// storage spec marks that element type as used, when it is composed and when
+// it is read, so that a P6int or P6num type cannot be given another width
+// afterwards. (The specialiser's two emissions are not reached from here;
+// tools/bench/repr/vmarray-diff.nqp `i8.late.emitted` and
+// ob-repro/PB-G-fast-emission.nqp hold them.)
+
+/// Whose function a test calls: the Zig one directly, or the linked
+/// library's (the C array, or the Zig one where `-Dzig-reprs` selects
+/// VMArray).
+const Side = enum { zig, library };
+const both_sides = [_]Side{ .zig, .library };
+
+/// The serialized form of a NULL reference and of a reference to object 0
+/// of the reader's own context (serialization.c: REFVAR_NULL is 1; 2 is
+/// REFVAR_OBJECT, followed by the packed context and index, and
+/// `MVM_serialization_write_int` of 0 is the byte 0x81).
+const null_reference = [_]u8{1};
+const reference_to_object_0 = [_]u8{ 2, 0x81 };
+
+/// Reads an array type's REPR data into `st` from `bytes`, by the side's
+/// `deserialize_repr_data`; an object reference in the bytes is resolved in
+/// `own_context`.
+fn readReprData(tc: *c.MVMThreadContext, side: Side, st: *c.MVMSTable, bytes: []const u8, own_context: ?*c.MVMSerializationContext) void {
+    var read_bytes: [8]u8 = undefined;
+    @memcpy(read_bytes[0..bytes.len], bytes);
+    var one_buffer: serialization_support.OneBuffer = undefined;
+    one_buffer.init(read_bytes[0..bytes.len]);
+    one_buffer.reader.root.sc = own_context;
+    switch (side) {
+        .zig => zig_serial.deserializeReprData(tc, st, &one_buffer.reader),
+        .library => c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_VMArray).*.deserialize_repr_data.?(tc, st, &one_buffer.reader),
+    }
+}
+
+/// A new array type of the linked library: an object array type that
+/// nothing has composed or used.
+fn newArrayType(tc: *c.MVMThreadContext) *Object {
+    return c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_VMArray).*.type_object_for.?(tc, null);
+}
+
+/// A new P6int type that nothing has composed or used: 64 bits, signed.
+fn uncomposedIntType(tc: *c.MVMThreadContext) *Object {
+    return c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int).*.type_object_for.?(tc, null);
+}
+
+/// `{ array => { type => element_type } }`, or `{ array => {} }` without an
+/// element type.
+fn arrayInfo(tc: *c.MVMThreadContext, element_type: ?*Object) *Object {
+    const consts = tc.instance.*.str_consts;
+    const info = c.MVM_repr_alloc_init(tc, tc.instance.*.boot_types.BOOTHash);
+    const array_info = c.MVM_repr_alloc_init(tc, tc.instance.*.boot_types.BOOTHash);
+    if (element_type) |given_type| c.MVM_repr_bind_key_o(tc, array_info, consts.type, given_type);
+    c.MVM_repr_bind_key_o(tc, info, consts.array, array_info);
+    return info;
+}
+
+/// Composes `array_type` with `info` on `side`.
+fn composeOn(tc: *c.MVMThreadContext, side: Side, array_type: *Object, info: *Object) void {
+    switch (side) {
+        .zig => zig_compose(tc, array_type.st, info),
+        .library => c.MVM_repr_compose(tc, array_type, info),
+    }
+}
+
+/// What happened to an array type before the compose under test.
+const UsedBy = enum {
+    /// Made and nothing else.
+    nothing,
+    /// An array of it was allocated (`MVM_repr_alloc_init`: the REPR's
+    /// `allocate` slot).
+    an_array,
+    /// Its REPR data was read from serialized data (a NULL element type),
+    /// by the side's `deserialize_repr_data`.
+    a_read,
+    /// Composed with a 64-bit integer type, then an array of it allocated.
+    a_compose_to_int64_and_an_array,
+};
+
+/// What the type is composed with.
+const ElementOf = enum {
+    /// P6int types composed to 8 and to 4 bits, a P6num type composed to 32.
+    int8,
+    int4,
+    num32,
+    /// A P6int type that nothing has composed (64 bits).
+    uncomposed_int,
+    /// A new P6str type.
+    str,
+    /// An object type (BOOTHash): object slots.
+    object,
+    /// An `array` entry without a `type`.
+    no_type,
+};
+
+/// What an `composeInUseInChild` child reports when it exits.
+var in_use_array_st: ?*c.MVMSTable = null;
+var in_use_element_type: ?*Object = null;
+
+/// `in use: slot_type=T elem_size=S elem_type=<none|the element type|another
+/// type> array_used=U element_used=<U|null>`: the array type's REPR data and
+/// used byte, and the used byte of the element type the compose named.
+fn reportInUse() callconv(.c) void {
+    const array_st = in_use_array_st orelse return;
+    const repr_data: *const c.MVMArrayREPRData = @ptrCast(@alignCast(array_st.REPR_data.?));
+    const held_element_type: ?*Object = repr_data.elem_type;
+    const element_text = if (held_element_type == null) "none" else if (held_element_type == in_use_element_type) "the element type" else "another type";
+    const element_used: ?u8 = if (in_use_element_type) |element_type| element_type.st.*.type_has_been_used else null;
+    var report_buffer: [256]u8 = undefined;
+    say(std.fmt.bufPrint(&report_buffer, "in use: slot_type={d} elem_size={d} elem_type={s} array_used={d} element_used={?d}\n", .{ repr_data.slot_type, repr_data.elem_size, element_text, array_st.type_has_been_used, element_used }) catch unreachable);
+}
+
+/// In a child: a new array type, with the debug name `name` when given,
+/// brought into the state `used_by` and then composed on `side` with
+/// `element`. The exit report is `reportInUse`'s.
+fn composeInUseInChild(tc: *c.MVMThreadContext, side: Side, used_by: UsedBy, name: ?[*:0]const u8, element: ElementOf) void {
+    // Everything is made in gen2, so that no collection moves it.
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const consts = tc.instance.*.str_consts;
+    const array_repr = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_VMArray);
+    const array_type = newArrayType(tc);
+    if (name) |debug_name|
+        c.MVM_6model_set_debug_name(tc, array_type, c.MVM_string_ascii_decode_nt(tc, tc.instance.*.VMString, debug_name));
+    switch (used_by) {
+        .nothing => {},
+        .an_array => _ = c.MVM_repr_alloc_init(tc, array_type),
+        .a_read => {
+            // The deserializer reads into an STable that has no REPR data.
+            array_repr.*.gc_free_repr_data.?(tc, array_type.st);
+            array_type.st.*.REPR_data = null;
+            readReprData(tc, side, array_type.st, &null_reference, null);
+        },
+        .a_compose_to_int64_and_an_array => {
+            c.MVM_repr_compose(tc, array_type, arrayInfo(tc, nativeType(tc, c.MVM_REPR_ID_P6int, consts.integer, 64, false)));
+            _ = c.MVM_repr_alloc_init(tc, array_type);
+        },
+    }
+    const element_type: ?*Object = switch (element) {
+        .int8 => nativeType(tc, c.MVM_REPR_ID_P6int, consts.integer, 8, false),
+        .int4 => nativeType(tc, c.MVM_REPR_ID_P6int, consts.integer, 4, false),
+        .num32 => nativeType(tc, c.MVM_REPR_ID_P6num, consts.float_str, 32, false),
+        .uncomposed_int => uncomposedIntType(tc),
+        .str => c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6str).*.type_object_for.?(tc, null),
+        .object => tc.instance.*.boot_types.BOOTHash,
+        .no_type => null,
+    };
+    const info = arrayInfo(tc, element_type);
+    in_use_array_st = array_type.st;
+    in_use_element_type = element_type;
+    _ = atexit(&reportInUse);
+    composeOn(tc, side, array_type, info);
+}
+
+/// The text of `reportInUse` after "in use: ".
+fn inUseState(comptime slot_type: u8, comptime elem_size: usize, comptime elem_type: []const u8, comptime array_used: u8, comptime element_used: ?u8) []const u8 {
+    return std.fmt.comptimePrint("in use: slot_type={d} elem_size={d} elem_type={s} array_used={d} element_used={?d}\n", .{ slot_type, elem_size, elem_type, array_used, element_used });
+}
+
+test "a first compose of an array type in use to another element kind is refused" {
+    var vm: Vm = undefined;
+    vm.boot();
+    defer vm.deinit();
+    const tc = vm.tc;
+
+    const refusal_of_anonymous = "MVMArray: Type <anon> already has instances and cannot be composed with another element kind";
+    const refusal_of_named = "MVMArray: Type InUse already has instances and cannot be composed with another element kind";
+    // What a refused compose leaves: the object array type the type was,
+    // used, and the element type it named not marked.
+    const object_array_in_use = inUseState(c.MVM_ARRAY_OBJ, 8, "none", 1, 0);
+    const Row = struct { used_by: UsedBy, name: ?[*:0]const u8 = null, element: ElementOf, refusal: ?[]const u8, state: []const u8 };
+    const rows = [_]Row{
+        // A type that nothing has used composes to any kind. The compose
+        // does not use it; it marks the element type its kind was taken
+        // from, and not an object type, which gives object slots.
+        .{ .used_by = .nothing, .element = .int8, .refusal = null, .state = inUseState(c.MVM_ARRAY_I8, 1, "the element type", 0, 1) },
+        .{ .used_by = .nothing, .element = .uncomposed_int, .refusal = null, .state = inUseState(c.MVM_ARRAY_I64, 8, "the element type", 0, 1) },
+        .{ .used_by = .nothing, .element = .num32, .refusal = null, .state = inUseState(c.MVM_ARRAY_N32, 4, "the element type", 0, 1) },
+        .{ .used_by = .nothing, .element = .str, .refusal = null, .state = inUseState(c.MVM_ARRAY_STR, 8, "the element type", 0, 1) },
+        .{ .used_by = .nothing, .element = .object, .refusal = null, .state = inUseState(c.MVM_ARRAY_OBJ, 8, "the element type", 0, 0) },
+        // A type that has an array: refused for every kind but the object
+        // kind, with the type's name, and nothing is changed or marked.
+        .{ .used_by = .an_array, .element = .int8, .refusal = refusal_of_anonymous, .state = object_array_in_use },
+        .{ .used_by = .an_array, .name = "InUse", .element = .num32, .refusal = refusal_of_named, .state = object_array_in_use },
+        .{ .used_by = .an_array, .element = .str, .refusal = refusal_of_anonymous, .state = object_array_in_use },
+        .{ .used_by = .an_array, .element = .uncomposed_int, .refusal = refusal_of_anonymous, .state = object_array_in_use },
+        // An element type narrower than 8 bits is refused for its width
+        // first, as on a type that is not in use.
+        .{ .used_by = .an_array, .element = .int4, .refusal = "MVMArray: Cannot compose an array of 4-bit integers, element types need at least 8 bits", .state = object_array_in_use },
+        // A compose to an object array, and one that names no type, are
+        // accepted.
+        .{ .used_by = .an_array, .element = .object, .refusal = null, .state = inUseState(c.MVM_ARRAY_OBJ, 8, "the element type", 1, 0) },
+        .{ .used_by = .an_array, .element = .no_type, .refusal = null, .state = inUseState(c.MVM_ARRAY_OBJ, 8, "none", 1, null) },
+        // A type that was read from serialized data counts as used.
+        .{ .used_by = .a_read, .element = .int8, .refusal = refusal_of_anonymous, .state = object_array_in_use },
+        .{ .used_by = .a_read, .element = .object, .refusal = null, .state = inUseState(c.MVM_ARRAY_OBJ, 8, "the element type", 1, 0) },
+        // A type that already has an element type follows the older rule:
+        // another type of the same kind replaces it (and is marked), another
+        // kind has the older message.
+        .{ .used_by = .a_compose_to_int64_and_an_array, .element = .uncomposed_int, .refusal = null, .state = inUseState(c.MVM_ARRAY_I64, 8, "the element type", 1, 1) },
+        .{ .used_by = .a_compose_to_int64_and_an_array, .element = .int8, .refusal = "MVMArray: Type <anon> is already composed with another element kind", .state = inUseState(c.MVM_ARRAY_I64, 8, "another type", 1, 0) },
+    };
+    for (rows, 0..) |row, row_index| {
+        for (both_sides) |side| {
+            errdefer std.debug.print("row {d}, {t}\n", .{ row_index, side });
+            const result = try childThrow(composeInUseInChild, .{ tc, side, row.used_by, row.name, row.element }, null, 0);
+            if (row.refusal) |refusal| {
+                try expectThrew(&result, refusal, null);
+            } else {
+                try result.expectHas("returned\n");
+                try expectEqual(@as(?u8, 0), result.exit_code);
+            }
+            try result.expectHas(row.state);
+        }
+    }
+}
+
+test "an array type's used byte is set where an array is allocated and where the type is read; an element type's where an array type takes its kind from it" {
+    var vm: Vm = undefined;
+    vm.boot();
+    defer vm.deinit();
+    const tc = vm.tc;
+    const boot_types = &vm.instance.boot_types;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    const array_repr = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_VMArray);
+
+    // A new type is not used, and a compose does not use it.
+    const array_type = newArrayType(tc);
+    try expectEqual(@as(u8, 0), array_type.st.*.type_has_been_used);
+    c.MVM_repr_compose(tc, array_type, arrayInfo(tc, null));
+    try expectEqual(@as(u8, 0), array_type.st.*.type_has_been_used);
+    // An allocation through the REPR's slot uses it.
+    _ = c.MVM_repr_alloc_init(tc, array_type);
+    try expectEqual(@as(u8, 1), array_type.st.*.type_has_been_used);
+    // On a stub STable too (no REPR data yet: the deserializer allocates
+    // the objects of a file before it reads their type's REPR data). The
+    // stub is a variable here, marked as old so that the object's reference
+    // to it meets no write barrier.
+    var stub_st = std.mem.zeroes(c.MVMSTable);
+    stub_st.header.flags2 = c.MVM_CF_SECOND_GEN;
+    stub_st.REPR = array_repr;
+    stub_st.size = @sizeOf(c.MVMArray);
+    _ = array_repr.*.allocate.?(tc, &stub_st);
+    try expectEqual(@as(u8, 1), stub_st.type_has_been_used);
+    try expect(stub_st.REPR_data == null);
+
+    for (both_sides) |side| {
+        errdefer std.debug.print("{t}\n", .{side});
+        // REPR data that was read: the type is used, an object array type
+        // when no element type was written.
+        var read_st = std.mem.zeroes(c.MVMSTable);
+        readReprData(tc, side, &read_st, &null_reference, null);
+        defer array_repr.*.gc_free_repr_data.?(tc, &read_st);
+        try expectEqual(@as(u8, 1), read_st.type_has_been_used);
+        const read_repr_data: *const c.MVMArrayREPRData = @ptrCast(@alignCast(read_st.REPR_data.?));
+        try expectEqual(@as(u8, c.MVM_ARRAY_OBJ), read_repr_data.slot_type);
+        try expect(read_repr_data.elem_type == null);
+
+        // An element type that was read, here one that is alive in the
+        // reader's process and that nothing has composed or used (object 0
+        // of the reader's own context): the array type takes the int64
+        // kind from it and marks it.
+        const context: *c.MVMSerializationContext = @ptrCast(c.MVM_sc_create(tc, c.MVM_string_ascii_decode_nt(tc, tc.instance.*.VMString, if (side == .zig) "vmarray test context, zig" else "vmarray test context, library")));
+        const read_element_type = uncomposedIntType(tc);
+        c.MVM_sc_set_object(tc, context, 0, read_element_type);
+        try expectEqual(@as(u8, 0), read_element_type.st.*.type_has_been_used);
+        var typed_st = std.mem.zeroes(c.MVMSTable);
+        readReprData(tc, side, &typed_st, &reference_to_object_0, context);
+        defer array_repr.*.gc_free_repr_data.?(tc, &typed_st);
+        const typed_repr_data: *const c.MVMArrayREPRData = @ptrCast(@alignCast(typed_st.REPR_data.?));
+        try expectEqual(@as(u8, c.MVM_ARRAY_I64), typed_repr_data.slot_type);
+        try expect(typed_repr_data.elem_type == read_element_type);
+        try expectEqual(@as(u8, 1), typed_st.type_has_been_used);
+        try expectEqual(@as(u8, 1), read_element_type.st.*.type_has_been_used);
+
+        // A compose marks the element type the kind is taken from, and does
+        // not use the array type.
+        const composed_type = newArrayType(tc);
+        const composed_element_type = uncomposedIntType(tc);
+        composeOn(tc, side, composed_type, arrayInfo(tc, composed_element_type));
+        try expectEqual(@as(u8, c.MVM_ARRAY_I64), reprData(composed_type).slot_type);
+        try expectEqual(@as(u8, 1), composed_element_type.st.*.type_has_been_used);
+        try expectEqual(@as(u8, 0), composed_type.st.*.type_has_been_used);
+        // An element type that gives object slots is not marked: nothing is
+        // laid out from it. Here it is an array type, which could then not
+        // be composed to another kind although it has no array.
+        const outer_type = newArrayType(tc);
+        const inner_type = newArrayType(tc);
+        composeOn(tc, side, outer_type, arrayInfo(tc, inner_type));
+        try expectEqual(@as(u8, c.MVM_ARRAY_OBJ), reprData(outer_type).slot_type);
+        try expect(reprData(outer_type).elem_type == inner_type);
+        try expectEqual(@as(u8, 0), inner_type.st.*.type_has_been_used);
+    }
+
+    // The three boot array types the deserializer allocates with the
+    // collector's function directly (serialization.c read_array_var,
+    // read_array_int, read_array_str), without the mark of the slot. That
+    // stays right: BOOTArray, which has no element type, is used from the
+    // VM's start (bootstrap.c makes arrays of it through the slot), and
+    // BOOTIntArray and BOOTStrArray have an element type from the VM's
+    // start, so the older rule refuses them another kind.
+    try expectEqual(@as(u8, 1), boot_types.BOOTArray.*.st.*.type_has_been_used);
+    try expect(reprData(boot_types.BOOTArray).elem_type == null);
+    try expect(reprData(boot_types.BOOTIntArray).elem_type != null);
+    try expect(reprData(boot_types.BOOTStrArray).elem_type != null);
 }
 
 /// `write_buf` of `bytes` at element `offset`, through the library's table
