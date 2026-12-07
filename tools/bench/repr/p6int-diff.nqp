@@ -38,13 +38,18 @@
 # "the loops" below): a routine shared by sixteen types is megamorphic, and
 # the specialiser then leaves box and unbox alone.
 #
-# Deliberately absent: an attribute of 1, 2 or 4 bits as the last attribute
-# of a P6opaque class. P6opaque gives such an attribute no room (bits / 8 is
-# 0) and P6int writes one byte there, so as the last attribute it writes the
-# byte after the object (OB28 in traces/llm/bench/cfix-open-bugs.md). In the
-# middle of a class the byte belongs to the next attribute, which is driven
-# (`opaque.subbyte.*`). Also absent: an attribute whose type is recomposed to
-# a wider width than its class laid out (the same kind of write).
+# An attribute of 1, 2 or 4 bits has one byte of its own in a P6opaque object
+# since the ported-bugs interlude (OB28 in traces/llm/bench/cfix-open-bugs.md:
+# P6opaque gave it `bits / 8` bytes, none, and P6int writes one, so the byte
+# was the next attribute's or, for the last attribute, the one after the
+# object). `opaque.subbyte.*` drives such attributes between others,
+# `opaque.subbyte.last.<bits>.*` as the last attribute of a class, also of a
+# class read from a serialized context; the loops `loop.opaque.subbyte.*`
+# make objects of those classes in routines whose census line holds the
+# object's size (the literal of sp_fastcreate). Run this program only on a
+# build with that fix: before it the `last` cases write outside their objects.
+# Absent: an attribute whose type is recomposed to a wider width than its
+# class laid out (refused since the same interlude, `compose.instance.first.*`).
 
 sub t($name, &code) {
     my $result;
@@ -638,9 +643,10 @@ t('opaque.tracked.i64', { tracked_case(&tracked_i64) });
 t('opaque.tracked.u64', { tracked_case(&tracked_u64) });
 t('opaque.tracked.i64.value', { tracked_case(&tracked_i64_value) });
 
-# Attributes of 4, 2 and 1 bits. P6opaque gives each no room (bits / 8 is 0)
-# and P6int stores 8 bits, so each shares its byte with the attribute after
-# it: a bind of one shows in the other. Kept as the C does it.
+# Attributes of 4, 2 and 1 bits. P6int stores 8 bits for each and P6opaque
+# gives each one byte of its own, so a bind of one changes that one only.
+# (Until the ported-bugs interlude each shared its byte with the attribute
+# after it.)
 my @subbyte_attributes := nqp::list_s('$!before', '$!four', '$!after4', '$!two', '$!after2', '$!one', '$!after1', '$!last');
 my $subbyte_class := opaque_class('Subbyte', nqp::list(
     nqp::hash('name', '$!head'),
@@ -676,6 +682,90 @@ subbyte_step('one.1', '$!one', 1);
 subbyte_step('one.m1', '$!one', -1);
 subbyte_step('after4.again', '$!after4', 9);
 t('opaque.subbyte.clone', { attributes_of(nqp::clone($subbyte_object), $subbyte_class, @subbyte_attributes) });
+
+# A class whose last attribute is 1, 2 or 4 bits wide, after a 64-bit
+# attribute, so that what lies before it ends on the object's alignment: the
+# attribute's byte must be inside the object all the same. Three objects made
+# one after the other; a bind changes one attribute of one object, and the
+# values stay through a collection (which copies the object's size and no
+# more) and a clone.
+my @subbyte_last_attributes := nqp::list_s('$!before', '$!last');
+sub three_objects(@objects, $class) {
+    my @parts := nqp::list_s();
+    my int $object_index := 0;
+    while $object_index < 3 {
+        nqp::push_s(@parts, nqp::substr('abc', $object_index, 1) ~ '['
+            ~ attributes_of(nqp::atpos(@objects, $object_index), $class, @subbyte_last_attributes) ~ ']');
+        $object_index++;
+    }
+    nqp::join(' ', @parts)
+}
+sub bind_three_objects(@objects, $class) {
+    nqp::bindattr_i(nqp::atpos(@objects, 0), $class, '$!before', $pattern);
+    nqp::bindattr_i(nqp::atpos(@objects, 0), $class, '$!last', -1);
+    nqp::bindattr_i(nqp::atpos(@objects, 1), $class, '$!before', -2);
+    nqp::bindattr_i(nqp::atpos(@objects, 1), $class, '$!last', 90);
+    nqp::bindattr_i(nqp::atpos(@objects, 2), $class, '$!before', 3);
+    nqp::bindattr_i(nqp::atpos(@objects, 2), $class, '$!last', 5);
+}
+# The class read back from a serialized context, in this process: the reader
+# lays it out again from the serialized REPR data (deserialize_stable_size
+# for the size, deserialize_repr_data for the offsets). The attribute types
+# go into a context of their own, so that the class's context refers to
+# them and the reader finds them whole, with the widths they have (a type
+# read from the class's own blob is a stub while the class is laid out).
+# The contexts stay referenced: a context nothing refers to is collected,
+# and its objects are still in use.
+my @kept_contexts := nqp::list();
+sub read_back(str $context_name, $class, @attribute_types) {
+    my $types_context := nqp::createsc("P6INT_DIFF_$context_name" ~ '_TYPES');
+    my int $type_index := 0;
+    for @attribute_types -> $type {
+        nqp::scsetobj($types_context, $type_index, $type);
+        nqp::setobjsc($type, $types_context);
+        $type_index++;
+    }
+    my $class_context := nqp::createsc("P6INT_DIFF_$context_name" ~ '_CLASS');
+    nqp::scsetobj($class_context, 0, $class);
+    nqp::setobjsc($class, $class_context);
+    my @string_heap := nqp::list_s();
+    my str $serialized := nqp::serialize($class_context, @string_heap);
+    my $read_context := nqp::createsc("P6INT_DIFF_$context_name" ~ '_READ');
+    nqp::deserialize($serialized, $read_context, @string_heap, nqp::list(), nqp::null());
+    nqp::push(@kept_contexts, $types_context);
+    nqp::push(@kept_contexts, $class_context);
+    nqp::push(@kept_contexts, $read_context);
+    nqp::scgetobj($read_context, 0)
+}
+my %subbyte_last_classes;
+my %subbyte_last_read_classes;
+for (1, 2, 4) -> $last_bits {
+    my str $case := "opaque.subbyte.last.$last_bits";
+    my $before_type := int_type(64, 0);
+    my $last_type := int_type($last_bits, 0);
+    my $class := opaque_class("SubbyteLast$last_bits", nqp::list(
+        attribute('$!before', $before_type),
+        attribute('$!last', $last_type),
+    ));
+    nqp::bindkey(%subbyte_last_classes, ~$last_bits, $class);
+    my @objects := nqp::list(nqp::create($class), nqp::create($class), nqp::create($class));
+    t("$case.fresh", { three_objects(@objects, $class) });
+    t("$case.bound", { bind_three_objects(@objects, $class); three_objects(@objects, $class) });
+    t("$case.rebound", { nqp::bindattr_i(nqp::atpos(@objects, 1), $class, '$!last', -128); three_objects(@objects, $class) });
+    t("$case.collected", { nqp::force_gc(); three_objects(@objects, $class) });
+    t("$case.clone", {
+        three_objects(nqp::list(nqp::clone(nqp::atpos(@objects, 0)), nqp::clone(nqp::atpos(@objects, 1)), nqp::clone(nqp::atpos(@objects, 2))), $class)
+    });
+    t("$case.read.bound", {
+        my $read_class := read_back("subbyte_last_$last_bits", $class, nqp::list($before_type, $last_type));
+        nqp::setdebugtypename($read_class, "SubbyteLast$last_bits" ~ 'Read');
+        nqp::bindkey(%subbyte_last_read_classes, ~$last_bits, $read_class);
+        my @read_objects := nqp::list(nqp::create($read_class), nqp::create($read_class), nqp::create($read_class));
+        bind_three_objects(@read_objects, $read_class);
+        nqp::force_gc();
+        three_objects(@read_objects, $read_class)
+    });
+}
 
 # An attribute whose type is composed to a narrower width after the class was
 # laid out for 64 bits: a bind writes that many bits of the slot and leaves
@@ -946,6 +1036,36 @@ while $attribute_index < nqp::elems(@integer_attributes) {
         loop($loop_object, $attributes_class, @values, $loop_count) ~ ' then ' ~ all_attributes_of($loop_object)
     });
     $attribute_index++;
+}
+
+# Objects of the classes with attributes narrower than a byte, made in a
+# routine of its own per class. The line is the number of objects made; what
+# the loop is for is the routine's census line, whose sp_fastcreate holds the
+# object's size as P6opaque computed it: at compose for `subbyte` and
+# `subbyte_last_<bits>`, from the serialized REPR data for
+# `subbyte_last_<bits>_read`.
+my str $create_loop_source := '
+sub census_CENSUSNAME_create($class) { nqp::create($class) }
+sub census_CENSUSNAME_loop($class, @slot, int $count) {
+    my int $created := 0;
+    my int $index := 0;
+    while $index < $count {
+        nqp::bindpos(@slot, 0, census_CENSUSNAME_create($class));
+        if nqp::eqaddr(nqp::what(nqp::atpos(@slot, 0)), $class) { $created++ }
+        $index++;
+    }
+    "created=$created"
+}
+nqp::bindhllsym("nqp", "p6_diff_loop", &census_CENSUSNAME_loop);';
+sub create_loop(str $census_name, $class) {
+    $compiler.eval(named_source($create_loop_source, $census_name));
+    my &loop := nqp::gethllsym('nqp', 'p6_diff_loop');
+    loop($class, nqp::list(nqp::null()), $loop_count)
+}
+t('loop.opaque.subbyte.create', { create_loop('subbyte', $subbyte_class) });
+for (1, 2, 4) -> $last_bits {
+    t("loop.opaque.subbyte.last.$last_bits.create", { create_loop("subbyte_last_$last_bits", nqp::atkey(%subbyte_last_classes, ~$last_bits)) });
+    t("loop.opaque.subbyte.last.$last_bits.read.create", { create_loop("subbyte_last_$last_bits" ~ '_read', nqp::atkey(%subbyte_last_read_classes, ~$last_bits)) });
 }
 
 say('done: p6int');

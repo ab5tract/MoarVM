@@ -42,7 +42,32 @@
 #                      (added by the ported-bugs interlude) a 16-bit unsigned
 #                      type that is composed to 8 bits after it was read:
 #                      refused, a type read from a blob counts as composed
-#                      and as used.
+#                      and as used;
+#   opaque.subbyte.types, opaque.subbyte.earlier, opaque.subbyte.same
+#                      (added by the ported-bugs interlude, area E) a
+#                      P6opaque class with attributes of 4, 2 and 1 bits
+#                      between wider ones, and three objects of it. The
+#                      reader lays the class out again from the serialized
+#                      REPR data (the size in deserialize_stable_size, the
+#                      offsets in deserialize_repr_data), and every
+#                      attribute must come back with its own value. In
+#                      `earlier` the attribute types are the objects of the
+#                      context `types`, which is written and read before
+#                      the class, so the reader has them whole when it lays
+#                      the class out; in `same` they are in the class's own
+#                      context, where the reader has only stubs of them at
+#                      that moment (a stub answers with 64 bits);
+#   opaque.slot.type.unused
+#                      (added by the ported-bugs interlude, area D) a class
+#                      whose one attribute has a P6int type that was never
+#                      composed and lives in a context that is not read
+#                      from a blob: the reader makes the type itself, new
+#                      and unused. Reading the class lays a slot out from
+#                      that type, which counts as a use, so composing the
+#                      type to 8 bits afterwards is refused. In the
+#                      cross-read nothing but P6opaque's
+#                      deserialize_repr_data has touched the type; in the
+#                      writer's own round trip the class's compose has.
 #
 # Without arguments it prints, per case,
 #     <case>.blob: <the serialized bytes as hex>
@@ -194,6 +219,21 @@ sub stores($type) {
     else { 'stores=nothing' }
 }
 my @opaque_int_attributes := nqp::list_s('$!i8', '$!i16', '$!i32', '$!i64', '$!u8', '$!u16', '$!u32', '$!u64');
+my @subbyte_int_attributes := nqp::list_s('$!before', '$!four', '$!after4', '$!two', '$!after2', '$!one', '$!after1', '$!last');
+# The case that is being read: the reader has no other way to tell which of
+# the program's two P6opaque classes an object is of.
+my str $case_being_read := '';
+sub int_attributes_of($object, @attribute_names) {
+    my $class := nqp::what($object);
+    my @parts := nqp::list_s();
+    for @attribute_names -> $attribute_name {
+        my int $signed_read := nqp::getattr_i($object, $class, $attribute_name);
+        my uint $unsigned_read := nqp::getattr_u($object, $class, $attribute_name);
+        my int $unsigned_read_bits := $unsigned_read;
+        nqp::push_s(@parts, nqp::substr($attribute_name, 2) ~ "=$signed_read/$unsigned_read_bits");
+    }
+    nqp::join(' ', @parts)
+}
 sub describe($object) {
     if nqp::isnull($object) { '<null>' }
     elsif !nqp::isconcrete($object) {
@@ -211,8 +251,15 @@ sub describe($object) {
         }
         'list(' ~ nqp::join(' ', @parts) ~ ')'
     }
+    elsif nqp::reprname($object) eq 'P6opaque' && nqp::eqat($case_being_read, 'opaque.subbyte.', 0) {
+        # The class with attributes narrower than a byte.
+        my $class := nqp::what($object);
+        'subbyte(head=' ~ describe(nqp::getattr($object, $class, '$!head'))
+            ~ ' ' ~ int_attributes_of($object, @subbyte_int_attributes)
+            ~ ' tail=' ~ str_text(nqp::getattr_s($object, $class, '$!tail')) ~ ')'
+    }
     elsif nqp::reprname($object) eq 'P6opaque' {
-        # The one class of this program: its attributes by name.
+        # The class of opaque.natives: its attributes by name.
         my $class := nqp::what($object);
         my @parts := nqp::list_s();
         for @opaque_int_attributes -> $attribute_name {
@@ -274,13 +321,45 @@ nqp::bindkey(%after_read, 'int.recomposed.after.read', -> $context {
     ' then composed to 8 bits: ' ~ spec_of(nqp::scgetobj($context, 0))
 });
 
+# The context of opaque.slot.type.unused's attribute type, made on first
+# use by the writer and by a reader alike: a P6int type that nothing has
+# composed or used, in a context of its own (scsetobj makes the context the
+# owner of the type's STable too, so a class's blob names the type by this
+# context's handle and an index).
+sub slot_type_context() {
+    my $context := nqp::createsc('P6_SERIAL_opaque.slot.type.unused_TYPES');
+    if nqp::scobjcount($context) == 0 {
+        my $slot_type := nqp::newtype(nqp::null(), 'P6int');
+        nqp::setdebugtypename($slot_type, 'slot_type');
+        nqp::scsetobj($context, 0, $slot_type);
+        nqp::setobjsc($slot_type, $context);
+    }
+    $context
+}
+nqp::bindkey(%after_read, 'opaque.slot.type.unused', -> $context {
+    my $slot_type := nqp::scgetobj(slot_type_context(), 0);
+    nqp::composetype($slot_type, nqp::hash('integer', nqp::hash('bits', 8)));
+    ' then the slot type composed to 8 bits: ' ~ spec_of($slot_type)
+});
+# What a case needs in the process before its context is read.
+my %before_read;
+nqp::bindkey(%before_read, 'opaque.slot.type.unused', { slot_type_context() });
+
+# Every context this program makes stays referenced: a later case's blob can
+# name an earlier case's context (opaque.subbyte.earlier names
+# opaque.subbyte.types), and a context nothing refers to is collected.
+my @kept_contexts := nqp::list();
+
 # Deserializes one case into a context with the given handle and describes
 # what it holds, after every object was asked for and the collector has run
 # (see the header).
 sub read_case(str $case, str $handle, str $hex, @string_heap) {
     my $result;
+    $case_being_read := $case;
     try {
+        if nqp::existskey(%before_read, $case) { nqp::push(@kept_contexts, nqp::atkey(%before_read, $case)()) }
         my $context := nqp::createsc($handle);
+        nqp::push(@kept_contexts, $context);
         nqp::deserialize(bytes_to_base64(hex_to_bytes($hex)), $context, @string_heap, nqp::list(), nqp::null());
         my int $object_count := nqp::scobjcount($context);
         my int $object_index := 0;
@@ -394,6 +473,7 @@ sub write_case(str $case, &objects, int $old_length = 0, @repr_data_bytes?) {
     my @string_heap := nqp::list_s();
     try {
         my $context := nqp::createsc('P6_SERIAL_' ~ $case ~ '_IN');
+        nqp::push(@kept_contexts, $context);
         my int $index := 0;
         for objects() -> $object {
             nqp::scsetobj($context, $index, $object);
@@ -501,6 +581,46 @@ sub opaque_objects() {
     @objects
 }
 
+# The attribute types of the class with attributes narrower than a byte, in
+# the order of @subbyte_int_attributes.
+sub subbyte_types() {
+    nqp::list(int_type(8, 0), int_type(4, 0), int_type(8, 1), int_type(2, 1), int_type(16, 0), int_type(1, 0), int_type(32, 1), int_type(8, 0))
+}
+# The class over those types (the class of p6int-diff.nqp's
+# opaque.subbyte.*: no narrow attribute is its last, so that a build without
+# the fix of area E can read and write these cases too) and three objects:
+# untouched, every integer attribute at -1, and every attribute at a value
+# of its own, the narrow ones bound before their neighbours and after.
+sub subbyte_objects(@types) {
+    my $class := nqp::newtype(nqp::null(), 'P6opaque');
+    my @attributes := nqp::list(nqp::hash('name', '$!head'));
+    my int $type_index := 0;
+    for @subbyte_int_attributes -> $attribute_name {
+        nqp::push(@attributes, nqp::hash('name', $attribute_name, 'type', nqp::atpos(@types, $type_index)));
+        $type_index++;
+    }
+    nqp::push(@attributes, nqp::hash('name', '$!tail', 'type', str));
+    nqp::composetype($class, nqp::hash('attribute', nqp::list(nqp::list($class, @attributes, nqp::list()))));
+    my @objects := nqp::list($class);
+    nqp::push(@objects, nqp::create($class));
+    my $all_ones := nqp::create($class);
+    for @subbyte_int_attributes -> $attribute_name { nqp::bindattr_i($all_ones, $class, $attribute_name, -1) }
+    nqp::push(@objects, $all_ones);
+    my $distinct := nqp::create($class);
+    nqp::bindattr($distinct, $class, '$!head', nqp::box_i(1000, nqp::bootint()));
+    nqp::bindattr_i($distinct, $class, '$!four', 7);
+    nqp::bindattr_i($distinct, $class, '$!one', 1);
+    nqp::bindattr_i($distinct, $class, '$!before', 17);
+    nqp::bindattr_i($distinct, $class, '$!after4', 200);
+    nqp::bindattr_i($distinct, $class, '$!after2', -2);
+    nqp::bindattr_i($distinct, $class, '$!after1', $pattern);
+    nqp::bindattr_i($distinct, $class, '$!last', -128);
+    nqp::bindattr_i($distinct, $class, '$!two', 3);
+    nqp::bindattr_s($distinct, $class, '$!tail', 'tail');
+    nqp::push(@objects, $distinct);
+    @objects
+}
+
 sub write_all() {
     for (1, 2, 4, 8, 16, 32, 64) -> $bits {
         write_case("int.i$bits", { int_objects(int_type($bits, 0)) });
@@ -583,6 +703,20 @@ sub write_all() {
         my $type := int_type(16, 1);
         nqp::setdebugtypename($type, 'recomposed');
         int_objects($type)
+    });
+    # The cases of area E and the one of P6opaque's mark (the header). The
+    # attribute types of `earlier` are the objects of `types`, whose context
+    # owns them.
+    my @subbyte_earlier_types := subbyte_types();
+    write_case('opaque.subbyte.types', { @subbyte_earlier_types });
+    write_case('opaque.subbyte.earlier', { subbyte_objects(@subbyte_earlier_types) });
+    write_case('opaque.subbyte.same', { subbyte_objects(subbyte_types()) });
+    write_case('opaque.slot.type.unused', {
+        my $class := nqp::newtype(nqp::null(), 'P6opaque');
+        nqp::composetype($class, nqp::hash('attribute', nqp::list(nqp::list($class, nqp::list(
+            nqp::hash('name', '$!slot', 'type', nqp::scgetobj(slot_type_context(), 0)),
+        ), nqp::list()))));
+        nqp::list($class)
     });
     say('done: 1');
 }
