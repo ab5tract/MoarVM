@@ -210,6 +210,14 @@ pub inline fn noteTypeUsed(st: St) void {
     c.MVM_6model_note_type_used(st);
 }
 
+/// The name a refused compose prints for the type of `st`: its debug name,
+/// or `<anon>` when it has none or an empty one (the C's `*debug_name ?
+/// debug_name : "<anon>"`).
+inline fn nameForRefusal(tc: Tc, st: St) [*c]const u8 {
+    const debug_name: [*c]const u8 = c.MVM_6model_get_stable_debug_name(tc, st);
+    return if (debug_name[0] != 0) debug_name else "<anon>";
+}
+
 /// The `allocate` slot (the static `allocate` of VMArray.c): notes that the
 /// type has an array, then allocates with the collector's function. The
 /// deserializer allocates arrays of BOOTArray, BOOTIntArray and BOOTStrArray
@@ -313,10 +321,14 @@ pub fn Serial(comptime S: type) type {
         /// element type may not change kind (arrays of it may exist, laid
         /// out for the current kind): "MVMArray: Type <name> is already
         /// composed with another element kind", with "<anon>" for a type
-        /// without a debug name. Then the element type is
-        /// stored and the kind set. A first compose of a type that already
-        /// has instances still changes their kind in place (the gap the C
-        /// fix names).
+        /// without a debug name. A type that has no element type yet makes
+        /// object arrays; once it has been used (`noteTypeUsed`) such
+        /// arrays may exist, so a first compose may only say what the type
+        /// already is, an object array type, and one that asks for another
+        /// kind throws "MVMArray: Type <name> already has instances and
+        /// cannot be composed with another element kind". Nothing is stored
+        /// before either throw. Then the element type is stored and the
+        /// kind set.
         pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
             // A copy of the string constants, as the C takes it.
             const str_consts = tc.*.instance.*.str_consts;
@@ -332,11 +344,10 @@ pub fn Serial(comptime S: type) type {
             specToReprData(tc, &kind, spec);
             // The C's first read through the REPR data pointer.
             const composed = repr_data orelse moar.nullDeref(@offsetOf(ReprData, "elem_type"));
-            if (composed.elem_type != null and (kind.slot_type != composed.slot_type or kind.elem_size != composed.elem_size)) {
-                // A missing or empty debug name is printed as <anon>.
-                const debug_name: [*c]const u8 = c.MVM_6model_get_stable_debug_name(tc, st);
-                c.MVM_exception_throw_adhoc(tc, "MVMArray: Type %s is already composed with another element kind", if (debug_name[0] != 0) debug_name else @as([*c]const u8, "<anon>"));
-            }
+            if (composed.elem_type != null and (kind.slot_type != composed.slot_type or kind.elem_size != composed.elem_size))
+                c.MVM_exception_throw_adhoc(tc, "MVMArray: Type %s is already composed with another element kind", nameForRefusal(tc, st));
+            if (composed.elem_type == null and st.*.type_has_been_used != 0 and kind.slot_type != c.MVM_ARRAY_OBJ)
+                c.MVM_exception_throw_adhoc(tc, "MVMArray: Type %s already has instances and cannot be composed with another element kind", nameForRefusal(tc, st));
             moar.assignRef(tc, &st.*.header, &composed.elem_type, element_type);
             composed.slot_type = kind.slot_type;
             composed.elem_size = kind.elem_size;
