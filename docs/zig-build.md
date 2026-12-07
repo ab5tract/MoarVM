@@ -1157,6 +1157,24 @@ default build still print the same lines
 - `deserialize_repr_data` reads and checks before it allocates the REPR
   data, so a read that throws leaks nothing, and P6num's accepts 32 and 64
   and says `Unsupported num size`.
+- A P6int or P6num type has its REPR data from the moment it is stubbed
+  (since 2026-12-07, `cfix-open-bugs.md` OB44). The deserializer first
+  stubs an STable (`deserialize_stable_size`, with the reader at the
+  STable's serialized REPR data) and reads the rest of it later. A stub
+  had no REPR data and answered the default storage spec, 64 bits, and
+  P6opaque laid a class read from the same file out from that answer: 8
+  bytes for an attribute of an 8-bit type, where a mixin type composed
+  later in the process got 1. Now `deserialize_stable_size` of P6int and
+  of P6num reads the REPR data when the STable has none, with the reads,
+  the checks and the messages of `deserialize_repr_data`;
+  `deserialize_repr_data` later reads the same integers into the same
+  block; and `gc_free_repr_data` clears the STable's pointer, because the
+  deserializer frees a repossessed STable's REPR data through it and goes
+  on with the STable. The format of serialized data is unchanged. The
+  default spec is answered only by an STable without REPR data: a
+  repossessed one between that free and its `deserialize_repr_data`
+  (`cfix-open-bugs.md` OB38), and a stub whose serialized REPR data was
+  refused. The type counts as composed and as used from the stub on.
 - A type that is composed, or that has been used, refuses a compose to
   another width or signedness; a compose that says what the type already
   is changes nothing. The refusal has two texts (since 2026-12-07; before,
@@ -1172,7 +1190,8 @@ default build still print the same lines
   "Used" is the byte `type_has_been_used` of the STable, set by the
   `allocate` of P6int and P6num (a function of the REPR's own now,
   `shared.allocate`: it sets the byte and calls `MVM_gc_allocate_object`),
-  by their box rewrites in `spesh`, by their deserializer, by P6opaque
+  by their box rewrites in `spesh`, by their deserializer (at the stub
+  already), by P6opaque
   when it lays an attribute out inline from the type, and by an array type
   that takes its element kind from the type (the comment on the byte in
   `src/6model/6model.h` lists every setter). The refusal is not airtight
@@ -1246,7 +1265,7 @@ declaration. How each is used:
 | piece | what a REPR writes | used by |
 |---|---|---|
 | `typeObjectFor` | `pub const type_object_for = shared.typeObjectFor(&table, Instance, Hooks.newReprData);` in the declaration; `null` as the last argument for a REPR without REPR data | all three (P6str with `null`) |
-| `deserializeStableSize` | `pub const deserializeStableSize = shared.deserializeStableSize(Instance);` | all three |
+| `deserializeStableSize` | `pub const deserializeStableSize = shared.deserializeStableSize(Instance);`: the object's size and nothing else | P6str (P6int and P6num have their own in `TypeHooks`, over the REPR's allocator: it also reads the REPR data of a stub) |
 | `ReprDataStore` | `const Data = shared.ReprDataStore(Source, ReprData);`, then `Data.create()`, `Data.destroy(repr_data)` and the slot function `Data.gcFreeReprData`, over the allocator the top file names | P6int, P6num |
 | `storageSpecGetter` | `pub const getStorageSpec = shared.storageSpecGetter(ReprData, &default_storage_spec);` | P6int, P6num (P6str has one static spec) |
 | `byWidth` | the switch above, with the REPR's `storage` | P6int, P6num |
