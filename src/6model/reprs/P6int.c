@@ -150,7 +150,9 @@ static MVMint32 width_is_supported(MVMint64 bits) {
  * are settled (a compose with the "integer" key has succeeded, or the type
  * was read from serialized data) or the type has been used, a compose that
  * would change either is refused; one that says what the type already is
- * does nothing. */
+ * does nothing. The refusal says which it is: a type that is settled is
+ * "already composed", whether or not it has also been used; a type that was
+ * never composed and has only been used is "already in use". */
 static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
     MVMP6intREPRData *repr_data = (MVMP6intREPRData *)st->REPR_data;
     MVMStringConsts  str_consts = tc->instance->str_consts;
@@ -193,9 +195,14 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
         if ((repr_data->composed || st->type_has_been_used)
                 && (new_bits != repr_data->bits || new_is_unsigned != repr_data->is_unsigned)) {
             const char *debug_name = MVM_6model_get_stable_debug_name(tc, st);
-            MVM_exception_throw_adhoc(tc,
-                "MVMP6int: Type %s is already composed with another width or signedness",
-                *debug_name ? debug_name : "<anon>");
+            if (repr_data->composed)
+                MVM_exception_throw_adhoc(tc,
+                    "MVMP6int: Type %s is already composed with another width or signedness",
+                    *debug_name ? debug_name : "<anon>");
+            else
+                MVM_exception_throw_adhoc(tc,
+                    "MVMP6int: Type %s is already in use and cannot be composed with another width or signedness",
+                    *debug_name ? debug_name : "<anon>");
         }
 
         repr_data->bits        = (MVMint16)new_bits;
