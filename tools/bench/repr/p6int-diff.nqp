@@ -52,6 +52,14 @@
 # build with that fix: before it the `last` cases write outside their objects.
 # Absent: an attribute whose type is recomposed to a wider width than its
 # class laid out (refused since the same interlude, `compose.instance.first.*`).
+#
+# `opaque.stub.<bits>.*` (2026-12-07, OB44 of the same register) reads a
+# class back from a serialized context that holds its attribute type too, so
+# that the class is laid out while that type is a stub, and mixes a type
+# composed here into an object of it. The cases print wrong values, and
+# write nowhere they should not, on a build without OB44's fix; what they
+# print with it and without it is in traces/llm/bench/kb-expected/, written
+# before the fix.
 
 sub t($name, &code) {
     my $result;
@@ -715,7 +723,8 @@ sub bind_three_objects(@objects, $class) {
 # for the size, deserialize_repr_data for the offsets). The attribute types
 # go into a context of their own, so that the class's context refers to
 # them and the reader finds them whole, with the widths they have (a type
-# read from the class's own blob is a stub while the class is laid out).
+# read from the class's own blob is a stub while the class is laid out:
+# `opaque.stub.*` below is that case).
 # The contexts stay referenced: a context nothing refers to is collected,
 # and its objects are still in use.
 my @kept_contexts := nqp::list();
@@ -830,6 +839,99 @@ for (1, 2, 4) -> $narrow_bits {
         bind_inherited($read_object, $read_parent, $read_child);
         nqp::force_gc();
         inherited_attributes_of($read_object, $read_parent, $read_child)
+    });
+}
+
+# A class read back from a serialized context that holds its attribute type
+# too (OB44 in traces/llm/bench/cfix-open-bugs.md). The reader stubs the
+# class's STable when the class is asked for and, to size it, the STable of
+# the attribute type; it then reads the class's STable before the type's.
+# So the class is laid out, its size and its offsets, while its attribute
+# type is a stub. A stub of P6int has the type's width (its REPR data is
+# read when it is stubbed), so the class read back has the layout of the
+# class composed here.
+#
+# A mixin type is then composed in this process from the class read back,
+# with one 64-bit attribute of its own after the class's two; its compose
+# asks the same attribute type, which is whole by then. An object of the
+# class read back is reblessed to it, which copies the object's body when
+# the sizes differ and changes nothing else: the class's attributes must be
+# where the class read back has them.
+#
+# Without OB44's fix a stub answered 64 bits: the class read back had eight
+# bytes for each attribute and the mixin type the real width. For a width
+# under 64 bits the two types then have one size (two 8-byte slots; the two
+# narrow attributes, padding and the 64-bit one), nothing is copied, and
+# `.mixin` prints `$!b` as 0 (read from inside the eight bytes of `$!a`)
+# and `$!extra` as 77 (the eight bytes of `$!b`). No attribute here is an
+# object, so that such a build prints wrong integers and reads no pointer.
+# The types and the class go into one context, the class first; the class is
+# the first object asked for.
+sub read_back_with_types(str $context_name, $class, @attribute_types) {
+    my $own_context := nqp::createsc("P6INT_DIFF_$context_name" ~ '_OWN');
+    nqp::scsetobj($own_context, 0, $class);
+    nqp::setobjsc($class, $own_context);
+    my int $object_index := 1;
+    for @attribute_types -> $type {
+        nqp::scsetobj($own_context, $object_index, $type);
+        nqp::setobjsc($type, $own_context);
+        $object_index++;
+    }
+    my @string_heap := nqp::list_s();
+    my str $serialized := nqp::serialize($own_context, @string_heap);
+    my $read_context := nqp::createsc("P6INT_DIFF_$context_name" ~ '_OWN_READ');
+    nqp::deserialize($serialized, $read_context, @string_heap, nqp::list(), nqp::null());
+    nqp::push(@kept_contexts, $own_context);
+    nqp::push(@kept_contexts, $read_context);
+    my @read_objects := nqp::list();
+    $object_index := 0;
+    while $object_index <= nqp::elems(@attribute_types) {
+        nqp::push(@read_objects, nqp::scgetobj($read_context, $object_index));
+        $object_index++;
+    }
+    @read_objects
+}
+my %stub_classes;
+my %stub_read_classes;
+my @stub_attributes := nqp::list_s('$!a', '$!b');
+for (1, 2, 4, 8, 16, 32, 64) -> $stub_bits {
+    my str $case := "opaque.stub.$stub_bits";
+    my $attribute_type := int_type($stub_bits, 0);
+    my $class := opaque_class("Stub$stub_bits", nqp::list(attribute('$!a', $attribute_type), attribute('$!b', $attribute_type)));
+    nqp::bindkey(%stub_classes, ~$stub_bits, $class);
+    my $read_class;
+    my $read_attribute_type;
+    my $mixin_type;
+    my $object;
+    t("$case.read.spec", {
+        my @read_objects := read_back_with_types("stub_$stub_bits", $class, nqp::list($attribute_type));
+        $read_class := nqp::atpos(@read_objects, 0);
+        $read_attribute_type := nqp::atpos(@read_objects, 1);
+        nqp::setdebugtypename($read_class, "StubRead$stub_bits");
+        nqp::bindkey(%stub_read_classes, ~$stub_bits, $read_class);
+        spec_of($read_attribute_type)
+    });
+    t("$case.read.bound", {
+        $object := nqp::create($read_class);
+        nqp::bindattr_i($object, $read_class, '$!a', -2);
+        nqp::bindattr_i($object, $read_class, '$!b', 77);
+        nqp::force_gc();
+        attributes_of($object, $read_class, @stub_attributes)
+    });
+    t("$case.mixin", {
+        $mixin_type := nqp::newmixintype(nqp::null(), 'P6opaque');
+        nqp::setdebugtypename($mixin_type, "StubMixin$stub_bits");
+        nqp::composetype($mixin_type, nqp::hash('attribute', nqp::list(
+            nqp::list($mixin_type, nqp::list(attribute('$!extra', int_type(64, 0))), nqp::list($read_class)),
+            nqp::list($read_class, nqp::list(attribute('$!a', $read_attribute_type), attribute('$!b', $read_attribute_type)), nqp::list()))));
+        nqp::rebless($object, $mixin_type);
+        attributes_of($object, $read_class, @stub_attributes) ~ ' ' ~ attributes_of($object, $mixin_type, nqp::list_s('$!extra'))
+    });
+    t("$case.mixin.bound", {
+        nqp::bindattr_i($object, $mixin_type, '$!extra', $pattern);
+        nqp::bindattr_i($object, $read_class, '$!b', -3);
+        nqp::force_gc();
+        attributes_of($object, $read_class, @stub_attributes) ~ ' ' ~ attributes_of($object, $mixin_type, nqp::list_s('$!extra'))
     });
 }
 
@@ -1166,6 +1268,13 @@ for (1, 2, 4) -> $last_bits {
 for (1, 2, 4) -> $narrow_bits {
     t("loop.opaque.subbyte.inherited.$narrow_bits.create", { create_loop("subbyte_inherited_$narrow_bits", nqp::atkey(%subbyte_child_classes, ~$narrow_bits)) });
     t("loop.opaque.subbyte.inherited.$narrow_bits.read.create", { create_loop("subbyte_inherited_$narrow_bits" ~ '_read', nqp::atkey(%subbyte_child_read_classes, ~$narrow_bits)) });
+}
+# The classes of `opaque.stub.*`: the census line of each routine holds the
+# object's size, of the class composed here and of the class read back with
+# its attribute type as a stub. The two are one size.
+for (1, 2, 4, 8, 16, 32, 64) -> $stub_bits {
+    t("loop.opaque.stub.$stub_bits.create", { create_loop("stub_$stub_bits", nqp::atkey(%stub_classes, ~$stub_bits)) });
+    t("loop.opaque.stub.$stub_bits.read.create", { create_loop("stub_$stub_bits" ~ '_read', nqp::atkey(%stub_read_classes, ~$stub_bits)) });
 }
 
 say('done: p6int');

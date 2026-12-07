@@ -426,7 +426,10 @@ test "get_storage_spec: a composed type's own spec, and the default for no REPR 
     try expectEqual(@intFromPtr(&reprDataOf(fresh_type).storage_spec), @intFromPtr(int.getStorageSpec(tc, fresh_type.st)));
     try expectSameSpec(default_spec, int.getStorageSpec(tc, fresh_type.st));
 
-    // An STable without REPR data (a stub never deserialized): the default.
+    // An STable without REPR data: the default. (A stub read from
+    // serialized data has its REPR data from the moment it is stubbed; a
+    // repossessed STable has none between serialization.c's free and
+    // `deserialize_repr_data`.)
     var stub_st = std.mem.zeroes(c.MVMSTable);
     try expectEqual(@intFromPtr(default_spec), @intFromPtr(int.getStorageSpec(tc, &stub_st)));
 }
@@ -1000,10 +1003,9 @@ test "the type's used byte and the REPR data's composed byte are set where the t
     _ = test_table.allocate.?(tc, zig_type.st);
     try expectEqual(@as(u8, 1), library_type.st.*.type_has_been_used);
     try expectEqual(@as(u8, 1), zig_type.st.*.type_has_been_used);
-    // On a stub STable too (no REPR data yet: the deserializer allocates
-    // objects before it reads their type's REPR data). The stub is a
-    // variable here, marked as old so that the object's reference to it
-    // meets no write barrier.
+    // On an STable without REPR data too (`allocate` does not look at it).
+    // The STable is a variable here, marked as old so that the object's
+    // reference to it meets no write barrier.
     var stub_st = std.mem.zeroes(c.MVMSTable);
     stub_st.header.flags2 = c.MVM_CF_SECOND_GEN;
     stub_st.REPR = test_table;
@@ -1037,15 +1039,20 @@ test "REPR data is allocated and freed through the REPR's allocator" {
     const repr_data = TestData.create();
     TestData.destroy(repr_data);
 
-    // gc_free_repr_data frees what the STable holds.
+    // gc_free_repr_data frees what the STable holds and clears the pointer:
+    // serialization.c calls it on an STable that is being repossessed and
+    // goes on with the STable, and `deserialize_repr_data` fills the block
+    // an STable has (OB44's fix; the pointer left in place was OB38's
+    // window for this REPR).
     var st = std.mem.zeroes(c.MVMSTable);
     st.REPR_data = TestData.create();
     TestHooks.gcFreeReprData(no_tc, &st);
+    try expect(st.REPR_data == null);
 
-    // A stubbed STable that was never deserialized: the C's MVM_free(NULL).
-    var stub_st = std.mem.zeroes(c.MVMSTable);
-    TestHooks.gcFreeReprData(no_tc, &stub_st);
-    try expect(stub_st.REPR_data == null);
+    // An STable without REPR data: the C's MVM_free(NULL).
+    var bare_st = std.mem.zeroes(c.MVMSTable);
+    TestHooks.gcFreeReprData(no_tc, &bare_st);
+    try expect(bare_st.REPR_data == null);
 }
 
 test "type_object_for makes a 64-bit signed type that the VM boxes, composes and reads through the table" {
@@ -1109,10 +1116,108 @@ test "type_object_for makes a 64-bit signed type that the VM boxes, composes and
     try expectEqual(@intFromPtr(how), @intFromPtr(type_with_how.st.*.HOW));
 }
 
-test "deserializeStableSize sets the size of an MVMP6int" {
-    var st = std.mem.zeroes(c.MVMSTable);
-    int.deserializeStableSize(no_tc, &st, null);
-    try expectEqual(@as(c.MVMuint32, @sizeOf(c.MVMP6int)), st.size);
+test "deserialize_stable_size reads the type's REPR data, and deserialize_repr_data then fills the same block" {
+    // OB44 (traces/llm/bench/cfix-open-bugs.md). serialization.c stubs an
+    // STable with `deserialize_stable_size`, the reader standing at the
+    // STable's REPR data, and reads the STable itself later, or never.
+    // Until this fix a stubbed P6int type had no REPR data and answered
+    // 64 bits, so a class laid out from it in between gave an 8-bit
+    // attribute eight bytes. Now the stub has the type's width and
+    // signedness from the moment it is stubbed, and the later
+    // `deserialize_repr_data` stores into the block the stub has.
+    //
+    // Both tables: the Zig functions over the testing allocator (which
+    // fails the test for a block that is leaked or freed twice), and the
+    // linked library's.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    var narrow_blob: GrowBuffer = undefined;
+    narrow_blob.init();
+    defer narrow_blob.deinit();
+    c.MVM_serialization_write_int(tc, &narrow_blob.writer, 16);
+    c.MVM_serialization_write_int(tc, &narrow_blob.writer, 1);
+    const narrow_length: c.MVMint32 = @intCast(narrow_blob.written().len);
+    var other_blob: GrowBuffer = undefined;
+    other_blob.init();
+    defer other_blob.deinit();
+    c.MVM_serialization_write_int(tc, &other_blob.writer, 32);
+    c.MVM_serialization_write_int(tc, &other_blob.writer, 0);
+    const narrow_twin = composedType(tc, 16, true);
+    const other_twin = composedType(tc, 32, false);
+
+    inline for (.{ test_table, c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int) }, .{ "the Zig table", "the linked library" }) |repr_ops, table_name| {
+        errdefer std.debug.print("{s}\n", .{table_name});
+        var stub_st = std.mem.zeroes(c.MVMSTable);
+        stub_st.REPR = repr_ops;
+
+        // At stub time: the size, and the REPR data read from where the
+        // reader stands (serialization.c restores the reader afterwards).
+        var stub_buffer: OneBuffer = undefined;
+        stub_buffer.init(narrow_blob.written());
+        repr_ops.*.deserialize_stable_size.?(tc, &stub_st, &stub_buffer.reader);
+        try expectEqual(@as(c.MVMuint32, @sizeOf(c.MVMP6int)), stub_st.size);
+        try expectEqual(narrow_length, stub_buffer.read_offset);
+        const stub_block: *const ReprData = @ptrCast(@alignCast(stub_st.REPR_data orelse return error.TestUnexpectedResult));
+        try expectSameReprData(reprDataOf(narrow_twin), stub_block);
+        // The stub answers its own spec, not the default.
+        const stub_spec: *const c.MVMStorageSpec = repr_ops.*.get_storage_spec.?(tc, &stub_st);
+        try expectEqual(@intFromPtr(&stub_block.storage_spec), @intFromPtr(stub_spec));
+        try expectEqual(@as(u16, 16), stub_spec.bits);
+        try expectEqual(@as(u16, 2), stub_spec.@"align");
+        try expectEqual(@as(u8, 1), stub_spec.is_unsigned);
+        // And counts as composed and as used from then on.
+        try expectEqual(@as(u8, 1), stub_block.composed);
+        try expectEqual(@as(u8, 1), stub_st.type_has_been_used);
+
+        // An STable that has REPR data is not read a second time at stub
+        // time (serialization.c's `stub_stable` can be handed an STable
+        // that exists).
+        var again_buffer: OneBuffer = undefined;
+        again_buffer.init(other_blob.written());
+        stub_st.size = 0;
+        repr_ops.*.deserialize_stable_size.?(tc, &stub_st, &again_buffer.reader);
+        try expectEqual(@as(c.MVMuint32, @sizeOf(c.MVMP6int)), stub_st.size);
+        try expectEqual(@as(c.MVMint32, 0), again_buffer.read_offset);
+        try expectEqual(@intFromPtr(stub_block), @intFromPtr(stub_st.REPR_data));
+        try expectSameReprData(reprDataOf(narrow_twin), stub_block);
+
+        // The STable is read: the same two integers again, into the block
+        // the stub has. No second block.
+        var read_buffer: OneBuffer = undefined;
+        read_buffer.init(narrow_blob.written());
+        repr_ops.*.deserialize_repr_data.?(tc, &stub_st, &read_buffer.reader);
+        try expectEqual(narrow_length, read_buffer.read_offset);
+        try expectEqual(@intFromPtr(stub_block), @intFromPtr(stub_st.REPR_data));
+        try expectSameReprData(reprDataOf(narrow_twin), stub_block);
+        try expectEqual(@as(u8, 1), stub_block.composed);
+
+        // The block is filled with what was read, not kept as it was: other
+        // data read into the same STable lands in the same block.
+        var other_buffer: OneBuffer = undefined;
+        other_buffer.init(other_blob.written());
+        repr_ops.*.deserialize_repr_data.?(tc, &stub_st, &other_buffer.reader);
+        try expectEqual(@intFromPtr(stub_block), @intFromPtr(stub_st.REPR_data));
+        try expectSameReprData(reprDataOf(other_twin), stub_block);
+
+        // A repossession: serialization.c frees the REPR data of the STable
+        // it reads over, and goes on with the STable. The pointer is
+        // cleared, the STable answers the default meanwhile, and
+        // `deserialize_repr_data` allocates.
+        repr_ops.*.gc_free_repr_data.?(tc, &stub_st);
+        try expect(stub_st.REPR_data == null);
+        try expectSameSpec(&int.default_storage_spec, repr_ops.*.get_storage_spec.?(tc, &stub_st));
+        var repossessed_buffer: OneBuffer = undefined;
+        repossessed_buffer.init(narrow_blob.written());
+        repr_ops.*.deserialize_repr_data.?(tc, &stub_st, &repossessed_buffer.reader);
+        const repossessed_block: *const ReprData = @ptrCast(@alignCast(stub_st.REPR_data orelse return error.TestUnexpectedResult));
+        try expectSameReprData(reprDataOf(narrow_twin), repossessed_block);
+        repr_ops.*.gc_free_repr_data.?(tc, &stub_st);
+        try expect(stub_st.REPR_data == null);
+    }
 }
 
 // ---- an integer attribute of a P6opaque class ------------------------------------
@@ -1567,8 +1672,15 @@ var child_read_end: [*c]u8 = null;
 
 fn reportChildStable() void {
     childPrint("allocations={d}\n", .{CountingSource.counting_allocator.allocations});
+    childPrint("size={d}\n", .{child_st.size});
     reportWatchedType();
 }
+
+/// Which of the table's slots a child calls on the blob:
+/// `deserialize_repr_data`; `deserialize_stable_size` (the stub-time
+/// read); or the second and then, on the same bytes, the first, as
+/// serialization.c does for an STable it stubs and later reads.
+const ReadSlot = enum { repr_data, stable_size, stable_size_then_repr_data };
 
 /// What a child does with the STable after `deserialize_repr_data`
 /// returned.
@@ -1576,9 +1688,9 @@ const AfterRead = enum { nothing, compose_32_signed, compose_16_unsigned };
 
 /// In a child: the integers of `written` serialized into a blob (none, one
 /// or two: a blob that ends early makes the read throw), and `side`'s
-/// `deserialize_repr_data` on it, into a zeroed STable; then `after_read`,
-/// by `side`'s compose. The Zig side runs over `CountingSource`.
-fn deserializeInChild(tc: *c.MVMThreadContext, side: Side, written: []const i64, after_read: AfterRead) void {
+/// `read_slot` on it, into a zeroed STable; then `after_read`, by `side`'s
+/// compose. The Zig side runs over `CountingSource`.
+fn deserializeInChild(tc: *c.MVMThreadContext, side: Side, read_slot: ReadSlot, written: []const i64, after_read: AfterRead) void {
     const repr_ops: *const c.MVMREPROps = switch (side) {
         .zig => counting_table,
         .library => c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int),
@@ -1598,7 +1710,15 @@ fn deserializeInChild(tc: *c.MVMThreadContext, side: Side, written: []const i64,
     // before it reads, and `fail_deserialize` leaves it).
     c.MVM_gc_allocate_gen2_default_set(tc);
     child_exit_report = &reportChildStable;
-    repr_ops.deserialize_repr_data.?(tc, &child_st, reader);
+    switch (read_slot) {
+        .repr_data => repr_ops.deserialize_repr_data.?(tc, &child_st, reader),
+        .stable_size => repr_ops.deserialize_stable_size.?(tc, &child_st, reader),
+        .stable_size_then_repr_data => {
+            repr_ops.deserialize_stable_size.?(tc, &child_st, reader);
+            child_read_offset = 0;
+            repr_ops.deserialize_repr_data.?(tc, &child_st, reader);
+        },
+    }
     childPrint("read\n", .{});
     switch (after_read) {
         .nothing => {},
@@ -1640,9 +1760,56 @@ test "deserialize_repr_data checks what it read before it allocates, and a type 
     for (rows, 0..) |row, row_index| {
         for (both_sides) |side| {
             errdefer std.debug.print("row {d}, {t}\n", .{ row_index, side });
-            const result = try childRun(deserializeInChild, .{ tc, side, row.written, row.after_read });
+            const result = try childRun(deserializeInChild, .{ tc, side, .repr_data, row.written, row.after_read });
             if (row.message) |message| try result.expectThrew(message) else try result.expectReturned();
             try result.expectHas(row.state);
+            if (side == .zig) {
+                var allocations_buffer: [32]u8 = undefined;
+                try result.expectHas(std.fmt.bufPrint(&allocations_buffer, "allocations={d}\n", .{row.allocations}) catch unreachable);
+            }
+        }
+    }
+}
+
+test "deserialize_stable_size checks what it reads as deserialize_repr_data does, and the two make one block" {
+    // OB44's fix: the stub-time read is the read of `deserialize_repr_data`
+    // (one function for both), so it throws the same messages for a width
+    // no type can have and for data that ends early, after the size is set
+    // and before anything is allocated: the STable is left without REPR
+    // data, as a stub was before the fix. A stub that was read counts as
+    // composed and as used, and when the STable is read afterwards there
+    // is still one block (the Zig side counts them).
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const past_the_end = "Read past end of serialization data buffer";
+    const size_is_set = "size=32\n";
+    const refusal = "MVMP6int: Type <anon> is already composed with another width or signedness";
+    const Row = struct { read_slot: ReadSlot = .stable_size, written: []const i64, after_read: AfterRead = .nothing, message: ?[]const u8, allocations: usize, state: []const u8 };
+    const rows = [_]Row{
+        // A refused width, at stub time.
+        .{ .written = &.{ 0, 0 }, .message = "MVMP6int: Unsupported int size (0bit)", .allocations = 0, .state = "state: no REPR data\n" },
+        .{ .written = &.{ 3, 1 }, .message = "MVMP6int: Unsupported int size (3bit)", .allocations = 0, .state = "state: no REPR data\n" },
+        .{ .written = &.{ 65536 + 16, 1 }, .message = "MVMP6int: Unsupported int size (65552bit)", .allocations = 0, .state = "state: no REPR data\n" },
+        // A blob that ends before the width, and before the signedness.
+        .{ .written = &.{}, .message = past_the_end, .allocations = 0, .state = "state: no REPR data\n" },
+        .{ .written = &.{16}, .message = past_the_end, .allocations = 0, .state = "state: no REPR data\n" },
+        // Stubbed; then composed to something else, and to what it is.
+        .{ .written = &.{ 16, 1 }, .message = null, .allocations = 1, .state = state_16_unsigned },
+        .{ .written = &.{ 16, 1 }, .after_read = .compose_32_signed, .message = refusal, .allocations = 1, .state = state_16_unsigned },
+        .{ .written = &.{ 16, 7 }, .after_read = .compose_16_unsigned, .message = null, .allocations = 1, .state = state_16_unsigned },
+        // Stubbed and then read: one block.
+        .{ .read_slot = .stable_size_then_repr_data, .written = &.{ 16, 1 }, .message = null, .allocations = 1, .state = state_16_unsigned },
+        .{ .read_slot = .stable_size_then_repr_data, .written = &.{ 16, 1 }, .after_read = .compose_32_signed, .message = refusal, .allocations = 1, .state = state_16_unsigned },
+    };
+    for (rows, 0..) |row, row_index| {
+        for (both_sides) |side| {
+            errdefer std.debug.print("row {d}, {t}\n", .{ row_index, side });
+            const result = try childRun(deserializeInChild, .{ tc, side, row.read_slot, row.written, row.after_read });
+            if (row.message) |message| try result.expectThrew(message) else try result.expectReturned();
+            try result.expectHas(row.state);
+            try result.expectHas(size_is_set);
             if (side == .zig) {
                 var allocations_buffer: [32]u8 = undefined;
                 try result.expectHas(std.fmt.bufPrint(&allocations_buffer, "allocations={d}\n", .{row.allocations}) catch unreachable);
@@ -1674,22 +1841,27 @@ test "the table's three deserialize slots hold the functions of their names" {
     var one_buffer: OneBuffer = undefined;
     one_buffer.init(blob.written());
 
-    // deserialize_stable_size: the size and nothing else; it reads nothing.
+    // deserialize_stable_size: the size, and the REPR data of an STable
+    // that has none; it reads the two integers.
     var read_st = std.mem.zeroes(c.MVMSTable);
     test_table.deserialize_stable_size.?(tc, &read_st, &one_buffer.reader);
-    try expectEqual(@as(c.MVMuint32, @sizeOf(c.MVMP6int)), read_st.size);
-    try expect(read_st.REPR_data == null);
-    try expectEqual(@as(c.MVMint32, 0), one_buffer.read_offset);
-
-    // deserialize_repr_data: the REPR data and nothing else; it reads the
-    // two integers.
-    read_st.size = 0;
-    test_table.deserialize_repr_data.?(tc, &read_st, &one_buffer.reader);
     defer test_table.gc_free_repr_data.?(tc, &read_st);
+    try expectEqual(@as(c.MVMuint32, @sizeOf(c.MVMP6int)), read_st.size);
+    try expectEqual(repr_data_length, one_buffer.read_offset);
+    const twin_type = composedType(tc, 16, true);
+    const stub_repr_data: *const ReprData = @ptrCast(@alignCast(read_st.REPR_data orelse return error.TestUnexpectedResult));
+    try expectSameReprData(reprDataOf(twin_type), stub_repr_data);
+
+    // deserialize_repr_data: the REPR data and not the size; it reads the
+    // two integers, here again from the blob's start, as serialization.c
+    // comes back to them when it reads a stubbed STable.
+    read_st.size = 0;
+    one_buffer.read_offset = 0;
+    test_table.deserialize_repr_data.?(tc, &read_st, &one_buffer.reader);
     try expectEqual(@as(c.MVMuint32, 0), read_st.size);
     try expectEqual(repr_data_length, one_buffer.read_offset);
     const read_repr_data: *const ReprData = @ptrCast(@alignCast(read_st.REPR_data.?));
-    const twin_type = composedType(tc, 16, true);
+    try expectEqual(@intFromPtr(stub_repr_data), @intFromPtr(read_repr_data));
     try expectSameReprData(reprDataOf(twin_type), read_repr_data);
 
     // deserialize: the value into a box of the type just read, narrowed to

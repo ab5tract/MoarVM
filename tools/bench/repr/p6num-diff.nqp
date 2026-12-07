@@ -35,9 +35,13 @@
 # Run: <prefix>/bin/nqp-m tools/bench/repr/p6num-diff.nqp
 #
 # The loops are compiled from source text at run time, one copy per type, for
-# the reason given in p6int-diff.nqp. Deliberately absent: an attribute whose
-# type is recomposed to a wider width than its class laid out (a write past
-# the attribute's slot).
+# the reason given in p6int-diff.nqp. `opaque.stub.<bits>.*` (2026-12-07,
+# OB44 of traces/llm/bench/cfix-open-bugs.md) reads a class back from a
+# serialized context that holds its attribute type too and mixes a type
+# composed here into an object of it; what the cases print with OB44's fix
+# and without it is in traces/llm/bench/kb-expected/. Deliberately absent:
+# an attribute whose type is recomposed to a wider width than its class laid
+# out (a write past the attribute's slot).
 
 sub t($name, &code) {
     my $result;
@@ -460,6 +464,87 @@ t('opaque.kind.getattr', {
     my $boxed := nqp::getattr($attributes_object, $attributes_class, '$!n32');
     nqp::isnum($boxed) ~ ' ' ~ reads_of($boxed)
 });
+
+# A class read back from a serialized context that holds its attribute type
+# too (OB44 in traces/llm/bench/cfix-open-bugs.md; p6int-diff.nqp has the
+# account at its `opaque.stub.*`). The class is laid out while its attribute
+# type is a stub; a stub of P6num has the type's width, so the class read
+# back has the layout of the class composed here. A mixin type composed in
+# this process from the class read back, with one 64-bit integer attribute
+# of its own after the class's two, is then mixed into an object of it: the
+# class's attributes must be where the class read back has them.
+#
+# Without OB44's fix a stub answered 64 bits. For the 32-bit type the class
+# read back and the mixin type then have one size, nothing is copied, and
+# `.mixin` prints `$!b` as zero (read from inside the eight bytes of `$!a`)
+# and `$!extra` as the 32 bits of the num32 in `$!b`'s eight bytes. No
+# attribute here is an object.
+my @kept_contexts := nqp::list();
+sub read_back_with_types(str $context_name, $class, @attribute_types) {
+    my $own_context := nqp::createsc("P6NUM_DIFF_$context_name" ~ '_OWN');
+    nqp::scsetobj($own_context, 0, $class);
+    nqp::setobjsc($class, $own_context);
+    my int $object_index := 1;
+    for @attribute_types -> $type {
+        nqp::scsetobj($own_context, $object_index, $type);
+        nqp::setobjsc($type, $own_context);
+        $object_index++;
+    }
+    my @string_heap := nqp::list_s();
+    my str $serialized := nqp::serialize($own_context, @string_heap);
+    my $read_context := nqp::createsc("P6NUM_DIFF_$context_name" ~ '_OWN_READ');
+    nqp::deserialize($serialized, $read_context, @string_heap, nqp::list(), nqp::null());
+    nqp::push(@kept_contexts, $own_context);
+    nqp::push(@kept_contexts, $read_context);
+    my @read_objects := nqp::list();
+    $object_index := 0;
+    while $object_index <= nqp::elems(@attribute_types) {
+        nqp::push(@read_objects, nqp::scgetobj($read_context, $object_index));
+        $object_index++;
+    }
+    @read_objects
+}
+sub stub_attributes_of($object, $class) {
+    'a=' ~ hex_of_num(nqp::getattr_n($object, $class, '$!a')) ~ ' b=' ~ hex_of_num(nqp::getattr_n($object, $class, '$!b'))
+}
+for (32, 64) -> $stub_bits {
+    my str $case := "opaque.stub.$stub_bits";
+    my $attribute_type := num_type($stub_bits);
+    my $class := opaque_class("Stub$stub_bits", nqp::list(attribute('$!a', $attribute_type), attribute('$!b', $attribute_type)));
+    my $read_class;
+    my $read_attribute_type;
+    my $mixin_type;
+    my $object;
+    t("$case.read.spec", {
+        my @read_objects := read_back_with_types("stub_$stub_bits", $class, nqp::list($attribute_type));
+        $read_class := nqp::atpos(@read_objects, 0);
+        $read_attribute_type := nqp::atpos(@read_objects, 1);
+        nqp::setdebugtypename($read_class, "StubRead$stub_bits");
+        spec_of($read_attribute_type)
+    });
+    t("$case.read.bound", {
+        $object := nqp::create($read_class);
+        nqp::bindattr_n($object, $read_class, '$!a', -2.5e0);
+        nqp::bindattr_n($object, $read_class, '$!b', 0.1e0);
+        nqp::force_gc();
+        stub_attributes_of($object, $read_class)
+    });
+    t("$case.mixin", {
+        $mixin_type := nqp::newmixintype(nqp::null(), 'P6opaque');
+        nqp::setdebugtypename($mixin_type, "StubMixin$stub_bits");
+        nqp::composetype($mixin_type, nqp::hash('attribute', nqp::list(
+            nqp::list($mixin_type, nqp::list(attribute('$!extra', int)), nqp::list($read_class)),
+            nqp::list($read_class, nqp::list(attribute('$!a', $read_attribute_type), attribute('$!b', $read_attribute_type)), nqp::list()))));
+        nqp::rebless($object, $mixin_type);
+        stub_attributes_of($object, $read_class) ~ ' extra=' ~ nqp::getattr_i($object, $mixin_type, '$!extra')
+    });
+    t("$case.mixin.bound", {
+        nqp::bindattr_i($object, $mixin_type, '$!extra', -86);
+        nqp::bindattr_n($object, $read_class, '$!b', 3.5e0);
+        nqp::force_gc();
+        stub_attributes_of($object, $read_class) ~ ' extra=' ~ nqp::getattr_i($object, $mixin_type, '$!extra')
+    });
+}
 
 # An attribute whose type is composed to 32 bits after the class was laid
 # out for 64: a bind writes four bytes of the slot and leaves the others.
