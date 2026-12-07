@@ -1544,7 +1544,7 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                     && kind.slot_type != MVM_ARRAY_OBJ) {
                 const char *debug_name = MVM_6model_get_stable_debug_name(tc, st);
                 MVM_exception_throw_adhoc(tc,
-                    "MVMArray: Type %s already has instances and cannot be composed with another element kind",
+                    "MVMArray: Type %s is already in use and cannot be composed with another element kind",
                     *debug_name ? debug_name : "<anon>");
             }
             MVM_ASSIGN_REF(tc, &(st->header), repr_data->elem_type, type);
