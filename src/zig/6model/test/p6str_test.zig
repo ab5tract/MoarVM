@@ -150,10 +150,11 @@ test "the table built from the Zig functions dumps as the recorded C table" {
     // be the collector's (serialization.c allocates boot string boxes with
     // it).
     try expectEqual(@intFromPtr(&c.MVM_gc_allocate_object), @intFromPtr(str.table.allocate.?));
-    // The dump says so too; said again because both are choices of the C
-    // that a port could "fix": a mark, and no `describe_refs` (C9).
+    // The dump says so too: the body holds a reference, so the table has a
+    // mark for the collector and, since the ported-bugs interlude (area F;
+    // p6-differences.md C9), a `describe_refs` for the heap snapshot.
     try expect(str.table.gc_mark != null);
-    try expect(str.table.describe_refs == null);
+    try expect(str.table.describe_refs != null);
 }
 
 // ---- the layouts -----------------------------------------------------------
@@ -481,6 +482,114 @@ test "an old box that copy_to gives a young string still reads it after collecti
     churn(tc);
     try expect(bodyOf(destination_box).value == promoted_string);
     try expectText(tc, text, c.MVM_repr_get_str(tc, destination_box));
+}
+
+// ---- the heap snapshot -----------------------------------------------------------
+
+/// What the heap snapshot holds while it describes the references of one
+/// collectable (`process_object` in src/profiler/heapsnapshot.c): the
+/// collection with its string heap, the snapshot with its collectables and
+/// references, and the state that points at both. Zeroed as
+/// `record_snapshot` zeroes its state, with one collectable in place, the
+/// one whose references are being described (the state's `ref_from`).
+const SnapshotProbe = struct {
+    collection: c.MVMHeapSnapshotCollection,
+    snapshot: c.MVMHeapSnapshot,
+    state: c.MVMHeapSnapshotState,
+
+    fn init(probe: *SnapshotProbe) void {
+        probe.collection = std.mem.zeroes(c.MVMHeapSnapshotCollection);
+        probe.snapshot = std.mem.zeroes(c.MVMHeapSnapshot);
+        probe.state = std.mem.zeroes(c.MVMHeapSnapshotState);
+        probe.state.col = &probe.collection;
+        probe.state.hs = &probe.snapshot;
+        probe.snapshot.collectables = @ptrCast(@alignCast(c.MVM_calloc(1, @sizeOf(c.MVMHeapSnapshotCollectable))));
+        probe.snapshot.num_collectables = 1;
+        probe.snapshot.alloc_collectables = 1;
+        probe.state.ref_from = 0;
+    }
+
+    /// The description strings are the functions' constants and are not
+    /// freed (the collection's `strings_free` says so for each).
+    fn deinit(probe: *SnapshotProbe, tc: *c.MVMThreadContext) void {
+        c.MVM_free(probe.snapshot.collectables);
+        c.MVM_free(probe.snapshot.references);
+        c.MVM_free(probe.state.workitems);
+        c.MVM_free(@ptrCast(probe.collection.strings));
+        c.MVM_free(probe.collection.strings_free);
+        c.MVM_ptr_hash_demolish(tc, &probe.state.seen);
+    }
+};
+
+test "describe_refs gives a heap snapshot the box's string as one named reference, and nothing for the null string" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    // Everything here is in the old generation: nothing moves while the
+    // snapshot's state holds addresses.
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const sides = [_]struct { name: []const u8, type_object: *Object }{
+        .{ .name = "the linked library's table", .type_object = newLibraryType(tc) },
+        .{ .name = "the Zig table", .type_object = newZigType(tc) },
+    };
+    for (sides) |side| {
+        errdefer std.debug.print("describe_refs: {s}\n", .{side.name});
+        const st = side.type_object.st;
+        const describe_refs = st.*.REPR.*.describe_refs orelse return error.TableHasNoDescribeRefs;
+
+        const first_string = newString(tc, "the first box's string");
+        const first_box: *Object = c.MVM_repr_alloc_init(tc, side.type_object);
+        const second_box: *Object = c.MVM_repr_alloc_init(tc, side.type_object);
+        const null_box: *Object = c.MVM_repr_alloc_init(tc, side.type_object);
+        bodyOf(first_box).value = first_string;
+        bodyOf(second_box).value = first_string;
+
+        var probe: SnapshotProbe = undefined;
+        probe.init();
+        defer probe.deinit(tc);
+        const snapshot = &probe.snapshot;
+        const state = &probe.state;
+
+        // A box with a string: one reference, of the kind that has a name,
+        // to a collectable the snapshot has not seen yet, which it puts on
+        // its list of work as an object.
+        describe_refs(tc, state, st, bodyOf(first_box));
+        try expectEqual(@as(u64, 1), snapshot.num_references);
+        try expectEqual(@as(u32, 1), snapshot.collectables[0].num_refs);
+        const description = snapshot.references[0].description;
+        try expectEqual(@as(u64, c.MVM_SNAPSHOT_REF_KIND_STRING), description & ((1 << c.MVM_SNAPSHOT_REF_KIND_BITS) - 1));
+        const name_index = description >> c.MVM_SNAPSHOT_REF_KIND_BITS;
+        try expect(name_index < probe.collection.num_strings);
+        try std.testing.expectEqualStrings("Boxed string", std.mem.span(probe.collection.strings[name_index]));
+        // The name is a constant of the function: the collection must not
+        // free it.
+        try expectEqual(@as(u8, 0), @as(u8, @intCast(probe.collection.strings_free[name_index])));
+        try expectEqual(@as(u64, 1), snapshot.references[0].collectable_index);
+        try expectEqual(@as(u64, 2), snapshot.num_collectables);
+        try expectEqual(@as(u64, 1), state.num_workitems);
+        try expectEqual(@intFromPtr(first_string), @intFromPtr(state.workitems[0].target));
+        try expectEqual(@as(u64, 1), state.workitems[0].col_idx);
+        try expectEqual(@as(u16, c.MVM_SNAPSHOT_COL_KIND_OBJECT), state.workitems[0].kind);
+
+        // A box with the null string: nothing is added.
+        describe_refs(tc, state, st, bodyOf(null_box));
+        try expectEqual(@as(u64, 1), snapshot.num_references);
+        try expectEqual(@as(u64, 2), snapshot.num_collectables);
+        try expectEqual(@as(u64, 1), state.num_workitems);
+
+        // A second box with the same string: a second reference with the
+        // same name to the same collectable; the name is in the string
+        // heap once.
+        describe_refs(tc, state, st, bodyOf(second_box));
+        try expectEqual(@as(u64, 2), snapshot.num_references);
+        try expectEqual(description, snapshot.references[1].description);
+        try expectEqual(@as(u64, 1), snapshot.references[1].collectable_index);
+        try expectEqual(@as(u64, 2), snapshot.num_collectables);
+        try expectEqual(@as(u64, 1), state.num_workitems);
+        try expectEqual(@as(u64, 1), probe.collection.num_strings);
+    }
 }
 
 // ---- the storage spec and compose ----------------------------------------------
