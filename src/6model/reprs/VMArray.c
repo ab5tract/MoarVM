@@ -42,6 +42,14 @@ static MVMObject * type_object_for(MVMThreadContext *tc, MVMObject *HOW) {
     return st->WHAT;
 }
 
+/* Allocates an array, after noting that the type has been used: a type that
+ * was never composed makes object arrays, and compose may not give it another
+ * element kind once an array of it can exist. */
+static MVMObject * allocate(MVMThreadContext *tc, MVMSTable *st) {
+    MVM_6model_note_type_used(st);
+    return MVM_gc_allocate_object(tc, st);
+}
+
 /* Copies the body of one object to another. The result has the space
  * needed for the current number of elements, which may not be the
  * entire allocated slot size. */
@@ -1556,6 +1564,9 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
     repr_data->slot_type = MVM_ARRAY_OBJ;
     repr_data->elem_size = sizeof(MVMObject *);
     st->REPR_data = repr_data;
+    /* A type read from serialized data counts as used: the data may hold
+     * arrays of it. */
+    MVM_6model_note_type_used(st);
 
     if (type) {
         const MVMStorageSpec *spec;
@@ -1704,6 +1715,8 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
             ins->operands[1].lit_i16 = sizeof(MVMArray);
             ins->operands[2].lit_i16 = MVM_spesh_add_spesh_slot(tc, g, (MVMCollectable *)st);
             MVM_spesh_usages_delete_by_reg(tc, g, type, ins);
+            /* The specialized code allocates without calling allocate. */
+            MVM_6model_note_type_used(st);
 
             tgt_facts->flags |= MVM_SPESH_FACT_KNOWN_TYPE | MVM_SPESH_FACT_CONCRETE;
             tgt_facts->type = st->WHAT;
@@ -1860,7 +1873,13 @@ void *MVM_VMArray_find_fast_impl_for_jit(MVMThreadContext *tc, MVMSTable *st, MV
 
 static const MVMREPROps VMArray_this_repr = {
     type_object_for,
-    MVM_gc_allocate_object, /* serialization.c relies on this and the next line */
+    /* serialization.c allocates arrays of BOOTArray, BOOTIntArray and
+     * BOOTStrArray with MVM_gc_allocate_object itself and relies on there
+     * being no initialize. That skips the note allocate makes, which those
+     * three types do not need: BOOTArray has arrays from VM startup, and the
+     * other two have an element type from VM startup, so compose refuses to
+     * change their kind anyway. */
+    allocate,
     NULL, /* initialize */
     copy_to,
     MVM_REPR_DEFAULT_ATTR_FUNCS,

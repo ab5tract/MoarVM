@@ -1132,6 +1132,8 @@ void MVM_spesh_args(MVMThreadContext *tc, MVMSpeshGraph *g, MVMCallsite *cs,
                 param_sp_ins->operands[1].lit_i16 = sizeof(MVMArray);
                 param_sp_ins->operands[2].lit_i16 = MVM_spesh_add_spesh_slot(tc, g,
                     (MVMCollectable *)STABLE(array_type));
+                /* This allocates without calling the array type's allocate. */
+                MVM_6model_note_type_used(STABLE(array_type));
                 MVM_spesh_graph_add_comment(tc, g, param_sp_ins, "argument spesh: slurpy positional optimized");
             }
             else {
