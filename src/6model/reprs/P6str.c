@@ -118,6 +118,14 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
     }
 }
 
+/* Describes the reference a box holds for a heap snapshot: its string, by
+ * name. Without this the snapshot takes the string from gc_mark and records
+ * the reference with no description. The null string is no reference. */
+static void describe_refs(MVMThreadContext *tc, MVMHeapSnapshotState *ss, MVMSTable *st, void *data) {
+    MVM_profile_heap_add_collectable_rel_const_cstr(tc, ss,
+        (MVMCollectable *)((MVMP6strBody *)data)->value, "Boxed string");
+}
+
 /* Initializes the representation. */
 const MVMREPROps * MVMP6str_initialize(MVMThreadContext *tc) {
     return &P6str_this_repr;
@@ -160,5 +168,5 @@ static const MVMREPROps P6str_this_repr = {
     "P6str", /* name */
     MVM_REPR_ID_P6str,
     NULL, /* unmanaged_size */
-    NULL, /* describe_refs */
+    describe_refs,
 };

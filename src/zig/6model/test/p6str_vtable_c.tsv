@@ -57,4 +57,4 @@ spesh	own
 name	P6str
 ID	13
 unmanaged_size	null
-describe_refs	null
+describe_refs	own
