@@ -70,9 +70,12 @@ static MVMnum64 get_num(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, vo
     }
 }
 
-/* Marks the representation data in an STable.*/
+/* Frees the representation data of an STable and clears the pointer.
+ * serialization.c calls this on an STable that is being repossessed and then
+ * goes on with the STable (deserialize_stable); deserialize_repr_data fills
+ * the block an STable has, so the pointer must not outlive the block. */
 static void gc_free_repr_data(MVMThreadContext *tc, MVMSTable *st) {
-    MVM_free(st->REPR_data);
+    MVM_free_null(st->REPR_data);
 }
 
 static const MVMStorageSpec default_storage_spec = {
@@ -85,9 +88,13 @@ static const MVMStorageSpec default_storage_spec = {
 };
 
 
-/* Gets the storage specification for this representation. An STable that was
- * stubbed and not yet deserialized has no REPR data; it answers with the
- * default. REPR data always holds a width that was checked (the new type's 64,
+/* Gets the storage specification for this representation. An STable without
+ * REPR data answers with the default. An STable stubbed from serialized data
+ * is not one: it has its REPR data, and so its own width, from the moment it
+ * is stubbed (deserialize_stable_size). The ones that are left are an STable
+ * that is being repossessed, from the free of its old REPR data until
+ * deserialize_repr_data has run, and a stub whose serialized REPR data was
+ * refused. REPR data always holds a width that was checked (the new type's 64,
  * or what compose or the deserializer accepted), and its spec is made from
  * that width. */
 static const MVMStorageSpec * get_storage_spec(MVMThreadContext *tc, MVMSTable *st) {
@@ -155,11 +162,6 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
     }
 }
 
-/* Set the size of the STable. */
-static void deserialize_stable_size(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {
-    st->size = sizeof(MVMP6num);
-}
-
 /* Serializes the REPR data. */
 static void serialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializationWriter *writer) {
     MVMP6numREPRData *repr_data = (MVMP6numREPRData *)st->REPR_data;
@@ -168,15 +170,23 @@ static void serialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializ
 
 /* Deserializes representation data. The read throws when the data ends early
  * and the check throws for a width no type can have (the two compose accepts),
- * so the REPR data is allocated after them: a throw leaves nothing behind. */
+ * so nothing is allocated or stored before them: a throw leaves the STable as
+ * it was.
+ *
+ * An STable that was stubbed has REPR data already, read from these same
+ * bytes by deserialize_stable_size, and it is filled in place: no second
+ * block. An STable without REPR data gets a new block; that is a repossessed
+ * STable, whose old data serialization.c has freed through
+ * gc_free_repr_data. */
 static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {
     MVMint64 bits = MVM_serialization_read_int(tc, reader);
-    MVMP6numREPRData *repr_data;
+    MVMP6numREPRData *repr_data = (MVMP6numREPRData *)st->REPR_data;
 
     if (!width_is_supported(bits))
         MVM_exception_throw_adhoc(tc, "MVMP6num: Unsupported num size (%"PRId64"bit)", bits);
 
-    repr_data = (MVMP6numREPRData *)MVM_malloc(sizeof(MVMP6numREPRData));
+    if (!repr_data)
+        repr_data = (MVMP6numREPRData *)MVM_malloc(sizeof(MVMP6numREPRData));
     repr_data->bits = (MVMint16)bits;
     mk_storage_spec(tc, repr_data->bits, &repr_data->storage_spec);
 
@@ -187,6 +197,23 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
     MVM_6model_note_type_used(st);
 
     st->REPR_data = repr_data;
+}
+
+/* Sets the size of the STable and, for an STable that has no REPR data, reads
+ * its REPR data. serialization.c calls this when it stubs an STable
+ * (stub_stable), with the reader at the STable's serialized REPR data, and
+ * restores the reader afterwards; it reads the STable itself later, or never.
+ * In between, other types are laid out from what this one answers for its
+ * storage spec: P6opaque sizes a class and places its attributes that way,
+ * and the reader comes to a class before the attribute types it stubbed for
+ * it. So the stub must answer its own width. With the default instead, a class
+ * read from the serialized data that also holds its 32-bit attribute type
+ * had eight bytes for the attribute, and another layout than a mixin type
+ * composed from it later in the process. */
+static void deserialize_stable_size(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {
+    st->size = sizeof(MVMP6num);
+    if (!st->REPR_data)
+        deserialize_repr_data(tc, st, reader);
 }
 
 static void deserialize(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data, MVMSerializationReader *reader) {
