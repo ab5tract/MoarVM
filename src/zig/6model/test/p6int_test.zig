@@ -1202,6 +1202,165 @@ test "P6opaque gives an integer attribute of 1, 2 or 4 bits a byte of its own, i
     }
 }
 
+/// The attribute list of a class for `MVM_repr_compose`: one hash per width
+/// of `attribute_widths` (an object reference for a 0, else a flattened
+/// signed P6int type of that many bits), named from `first_attribute_index`
+/// on. The caller has set the gen2 default.
+fn attributeList(tc: *c.MVMThreadContext, attribute_widths: []const i64, first_attribute_index: usize) *Object {
+    const str_consts = &tc.instance.*.str_consts;
+    const boot_types = &tc.instance.*.boot_types;
+    const attribute_list = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    for (attribute_widths, 0..) |bits, attribute_index| {
+        const attribute_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+        c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.name, @ptrCast(attributeName(tc, first_attribute_index + attribute_index)));
+        if (bits != 0) c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.type, composedType(tc, bits, false));
+        c.MVM_repr_push_o(tc, attribute_list, attribute_info);
+    }
+    return attribute_list;
+}
+
+/// One entry of the `attribute` list of a compose: the class, its own
+/// attributes and its parents (`parent` or none).
+fn classInfo(tc: *c.MVMThreadContext, class: *Object, attribute_list: *Object, parent: ?*Object) *Object {
+    const boot_types = &tc.instance.*.boot_types;
+    const parent_list = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    if (parent) |parent_class| c.MVM_repr_push_o(tc, parent_list, parent_class);
+    const class_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    c.MVM_repr_push_o(tc, class_info, class);
+    c.MVM_repr_push_o(tc, class_info, attribute_list);
+    c.MVM_repr_push_o(tc, class_info, parent_list);
+    return class_info;
+}
+
+/// A parent class and a child class of the linked library, composed as a
+/// class HOW composes them: the parent from its own attributes, the child
+/// from the list of both classes, most derived first, so that the child's
+/// objects hold the parent's attributes first and then the child's. The
+/// attributes are named by their position in that layout. The caller has
+/// set the gen2 default.
+const ParentAndChild = struct { parent: *Object, child: *Object };
+fn opaqueParentAndChild(tc: *c.MVMThreadContext, parent_widths: []const i64, child_widths: []const i64) ParentAndChild {
+    const str_consts = &tc.instance.*.str_consts;
+    const boot_types = &tc.instance.*.boot_types;
+    const type_object_for = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6opaque).*.type_object_for.?;
+    const parent: *Object = type_object_for(tc, null);
+    const child: *Object = type_object_for(tc, null);
+    const parent_attributes = attributeList(tc, parent_widths, 0);
+    const child_attributes = attributeList(tc, child_widths, parent_widths.len);
+
+    const parent_classes = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    c.MVM_repr_push_o(tc, parent_classes, classInfo(tc, parent, parent_attributes, null));
+    const parent_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    c.MVM_repr_bind_key_o(tc, parent_info, str_consts.attribute, parent_classes);
+    c.MVM_repr_compose(tc, parent, parent_info);
+
+    const child_classes = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    c.MVM_repr_push_o(tc, child_classes, classInfo(tc, child, child_attributes, parent));
+    c.MVM_repr_push_o(tc, child_classes, classInfo(tc, parent, parent_attributes, null));
+    const child_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    c.MVM_repr_bind_key_o(tc, child_info, str_consts.attribute, child_classes);
+    c.MVM_repr_compose(tc, child, child_info);
+    return .{ .parent = parent, .child = child };
+}
+
+test "P6opaque gives an inherited integer attribute of 1, 2 or 4 bits a byte of its own in the child's objects" {
+    // The layout test above composes classes without a parent. A child
+    // class lays its parent's attributes out again, first, and its own
+    // after them (P6opaque.c, compose, from the end of the class list): a
+    // narrow attribute that was the parent's last then has the child's
+    // first attribute after it, in the byte it shared before area E's fix,
+    // or, for a wider one, in the bytes from its own offset on.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const Layout = struct {
+        parent_widths: []const i64,
+        child_widths: []const i64,
+        /// Of the child's objects: the parent's attributes, then its own.
+        attribute_offsets: []const u16,
+        parent_size: u32,
+        child_size: u32,
+    };
+    const layouts = [_]Layout{
+        // The parent ends in a narrow attribute at the object's alignment
+        // and the child adds a byte: the two shared the byte at 16.
+        .{ .parent_widths = &.{ 64, 1 }, .child_widths = &.{8}, .attribute_offsets = &.{ 8, 16, 17 }, .parent_size = 48, .child_size = 48 },
+        .{ .parent_widths = &.{ 64, 2 }, .child_widths = &.{8}, .attribute_offsets = &.{ 8, 16, 17 }, .parent_size = 48, .child_size = 48 },
+        .{ .parent_widths = &.{ 64, 4 }, .child_widths = &.{8}, .attribute_offsets = &.{ 8, 16, 17 }, .parent_size = 48, .child_size = 48 },
+        // The child adds 64 bits: they began at the narrow attribute's
+        // offset (the child's objects had 48 bytes; 56 now).
+        .{ .parent_widths = &.{ 64, 1 }, .child_widths = &.{64}, .attribute_offsets = &.{ 8, 16, 24 }, .parent_size = 48, .child_size = 56 },
+        .{ .parent_widths = &.{ 64, 2 }, .child_widths = &.{64}, .attribute_offsets = &.{ 8, 16, 24 }, .parent_size = 48, .child_size = 56 },
+        .{ .parent_widths = &.{ 64, 4 }, .child_widths = &.{64}, .attribute_offsets = &.{ 8, 16, 24 }, .parent_size = 48, .child_size = 56 },
+        // A narrow parent and narrow attributes of the child's own, the
+        // last of them the object's last.
+        .{ .parent_widths = &.{4}, .child_widths = &.{ 2, 1 }, .attribute_offsets = &.{ 8, 9, 10 }, .parent_size = 40, .child_size = 40 },
+        .{ .parent_widths = &.{ 64, 4 }, .child_widths = &.{ 0, 1 }, .attribute_offsets = &.{ 8, 16, 24, 32 }, .parent_size = 48, .child_size = 64 },
+        // A child without attributes of its own: the parent's layout.
+        .{ .parent_widths = &.{ 64, 1 }, .child_widths = &.{}, .attribute_offsets = &.{ 8, 16 }, .parent_size = 48, .child_size = 48 },
+        // The control: no narrow attribute, as it was.
+        .{ .parent_widths = &.{ 64, 8 }, .child_widths = &.{64}, .attribute_offsets = &.{ 8, 16, 24 }, .parent_size = 48, .child_size = 56 },
+    };
+    const header_size: usize = @sizeOf(c.MVMObject);
+    for (layouts, 0..) |layout, layout_index| {
+        errdefer std.debug.print("layout {d}: parent widths {any}, child widths {any}\n", .{ layout_index, layout.parent_widths, layout.child_widths });
+        const classes = opaqueParentAndChild(tc, layout.parent_widths, layout.child_widths);
+        const st = classes.child.st;
+        const repr_data: *const c.MVMP6opaqueREPRData = @ptrCast(@alignCast(st.*.REPR_data.?));
+        const attribute_count = layout.parent_widths.len + layout.child_widths.len;
+
+        // The layout of the child's objects, and the two sizes.
+        try expectEqual(attribute_count, @as(usize, repr_data.num_attributes));
+        try expectEqualSlices(u16, layout.attribute_offsets, repr_data.attribute_offsets[0..attribute_count]);
+        try expectEqual(layout.parent_size, classes.parent.st.*.size);
+        try expectEqual(layout.child_size, st.*.size);
+        for (0..attribute_count) |attribute_index| {
+            const inherited = attribute_index < layout.parent_widths.len;
+            const bits = if (inherited) layout.parent_widths[attribute_index] else layout.child_widths[attribute_index - layout.parent_widths.len];
+            const class_handle = if (inherited) classes.parent else classes.child;
+            const offset: usize = layout.attribute_offsets[attribute_index];
+            const room: usize = if (bits == 0) @sizeOf(?*anyopaque) else storedBytes(bits);
+            // What P6int writes lies before the next attribute and inside
+            // the object, also where the next attribute is another class's.
+            const room_end = if (attribute_index + 1 < attribute_count) layout.attribute_offsets[attribute_index + 1] else st.*.size - header_size;
+            try expect(offset + room <= room_end);
+            // The lookups by name (with the class that declares the
+            // attribute) and by offset agree with the table.
+            try expectEqual(offset, c.MVM_p6opaque_attr_offset(tc, classes.child, class_handle, attributeName(tc, attribute_index)));
+            try expectEqual(@as(u32, @intCast(attribute_index)), c.MVM_p6opaque_offset_to_attr_idx(tc, classes.child, offset));
+        }
+
+        // The values: every integer attribute of a child object bound to a
+        // value of its own, the child's before the parent's and then the
+        // other way round, so that a store into a shared byte shows in
+        // either order; then every one read.
+        const attr_funcs = &st.*.REPR.*.attr_funcs;
+        const object: *Object = c.MVM_repr_alloc_init(tc, classes.child);
+        const object_data: *anyopaque = @ptrCast(@as([*]u8, @ptrCast(object)) + header_size);
+        for ([_]bool{ true, false }) |descending| {
+            for (0..attribute_count) |step| {
+                const attribute_index = if (descending) attribute_count - 1 - step else step;
+                const inherited = attribute_index < layout.parent_widths.len;
+                const bits = if (inherited) layout.parent_widths[attribute_index] else layout.child_widths[attribute_index - layout.parent_widths.len];
+                if (bits == 0) continue;
+                const value: c.MVMRegister = .{ .i64 = @intCast(7 * (attribute_index + 1)) };
+                attr_funcs.bind_attribute.?(tc, st, object, object_data, if (inherited) classes.parent else classes.child, attributeName(tc, attribute_index), c.MVM_NO_HINT, value, c.MVM_reg_int64);
+            }
+            for (0..attribute_count) |attribute_index| {
+                const inherited = attribute_index < layout.parent_widths.len;
+                const bits = if (inherited) layout.parent_widths[attribute_index] else layout.child_widths[attribute_index - layout.parent_widths.len];
+                if (bits == 0) continue;
+                var value_read: c.MVMRegister = .{ .i64 = -1 };
+                attr_funcs.get_attribute.?(tc, st, object, object_data, if (inherited) classes.parent else classes.child, attributeName(tc, attribute_index), c.MVM_NO_HINT, &value_read, c.MVM_reg_int64);
+                try expectEqual(@as(i64, @intCast(7 * (attribute_index + 1))), value_read.i64);
+            }
+        }
+    }
+}
+
 // ---- serialization -----------------------------------------------------------
 
 test "a box is serialized as the library serializes it and read back into the width" {

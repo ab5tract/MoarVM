@@ -44,7 +44,9 @@
 # was the next attribute's or, for the last attribute, the one after the
 # object). `opaque.subbyte.*` drives such attributes between others,
 # `opaque.subbyte.last.<bits>.*` as the last attribute of a class, also of a
-# class read from a serialized context; the loops `loop.opaque.subbyte.*`
+# class read from a serialized context, `opaque.subbyte.inherited.<bits>.*`
+# as the last attribute of a parent class, followed in the child's objects
+# by the child's own, also read back; the loops `loop.opaque.subbyte.*`
 # make objects of those classes in routines whose census line holds the
 # object's size (the literal of sp_fastcreate). Run this program only on a
 # build with that fix: before it the `last` cases write outside their objects.
@@ -717,7 +719,9 @@ sub bind_three_objects(@objects, $class) {
 # The contexts stay referenced: a context nothing refers to is collected,
 # and its objects are still in use.
 my @kept_contexts := nqp::list();
-sub read_back(str $context_name, $class, @attribute_types) {
+# Several classes in one context (a class and its parent), read back in
+# their order.
+sub read_back_classes(str $context_name, @classes, @attribute_types) {
     my $types_context := nqp::createsc("P6INT_DIFF_$context_name" ~ '_TYPES');
     my int $type_index := 0;
     for @attribute_types -> $type {
@@ -726,8 +730,12 @@ sub read_back(str $context_name, $class, @attribute_types) {
         $type_index++;
     }
     my $class_context := nqp::createsc("P6INT_DIFF_$context_name" ~ '_CLASS');
-    nqp::scsetobj($class_context, 0, $class);
-    nqp::setobjsc($class, $class_context);
+    my int $class_index := 0;
+    for @classes -> $class {
+        nqp::scsetobj($class_context, $class_index, $class);
+        nqp::setobjsc($class, $class_context);
+        $class_index++;
+    }
     my @string_heap := nqp::list_s();
     my str $serialized := nqp::serialize($class_context, @string_heap);
     my $read_context := nqp::createsc("P6INT_DIFF_$context_name" ~ '_READ');
@@ -735,7 +743,16 @@ sub read_back(str $context_name, $class, @attribute_types) {
     nqp::push(@kept_contexts, $types_context);
     nqp::push(@kept_contexts, $class_context);
     nqp::push(@kept_contexts, $read_context);
-    nqp::scgetobj($read_context, 0)
+    my @read_classes := nqp::list();
+    $class_index := 0;
+    while $class_index < nqp::elems(@classes) {
+        nqp::push(@read_classes, nqp::scgetobj($read_context, $class_index));
+        $class_index++;
+    }
+    @read_classes
+}
+sub read_back(str $context_name, $class, @attribute_types) {
+    nqp::atpos(read_back_classes($context_name, nqp::list($class), @attribute_types), 0)
 }
 my %subbyte_last_classes;
 my %subbyte_last_read_classes;
@@ -764,6 +781,55 @@ for (1, 2, 4) -> $last_bits {
         bind_three_objects(@read_objects, $read_class);
         nqp::force_gc();
         three_objects(@read_objects, $read_class)
+    });
+}
+
+# The narrow attribute inherited: the last attribute of a parent class, and
+# a child class with a 64-bit attribute of its own. The child's objects hold
+# the parent's attributes first, so the child's attribute follows the narrow
+# one: it must begin after that attribute's byte, in a class composed here
+# and in the two classes read back from a serialized context. A bind of
+# either leaves the other.
+my %subbyte_child_classes;
+my %subbyte_child_read_classes;
+sub inherited_attributes_of($object, $parent, $child) {
+    attributes_of($object, $parent, nqp::list_s('$!before', '$!narrow')) ~ ' ' ~ attributes_of($object, $child, nqp::list_s('$!own'))
+}
+sub bind_inherited($object, $parent, $child) {
+    nqp::bindattr_i($object, $parent, '$!before', -2);
+    nqp::bindattr_i($object, $child, '$!own', $pattern);
+    nqp::bindattr_i($object, $parent, '$!narrow', -1);
+}
+for (1, 2, 4) -> $narrow_bits {
+    my str $case := "opaque.subbyte.inherited.$narrow_bits";
+    my $before_type := int_type(64, 0);
+    my $narrow_type := int_type($narrow_bits, 0);
+    my $own_type := int_type(64, 0);
+    my @parent_attributes := nqp::list(attribute('$!before', $before_type), attribute('$!narrow', $narrow_type));
+    my $parent := opaque_class("SubbyteParent$narrow_bits", @parent_attributes);
+    my $child := nqp::newtype(nqp::null(), 'P6opaque');
+    nqp::setdebugtypename($child, "SubbyteChild$narrow_bits");
+    nqp::composetype($child, nqp::hash('attribute', nqp::list(
+        nqp::list($child, nqp::list(attribute('$!own', $own_type)), nqp::list($parent)),
+        nqp::list($parent, @parent_attributes, nqp::list()))));
+    nqp::bindkey(%subbyte_child_classes, ~$narrow_bits, $child);
+    my $object := nqp::create($child);
+    t("$case.fresh", { inherited_attributes_of($object, $parent, $child) });
+    t("$case.bound", { bind_inherited($object, $parent, $child); inherited_attributes_of($object, $parent, $child) });
+    t("$case.rebound", { nqp::bindattr_i($object, $child, '$!own', 3); inherited_attributes_of($object, $parent, $child) });
+    t("$case.collected", { nqp::force_gc(); inherited_attributes_of($object, $parent, $child) });
+    t("$case.clone", { inherited_attributes_of(nqp::clone($object), $parent, $child) });
+    t("$case.read.bound", {
+        my @read_classes := read_back_classes("subbyte_inherited_$narrow_bits", nqp::list($child, $parent),
+            nqp::list($before_type, $narrow_type, $own_type));
+        my $read_child := nqp::atpos(@read_classes, 0);
+        my $read_parent := nqp::atpos(@read_classes, 1);
+        nqp::setdebugtypename($read_child, "SubbyteChild$narrow_bits" ~ 'Read');
+        nqp::bindkey(%subbyte_child_read_classes, ~$narrow_bits, $read_child);
+        my $read_object := nqp::create($read_child);
+        bind_inherited($read_object, $read_parent, $read_child);
+        nqp::force_gc();
+        inherited_attributes_of($read_object, $read_parent, $read_child)
     });
 }
 
@@ -1066,6 +1132,10 @@ t('loop.opaque.subbyte.create', { create_loop('subbyte', $subbyte_class) });
 for (1, 2, 4) -> $last_bits {
     t("loop.opaque.subbyte.last.$last_bits.create", { create_loop("subbyte_last_$last_bits", nqp::atkey(%subbyte_last_classes, ~$last_bits)) });
     t("loop.opaque.subbyte.last.$last_bits.read.create", { create_loop("subbyte_last_$last_bits" ~ '_read', nqp::atkey(%subbyte_last_read_classes, ~$last_bits)) });
+}
+for (1, 2, 4) -> $narrow_bits {
+    t("loop.opaque.subbyte.inherited.$narrow_bits.create", { create_loop("subbyte_inherited_$narrow_bits", nqp::atkey(%subbyte_child_classes, ~$narrow_bits)) });
+    t("loop.opaque.subbyte.inherited.$narrow_bits.read.create", { create_loop("subbyte_inherited_$narrow_bits" ~ '_read', nqp::atkey(%subbyte_child_read_classes, ~$narrow_bits)) });
 }
 
 say('done: p6int');
