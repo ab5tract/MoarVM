@@ -1131,11 +1131,55 @@ The three native box REPRs (`src/6model/reprs/P6int.c`, `P6num.c`,
 `P6str.c`: the integer, the floating-point and the string box, which are
 also what a native attribute of a P6opaque class and a native member of a
 CStruct are read and written through) are one port. Each does what its C
-file does, including what looks like an accident: every place where the
-widths of one REPR, or two of the three REPRs, differ in the C is listed in
-`traces/llm/bench/p6-differences.md` (C1 to C9, D1 to D15) and named in the
-code where it is kept. Defects of the C that the port keeps are in
-`traces/llm/bench/cfix-open-bugs.md` (OB28 to OB36).
+file does. Every place where the widths of one REPR, or two of the three
+REPRs, differ in the C is listed in `traces/llm/bench/p6-differences.md`
+(C1 to C9, D1 to D15), each entry with its state: fixed, kept by the
+owner's ruling, or open for a later campaign. What is kept is named in the
+code where it is kept. Defects of shared C that the port met are in
+`traces/llm/bench/cfix-open-bugs.md` (OB28 to OB45), fixed or open.
+
+**Bugs are not ported.** The port was first written to do what the C did
+"including what looks like an accident". Since 2026-12-07 that holds only
+for what the owner ruled worth keeping: the entries ruled bugs were fixed
+in the C files and in the Zig files together, a C commit and then a Zig
+commit per root cause, so the control `-Dzig-reprs=VMArray` and the
+default build still print the same lines
+(`traces/llm/bench/pb-evidence.md`). What both now do:
+
+- `compose` of P6int and of P6num reads `bits` and `unsigned` at 64 bits,
+  maps a C type code to its width, checks the width (P6int 1, 2, 4, 8, 16,
+  32, 64; P6num 32, 64) and only then stores the width, the signedness (0
+  or 1: any non-zero `unsigned` means unsigned) and the storage spec. A
+  compose that throws leaves the type as it was. The message prints the
+  value that was given (`MVMP6int: Unsupported int size (65544bit)`).
+- `deserialize_repr_data` reads and checks before it allocates the REPR
+  data, so a read that throws leaks nothing, and P6num's accepts 32 and 64
+  and says `Unsupported num size`.
+- A type that is composed, or that has been used, refuses a compose to
+  another width or signedness (`MVMP6int: Type <name> is already composed
+  with another width or signedness`, `MVMP6num: Type <name> is already
+  composed with another width`); a compose that says what the type already
+  is changes nothing. "Composed" is a byte of the REPR data, set by a
+  compose with the REPR's key (`integer`, `float`) and by the deserializer.
+  "Used" is the byte `type_has_been_used` of the STable, set by the
+  `allocate` of P6int and P6num (a function of the REPR's own now,
+  `shared.allocate`: it sets the byte and calls `MVM_gc_allocate_object`),
+  by their box rewrites in `spesh`, by their deserializer, by P6opaque
+  when it lays an attribute out inline from the type, and by an array type
+  that takes its element kind from the type (the comment on the byte in
+  `src/6model/6model.h` lists every setter). The refusal is not airtight
+  between threads (`cfix-open-bugs.md` OB37).
+- P6str has a `describe_refs`: a heap snapshot names the string of a box
+  ("Boxed string").
+- In P6opaque, which is C in every build, an integer attribute of 1, 2 or
+  4 bits has one byte of its own (`attribute_storage_bytes`); before, it
+  had none and its byte was the next attribute's first byte, or the first
+  byte after the object.
+
+Kept by the owner's ruling of 2026-12-06 (C2, C5, C7, D2, D6, D8, D10 of
+`p6-differences.md`), for example: `integer` without `bits` resets P6int
+to 64 bits while `float` without `bits` leaves P6num alone, and the signed
+functions sign-extend an unsigned type's value.
 
 **The files.** The top file of a REPR (`reprs/P6int.zig`) holds no logic:
 the allocator of its REPR data, the address of its table, its
@@ -1204,13 +1248,16 @@ declaration. How each is used:
 | `lowerToDirectRead` | the unbox rewrite into `sp_get_*` with the value's offset | all three, each under its own condition |
 | `boxIntoNewObject` | the box rewrite into `sp_fastcreate` and a bind | P6num, P6str (P6int's is one `sp_fastbox_*` instruction and stays its own) |
 | `exportSymbols` | `comptime { shared.exportSymbols("P6str.zig", exports, @import("zig_options").lto); }` in the top file, `exports` being its list of `.{ "MVMP6str_set_str", &str.setStr }` pairs: one `@export` per symbol, each checked against the header's declaration | all three |
+| `allocate`, `noteTypeUsed` | `pub const allocate = shared.allocate;` in the declaration (the type is noted as used, then `MVM_gc_allocate_object`); `shared.noteTypeUsed(st)` in the box rewrite and in the deserializer | P6int, P6num (P6str's slot is the collector's function: nothing of a P6str type can be recomposed) |
+| `isSettled`, `nameForRefusal` | in `compose`: whether the type is composed or used, and the name the refusal prints (`<anon>` without a debug name) | P6int, P6num |
 
 The header comment of `shared.zig` has the same table with what each REPR
 passes. Where two of the three differ in the C, each keeps its own code:
-P6num's `compose` leaves the width alone where P6int's resets it, its
-deserializer accepts the integer widths, its unbox rewrite fires for a
-width of 0; P6str has a mark, a write barrier on every store and no REPR
-data.
+P6num's `compose` leaves the width alone where P6int's resets it; P6str
+has a mark, a write barrier on every store and no REPR data. (Two
+differences this paragraph used to name are gone since 2026-12-07:
+P6num's deserializer accepted the integer widths, and its unbox rewrite
+fired for a width of 0, which no type can have any more.)
 
 **Pointers.** The `data` pointer of a box function may point into the body
 of another object, at whatever offset that object's layout gives, so the
