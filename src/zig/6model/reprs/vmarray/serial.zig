@@ -161,7 +161,7 @@ fn setNum(tc: Tc, repr_data: *ReprData, bits: u16) void {
     c.MVM_exception_throw_adhoc(tc, "MVMArray: Unsupported num size");
 }
 
-/// `spec_to_repr_data` (VMArray.c:1224-1319): the slot type and element
+/// `spec_to_repr_data` (VMArray.c:1411-1514): the slot type and element
 /// size for an element type's storage spec. `BP_INT` and `BP_UINT64` share
 /// the integer branch and `is_unsigned`, not the box kind, picks the
 /// signedness (row 31a); `BP_NUM` the num branch; `BP_STR` the STR kind;
@@ -220,13 +220,14 @@ inline fn nameForRefusal(tc: Tc, st: St) [*c]const u8 {
     return if (debug_name[0] != 0) debug_name else "<anon>";
 }
 
-/// The `allocate` slot (the static `allocate` of VMArray.c): notes that the
-/// type has an array, then allocates with the collector's function. The
-/// deserializer allocates arrays of BOOTArray, BOOTIntArray and BOOTStrArray
-/// with the collector's function directly (serialization.c) and so skips
-/// the note; those three do not need it: BOOTArray has arrays from VM
-/// startup, made through this slot, and the other two have an element type
-/// from VM startup, so `compose` refuses to change their kind anyway.
+/// The `allocate` slot (the static `allocate` of VMArray.c, 48-51): notes
+/// that the type has an array, then allocates with the collector's
+/// function. The deserializer allocates arrays of BOOTArray, BOOTIntArray
+/// and BOOTStrArray with the collector's function directly
+/// (serialization.c) and so skips the note; those three do not need it:
+/// BOOTArray has arrays from VM startup, made through this slot, and the
+/// other two have an element type from VM startup, so `compose` refuses to
+/// change their kind anyway.
 pub fn allocate(tc: Tc, st: St) callconv(.c) Obj {
     noteTypeUsed(st);
     return c.MVM_gc_allocate_object(tc, st);
@@ -239,7 +240,7 @@ pub fn allocate(tc: Tc, st: St) callconv(.c) Obj {
 /// table. It has no state.
 pub fn Serial(comptime S: type) type {
     return struct {
-        /// `serialize` (VMArray.c:1428-1476): `elems`, then each element of
+        /// `serialize` (VMArray.c:1671-1719): `elems`, then each element of
         /// the live window through its kind's writer (row 35). The kind
         /// switch is inside the element loop, as the C's: an empty array of
         /// a kind without storage writes its 0 and succeeds, a non-empty
@@ -255,7 +256,7 @@ pub fn Serial(comptime S: type) type {
             }
         }
 
-        /// `deserialize` (VMArray.c:1364-1426) into a fresh body: the count
+        /// `deserialize` (VMArray.c:1597-1669) into a fresh body: the count
         /// read and refused, before anything is stored or allocated, when
         /// it is over `storage.slotBudget` (set_size_internal's limit) or
         /// `count * elem_size` would wrap, with "Unable to allocate an
@@ -283,12 +284,12 @@ pub fn Serial(comptime S: type) type {
             kinds.dispatch(need(repr_data).slot_type, readArm, .{ tc, root, body, reader }, unhandled);
         }
 
-        /// `serialize_repr_data` (VMArray.c:1341-1344): the element type.
+        /// `serialize_repr_data` (VMArray.c:1568-1571): the element type.
         pub fn serializeReprData(tc: Tc, st: St, writer: Writer) callconv(.c) void {
             c.MVM_serialization_write_ref(tc, writer, need(elements.reprDataOf(st)).elem_type);
         }
 
-        /// `deserialize_repr_data` (VMArray.c:1347-1362): new REPR data
+        /// `deserialize_repr_data` (VMArray.c:1574-1595): new REPR data
         /// (allocated before the read, as the C), the element type read
         /// and stored through the write barrier, an object array until,
         /// when there is an element type, its STable is forced and
@@ -297,7 +298,7 @@ pub fn Serial(comptime S: type) type {
         /// data may hold arrays of it. And as in `compose`, an element type
         /// the kind was taken from is noted as used.
         pub fn deserializeReprData(tc: Tc, st: St, reader: Reader) callconv(.c) void {
-            // OBJ, pointer-sized elements, as the C sets them (1352-1353).
+            // OBJ, pointer-sized elements, as the C sets them (1579-1580).
             const repr_data = S.createReprData();
             const t = c.MVM_serialization_read_ref(tc, reader);
             moar.assignRef(tc, &st.*.header, &repr_data.elem_type, t);
@@ -310,14 +311,14 @@ pub fn Serial(comptime S: type) type {
             }
         }
 
-        /// `deserialize_stable_size` (VMArray.c:1336-1338).
+        /// `deserialize_stable_size` (VMArray.c:1563-1565).
         pub fn deserializeStableSize(tc: Tc, st: St, reader: Reader) callconv(.c) void {
             _ = tc;
             _ = reader;
             st.*.size = array_size;
         }
 
-        /// `compose` (VMArray.c:1320-1348): with an `array` entry whose
+        /// `compose` (VMArray.c:1515-1560): with an `array` entry whose
         /// `type` is not null, the type's storage spec is fetched and the
         /// kind worked out from it (`specToReprData` on an object array's
         /// kind), so an "Unsupported ... size" throw changes nothing (row
@@ -362,7 +363,7 @@ pub fn Serial(comptime S: type) type {
             if (kind.slot_type != c.MVM_ARRAY_OBJ) noteTypeUsed(element_type.*.st);
         }
 
-        /// `gc_free_repr_data` (VMArray.c:126-128): frees the REPR data; an
+        /// `gc_free_repr_data` (VMArray.c:134-136): frees the REPR data; an
         /// STable that has none (a stub never deserialized) is left alone,
         /// as the C's free of NULL does nothing.
         pub fn gcFreeReprData(tc: Tc, st: St) callconv(.c) void {

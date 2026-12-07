@@ -22,7 +22,7 @@ const Reg = c.MVMRegister;
 const array_size_lit: c.MVMint16 = @sizeOf(c.MVMArray);
 const elems_offset_lit: c.MVMint16 = @offsetOf(c.MVMArray, "body") + @offsetOf(c.MVMArrayBody, "elems");
 
-/// The REPR's `spesh` (VMArray.c:1479-1512, row 36), the same instructions
+/// The REPR's `spesh` (VMArray.c:1722-1757, row 36), the same instructions
 /// with the same operands:
 /// - `create` of a type without `MVM_FINALIZE_TYPE` becomes
 ///   `sp_fastcreate target, sizeof(MVMArray), <spesh slot of the STable>`;
@@ -69,7 +69,7 @@ pub fn spesh(tc: Tc, st: St, g: [*c]c.MVMSpeshGraph, bb: [*c]c.MVMSpeshBB, ins: 
 }
 
 /// The C types of the two static functions the JIT calls directly
-/// (VMArray.c:1559 `vmarray_bind_pos_int64`, 1584 `vmarray_at_pos_int64`):
+/// (VMArray.c:1804 `vmarray_bind_pos_int64`, 1829 `vmarray_at_pos_int64`):
 /// the positional functions without the root and, for at_pos, without the
 /// register kind. The JIT builds its call from these (src/jit/graph.c).
 pub const JitAtPos = fn (Tc, St, ?*anyopaque, c.MVMint64, [*c]Reg) callconv(.c) void;
@@ -95,7 +95,7 @@ fn fastImpls(comptime E: type) [4]FastImpl {
     };
 }
 
-/// The function `MVM_VMArray_find_fast_impl_for_jit` (VMArray.c:1605-1645)
+/// The function `MVM_VMArray_find_fast_impl_for_jit` (VMArray.c:1850-1890)
 /// over the element operations `E` (`elements.Elements(S)`). The `inline
 /// for` generates, per entry of `fastImpls(E)`, the C's `case` for that
 /// op: a register kind other than the entry's gives NULL before the REPR
