@@ -194,12 +194,14 @@ inline fn storageSpecOf(tc: Tc, t: Obj) [*c]const c.MVMStorageSpec {
     return f(tc, t.*.st);
 }
 
-/// Notes that the array type of `st` has been used: an array of it is
-/// being allocated, a fast allocation of it is being emitted into
+/// Notes that the type of `st` has been used. For an array type: an array
+/// of it is being allocated, a fast allocation of it is being emitted into
 /// specialised code, or its REPR data was read from serialized data (which
 /// may hold arrays of it). A type that was never composed makes object
 /// arrays, and `compose` refuses to give a used type another element kind.
-/// This is 6model.h's `MVM_6model_note_type_used` itself (a static inline
+/// For an element type: an array type has taken its kind from the type's
+/// storage spec (`compose`, `deserializeReprData`), and the type's own
+/// REPR then refuses to make it something else. This is 6model.h's `MVM_6model_note_type_used` itself (a static inline
 /// function that translate-c hands over), so the C array and this one make
 /// the same store: the STable's `type_has_been_used` byte is tested first
 /// and set only when it is clear, so that allocating an array of a type
@@ -292,7 +294,8 @@ pub fn Serial(comptime S: type) type {
         /// when there is an element type, its STable is forced and
         /// `specToReprData` composes from its storage spec (row 33). The
         /// type is noted as used once its REPR data is stored: serialized
-        /// data may hold arrays of it.
+        /// data may hold arrays of it. And as in `compose`, an element type
+        /// the kind was taken from is noted as used.
         pub fn deserializeReprData(tc: Tc, st: St, reader: Reader) callconv(.c) void {
             // OBJ, pointer-sized elements, as the C sets them (1352-1353).
             const repr_data = S.createReprData();
@@ -303,6 +306,7 @@ pub fn Serial(comptime S: type) type {
             if (t != null) {
                 c.MVM_serialization_force_stable(tc, reader, t.*.st);
                 specToReprData(tc, repr_data, storageSpecOf(tc, t));
+                if (repr_data.slot_type != c.MVM_ARRAY_OBJ) noteTypeUsed(t.*.st);
             }
         }
 
@@ -328,7 +332,11 @@ pub fn Serial(comptime S: type) type {
         /// kind throws "MVMArray: Type <name> already has instances and
         /// cannot be composed with another element kind". Nothing is stored
         /// before either throw. Then the element type is stored and the
-        /// kind set.
+        /// kind set, and when the kind was taken from the element type's
+        /// storage spec (any kind but object) that type is noted as used,
+        /// so that a P6int or P6num type cannot be given another width
+        /// afterwards (the array type's serialized form names only the
+        /// element type, and a reader works the kind out again from it).
         pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
             // A copy of the string constants, as the C takes it.
             const str_consts = tc.*.instance.*.str_consts;
@@ -351,6 +359,7 @@ pub fn Serial(comptime S: type) type {
             moar.assignRef(tc, &st.*.header, &composed.elem_type, element_type);
             composed.slot_type = kind.slot_type;
             composed.elem_size = kind.elem_size;
+            if (kind.slot_type != c.MVM_ARRAY_OBJ) noteTypeUsed(element_type.*.st);
         }
 
         /// `gc_free_repr_data` (VMArray.c:126-128): frees the REPR data; an
