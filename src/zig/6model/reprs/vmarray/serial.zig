@@ -201,11 +201,12 @@ inline fn storageSpecOf(tc: Tc, t: Obj) [*c]const c.MVMStorageSpec {
 /// arrays, and `compose` refuses to give a used type another element kind.
 /// For an element type: an array type has taken its kind from the type's
 /// storage spec (`compose`, `deserializeReprData`), and the type's own
-/// REPR then refuses to make it something else. This is 6model.h's `MVM_6model_note_type_used` itself (a static inline
-/// function that translate-c hands over), so the C array and this one make
-/// the same store: the STable's `type_has_been_used` byte is tested first
-/// and set only when it is clear, so that allocating an array of a type
-/// that already has one does not write to the STable. The store is not
+/// REPR then refuses to make it something else. This is 6model.h's
+/// `MVM_6model_note_type_used` itself (a static inline function that
+/// translate-c hands over), so the C array and this one make the same
+/// store: the STable's `type_has_been_used` byte is tested first and set
+/// only when it is clear, so that allocating an array of a type that
+/// already has one does not write to the STable. The store is not
 /// synchronized (traces/llm/bench/cfix-open-bugs.md OB37 has the windows
 /// that leaves between threads).
 pub inline fn noteTypeUsed(st: St) void {
