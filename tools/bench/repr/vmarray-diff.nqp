@@ -1193,31 +1193,31 @@ sub recomposed() {
 # P6int or P6num type that was never composed cannot be given another width
 # after an array type was laid out from it.
 sub late_type(str $name) {
-    my $ty := nqp::newtype(nqp::null(), 'VMArray');
-    nqp::setdebugtypename($ty, $name) if $name ne '';
-    $ty
+    my $array_type := nqp::newtype(nqp::null(), 'VMArray');
+    nqp::setdebugtypename($array_type, $name) if $name ne '';
+    $array_type
 }
-sub late_compose($ty, $info) {
-    my $r := 'composed';
-    try { nqp::composetype($ty, $info); CATCH { $r := 'DIED ' ~ nqp::getmessage($!) } }
-    $r
+sub late_compose($array_type, $info) {
+    my $result := 'composed';
+    try { nqp::composetype($array_type, $info); CATCH { $result := 'DIED ' ~ nqp::getmessage($!) } }
+    $result
 }
-sub late_with($elem) { nqp::hash('array', nqp::hash('type', $elem)) }
+sub late_with($element_type) { nqp::hash('array', nqp::hash('type', $element_type)) }
 # An array made before the compose, read as the object array it was made as.
-sub late_live($a) {
-    my $r;
-    try { $r := first_of('obj', $a); CATCH { $r := 'DIED ' ~ nqp::getmessage($!) } }
-    'live: elems=' ~ nqp::elems($a) ~ ' ' ~ $r
+sub late_live($live_array) {
+    my $result;
+    try { $result := first_of('obj', $live_array); CATCH { $result := 'DIED ' ~ nqp::getmessage($!) } }
+    'live: elems=' ~ nqp::elems($live_array) ~ ' ' ~ $result
 }
 # A new array of the type, used as an object array.
-sub late_new($ty) {
-    my $r;
-    try { my $b := nqp::create($ty); nqp::push($b, 'x'); $r := first_of('obj', $b); CATCH { $r := 'DIED ' ~ nqp::getmessage($!) } }
-    'new: ' ~ $r
+sub late_new($array_type) {
+    my $result;
+    try { my $new_array := nqp::create($array_type); nqp::push($new_array, 'x'); $result := first_of('obj', $new_array); CATCH { $result := 'DIED ' ~ nqp::getmessage($!) } }
+    'new: ' ~ $result
 }
-sub late_create_hot($ty) { nqp::create($ty) }
-sub late_create_maybe($ty, int $really_create) {
-    if $really_create { nqp::create($ty) } else { nqp::null() }
+sub late_create_hot($array_type) { nqp::create($array_type) }
+sub late_create_maybe($array_type, int $really_create) {
+    if $really_create { nqp::create($array_type) } else { nqp::null() }
 }
 sub late_composed() {
     my @late := nqp::list(
@@ -1225,42 +1225,42 @@ sub late_composed() {
         nqp::list('i64', inttype(64, 0)), nqp::list('n64', numtype(64)),
         nqp::list('n32', numtype(32)), nqp::list('str', str));
     # a b c in an array of a named type, the type then composed.
-    for @late -> $to {
-        my $kn := nqp::atpos($to, 0);
-        t("$kn.late.refused", {
-            my $ty := late_type("late_$kn");
-            my $a := nqp::create($ty);
-            nqp::push($a, 'a'); nqp::push($a, 'b'); nqp::push($a, 'c');
-            late_compose($ty, late_with(nqp::atpos($to, 1))) ~ ' / ' ~ late_live($a) ~ ' / ' ~ late_new($ty)
+    for @late -> $kind_and_element_type {
+        my $kind_name := nqp::atpos($kind_and_element_type, 0);
+        t("$kind_name.late.refused", {
+            my $array_type := late_type("late_$kind_name");
+            my $live_array := nqp::create($array_type);
+            nqp::push($live_array, 'a'); nqp::push($live_array, 'b'); nqp::push($live_array, 'c');
+            late_compose($array_type, late_with(nqp::atpos($kind_and_element_type, 1))) ~ ' / ' ~ late_live($live_array) ~ ' / ' ~ late_new($array_type)
         });
     }
     # A type without a debug name; an array without elements; an array that
     # is dead and collected when the compose comes; arrays made in a routine
     # that runs hot (the specialiser's fast allocation, when it is on).
     t('i8.late.refused.anon', {
-        my $ty := late_type('');
-        my $a := nqp::create($ty);
-        nqp::push($a, 'a');
-        late_compose($ty, late_with(inttype(8, 0))) ~ ' / ' ~ late_live($a) ~ ' / ' ~ late_new($ty)
+        my $array_type := late_type('');
+        my $live_array := nqp::create($array_type);
+        nqp::push($live_array, 'a');
+        late_compose($array_type, late_with(inttype(8, 0))) ~ ' / ' ~ late_live($live_array) ~ ' / ' ~ late_new($array_type)
     });
     t('i8.late.refused.empty', {
-        my $ty := late_type('late_empty');
-        my $a := nqp::create($ty);
-        late_compose($ty, late_with(inttype(8, 0))) ~ ' / ' ~ late_live($a) ~ ' / ' ~ late_new($ty)
+        my $array_type := late_type('late_empty');
+        my $live_array := nqp::create($array_type);
+        late_compose($array_type, late_with(inttype(8, 0))) ~ ' / ' ~ late_live($live_array) ~ ' / ' ~ late_new($array_type)
     });
     t('i8.late.refused.collected', {
-        my $ty := late_type('late_collected');
-        nqp::create($ty);
+        my $array_type := late_type('late_collected');
+        nqp::create($array_type);
         nqp::force_gc();
-        late_compose($ty, late_with(inttype(8, 0))) ~ ' / ' ~ late_new($ty)
+        late_compose($array_type, late_with(inttype(8, 0))) ~ ' / ' ~ late_new($array_type)
     });
     t('i8.late.refused.hot', {
-        my $ty := late_type('late_hot');
-        my $a;
-        my int $i := 0;
-        while $i < 3000 { $a := late_create_hot($ty); $i++ }
-        nqp::push($a, 'a');
-        late_compose($ty, late_with(inttype(8, 0))) ~ ' / ' ~ late_live($a) ~ ' / ' ~ late_new($ty)
+        my $array_type := late_type('late_hot');
+        my $live_array;
+        my int $index := 0;
+        while $index < 3000 { $live_array := late_create_hot($array_type); $index++ }
+        nqp::push($live_array, 'a');
+        late_compose($array_type, late_with(inttype(8, 0))) ~ ' / ' ~ late_live($live_array) ~ ' / ' ~ late_new($array_type)
     });
     # No array is ever made: the routine runs hot with a branch that is never
     # taken, and the specialiser, which knows the type, rewrites the create in
@@ -1270,47 +1270,47 @@ sub late_composed() {
     # arrays (so this line differs between the two settings, as the *.mega.*
     # lines do).
     t('i8.late.emitted', {
-        my $ty := late_type('late_emitted');
-        my int $i := 0;
-        while $i < 300000 { late_create_maybe($ty, 0); $i++ }
-        late_compose($ty, late_with(inttype(8, 0))) ~ ' / ' ~ late_new($ty)
+        my $array_type := late_type('late_emitted');
+        my int $index := 0;
+        while $index < 300000 { late_create_maybe($array_type, 0); $index++ }
+        late_compose($array_type, late_with(inttype(8, 0))) ~ ' / ' ~ late_new($array_type)
     });
     # After the refusal the type can still be composed to an object array,
     # and from then on the older rule holds (recomposed.refused.* above).
     t('i8.late.refused.then', {
-        my $ty := late_type('late_then');
-        my $a := nqp::create($ty);
-        nqp::push($a, 'a');
-        late_compose($ty, late_with(inttype(8, 0))) ~ ' / ' ~ late_compose($ty, late_with(NQPMu))
-            ~ ' / ' ~ late_compose($ty, late_with(inttype(8, 0))) ~ ' / ' ~ late_live($a) ~ ' / ' ~ late_new($ty)
+        my $array_type := late_type('late_then');
+        my $live_array := nqp::create($array_type);
+        nqp::push($live_array, 'a');
+        late_compose($array_type, late_with(inttype(8, 0))) ~ ' / ' ~ late_compose($array_type, late_with(NQPMu))
+            ~ ' / ' ~ late_compose($array_type, late_with(inttype(8, 0))) ~ ' / ' ~ late_live($live_array) ~ ' / ' ~ late_new($array_type)
     });
     # What stays accepted on a type in use: an object element type, an
     # `array` entry without a `type`, and a compose without the `array` key.
     t('obj.late.accepted', {
-        my $ty := late_type('late_obj');
-        my $a := nqp::create($ty);
-        nqp::push($a, 'a'); nqp::push($a, 'b'); nqp::push($a, 'c');
-        late_compose($ty, late_with(NQPMu)) ~ ' / ' ~ late_live($a) ~ ' / ' ~ late_new($ty)
+        my $array_type := late_type('late_obj');
+        my $live_array := nqp::create($array_type);
+        nqp::push($live_array, 'a'); nqp::push($live_array, 'b'); nqp::push($live_array, 'c');
+        late_compose($array_type, late_with(NQPMu)) ~ ' / ' ~ late_live($live_array) ~ ' / ' ~ late_new($array_type)
     });
     t('notype.late.accepted', {
-        my $ty := late_type('late_notype');
-        my $a := nqp::create($ty);
-        nqp::push($a, 'a'); nqp::push($a, 'b'); nqp::push($a, 'c');
-        late_compose($ty, nqp::hash('array', nqp::hash())) ~ ' / ' ~ late_live($a) ~ ' / ' ~ late_new($ty)
+        my $array_type := late_type('late_notype');
+        my $live_array := nqp::create($array_type);
+        nqp::push($live_array, 'a'); nqp::push($live_array, 'b'); nqp::push($live_array, 'c');
+        late_compose($array_type, nqp::hash('array', nqp::hash())) ~ ' / ' ~ late_live($live_array) ~ ' / ' ~ late_new($array_type)
     });
     t('nokey.late.accepted', {
-        my $ty := late_type('late_nokey');
-        my $a := nqp::create($ty);
-        nqp::push($a, 'a'); nqp::push($a, 'b'); nqp::push($a, 'c');
-        late_compose($ty, nqp::hash()) ~ ' / ' ~ late_live($a) ~ ' / ' ~ late_new($ty)
+        my $array_type := late_type('late_nokey');
+        my $live_array := nqp::create($array_type);
+        nqp::push($live_array, 'a'); nqp::push($live_array, 'b'); nqp::push($live_array, 'c');
+        late_compose($array_type, nqp::hash()) ~ ' / ' ~ late_live($live_array) ~ ' / ' ~ late_new($array_type)
     });
     # And a type that has not been used composes to any kind.
     t('i8.fresh.accepted', {
-        my $ty := late_type('late_fresh');
-        my $r := late_compose($ty, late_with(inttype(8, 0)));
-        my $b := nqp::create($ty);
-        nqp::push_i($b, -2);
-        $r ~ ' / new: ' ~ first_of('i8', $b)
+        my $array_type := late_type('late_fresh');
+        my $result := late_compose($array_type, late_with(inttype(8, 0)));
+        my $new_array := nqp::create($array_type);
+        nqp::push_i($new_array, -2);
+        $result ~ ' / new: ' ~ first_of('i8', $new_array)
     });
 
     # The element type. A P6int type that was never composed is 64 bits
@@ -1318,50 +1318,50 @@ sub late_composed() {
     # element type can then no longer become an 8-bit type (the compose that
     # says what it is, 64 bits, is accepted).
     t('elemtype.int.late', {
-        my $elem := nqp::newtype(nqp::null(), 'P6int');
-        nqp::setdebugtypename($elem, 'late_elem_int');
-        my $ty := arrtype($elem);
-        my $r := late_compose($elem, nqp::hash('integer', nqp::hash('bits', 8)));
-        my $b := nqp::create($ty);
-        nqp::push_i($b, 300);
-        $r ~ ' / bits=' ~ nqp::objprimbits($elem) ~ ' / new: ' ~ first_of('i64', $b)
+        my $element_type := nqp::newtype(nqp::null(), 'P6int');
+        nqp::setdebugtypename($element_type, 'late_elem_int');
+        my $array_type := arrtype($element_type);
+        my $result := late_compose($element_type, nqp::hash('integer', nqp::hash('bits', 8)));
+        my $new_array := nqp::create($array_type);
+        nqp::push_i($new_array, 300);
+        $result ~ ' / bits=' ~ nqp::objprimbits($element_type) ~ ' / new: ' ~ first_of('i64', $new_array)
     });
     t('elemtype.int.late.same', {
-        my $elem := nqp::newtype(nqp::null(), 'P6int');
-        nqp::setdebugtypename($elem, 'late_elem_same');
-        my $ty := arrtype($elem);
-        my $r := late_compose($elem, nqp::hash('integer', nqp::hash('bits', 64)));
-        my $b := nqp::create($ty);
-        nqp::push_i($b, 300);
-        $r ~ ' / bits=' ~ nqp::objprimbits($elem) ~ ' / new: ' ~ first_of('i64', $b)
+        my $element_type := nqp::newtype(nqp::null(), 'P6int');
+        nqp::setdebugtypename($element_type, 'late_elem_same');
+        my $array_type := arrtype($element_type);
+        my $result := late_compose($element_type, nqp::hash('integer', nqp::hash('bits', 64)));
+        my $new_array := nqp::create($array_type);
+        nqp::push_i($new_array, 300);
+        $result ~ ' / bits=' ~ nqp::objprimbits($element_type) ~ ' / new: ' ~ first_of('i64', $new_array)
     });
     t('elemtype.num.late', {
-        my $elem := nqp::newtype(nqp::null(), 'P6num');
-        nqp::setdebugtypename($elem, 'late_elem_num');
-        my $ty := arrtype($elem);
-        my $r := late_compose($elem, nqp::hash('float', nqp::hash('bits', 32)));
-        my $b := nqp::create($ty);
-        nqp::push_n($b, 0.1e0);
-        $r ~ ' / bits=' ~ nqp::objprimbits($elem) ~ ' / new: ' ~ first_of('n64', $b)
+        my $element_type := nqp::newtype(nqp::null(), 'P6num');
+        nqp::setdebugtypename($element_type, 'late_elem_num');
+        my $array_type := arrtype($element_type);
+        my $result := late_compose($element_type, nqp::hash('float', nqp::hash('bits', 32)));
+        my $new_array := nqp::create($array_type);
+        nqp::push_n($new_array, 0.1e0);
+        $result ~ ' / bits=' ~ nqp::objprimbits($element_type) ~ ' / new: ' ~ first_of('n64', $new_array)
     });
     # An array type that already has an element type and is composed again
     # with another type of the same kind marks the new one too.
     t('elemtype.int.second', {
-        my $elem := nqp::newtype(nqp::null(), 'P6int');
-        nqp::setdebugtypename($elem, 'late_elem_second');
-        my $ty := arrtype(inttype(64, 0));
-        my $r := late_compose($ty, late_with($elem));
-        $r ~ ' / ' ~ late_compose($elem, nqp::hash('integer', nqp::hash('bits', 8))) ~ ' / bits=' ~ nqp::objprimbits($elem)
+        my $element_type := nqp::newtype(nqp::null(), 'P6int');
+        nqp::setdebugtypename($element_type, 'late_elem_second');
+        my $array_type := arrtype(inttype(64, 0));
+        my $result := late_compose($array_type, late_with($element_type));
+        $result ~ ' / ' ~ late_compose($element_type, nqp::hash('integer', nqp::hash('bits', 8))) ~ ' / bits=' ~ nqp::objprimbits($element_type)
     });
     # A compose of the array type that is refused does not mark the element
     # type it named: that type can still be composed.
     t('elemtype.refused.unmarked', {
-        my $elem := nqp::newtype(nqp::null(), 'P6int');
-        nqp::setdebugtypename($elem, 'late_elem_refused');
-        my $ty := late_type('late_refuser');
-        nqp::create($ty);
-        my $r := late_compose($ty, late_with($elem));
-        $r ~ ' / ' ~ late_compose($elem, nqp::hash('integer', nqp::hash('bits', 8))) ~ ' / bits=' ~ nqp::objprimbits($elem)
+        my $element_type := nqp::newtype(nqp::null(), 'P6int');
+        nqp::setdebugtypename($element_type, 'late_elem_refused');
+        my $array_type := late_type('late_refuser');
+        nqp::create($array_type);
+        my $result := late_compose($array_type, late_with($element_type));
+        $result ~ ' / ' ~ late_compose($element_type, nqp::hash('integer', nqp::hash('bits', 8))) ~ ' / bits=' ~ nqp::objprimbits($element_type)
     });
     # An element type that gives object slots is not marked: nothing was laid
     # out from it. Here it is an array type itself, which has no array and
@@ -1369,12 +1369,12 @@ sub late_composed() {
     t('elemtype.array.unmarked', {
         my $inner := late_type('late_inner');
         my $outer := arrtype($inner);
-        my $r := late_compose($inner, late_with(inttype(8, 0)));
-        my $b := nqp::create($inner);
-        nqp::push_i($b, -2);
-        my $o := nqp::create($outer);
-        nqp::push($o, $b);
-        $r ~ ' / new: ' ~ first_of('i8', $b) ~ ' / outer: elems=' ~ nqp::elems($o)
+        my $result := late_compose($inner, late_with(inttype(8, 0)));
+        my $new_array := nqp::create($inner);
+        nqp::push_i($new_array, -2);
+        my $outer_array := nqp::create($outer);
+        nqp::push($outer_array, $new_array);
+        $result ~ ' / new: ' ~ first_of('i8', $new_array) ~ ' / outer: elems=' ~ nqp::elems($outer_array)
     });
 }
 

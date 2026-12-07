@@ -301,14 +301,14 @@ pub fn Serial(comptime S: type) type {
         pub fn deserializeReprData(tc: Tc, st: St, reader: Reader) callconv(.c) void {
             // OBJ, pointer-sized elements, as the C sets them (1579-1580).
             const repr_data = S.createReprData();
-            const t = c.MVM_serialization_read_ref(tc, reader);
-            moar.assignRef(tc, &st.*.header, &repr_data.elem_type, t);
+            const element_type = c.MVM_serialization_read_ref(tc, reader);
+            moar.assignRef(tc, &st.*.header, &repr_data.elem_type, element_type);
             st.*.REPR_data = repr_data;
             noteTypeUsed(st);
-            if (t != null) {
-                c.MVM_serialization_force_stable(tc, reader, t.*.st);
-                specToReprData(tc, repr_data, storageSpecOf(tc, t));
-                if (repr_data.slot_type != c.MVM_ARRAY_OBJ) noteTypeUsed(t.*.st);
+            if (element_type != null) {
+                c.MVM_serialization_force_stable(tc, reader, element_type.*.st);
+                specToReprData(tc, repr_data, storageSpecOf(tc, element_type));
+                if (repr_data.slot_type != c.MVM_ARRAY_OBJ) noteTypeUsed(element_type.*.st);
             }
         }
 
