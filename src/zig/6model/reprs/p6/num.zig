@@ -245,9 +245,13 @@ const supported_widths = [_]c.MVMint64{ 32, 64 };
 /// (for a C type code, the width it stands for).
 const unsupported_size_format = "MVMP6num: Unsupported num size (%" ++ c.PRId64 ++ "bit)";
 
-/// The format of `compose`'s refusal to change a type that is composed or
-/// used; the argument is the type's debug name or `<anon>`.
+/// The formats of `compose`'s refusal to change a type that is composed or
+/// used; the argument is the type's debug name or `<anon>`. A type that is
+/// composed (by a compose with the key, or by the deserializer) gets the
+/// first, whether or not it has also been used; a type that was never
+/// composed and has only been used gets the second.
 const already_composed_format = "MVMP6num: Type %s is already composed with another width";
+const already_in_use_format = "MVMP6num: Type %s is already in use and cannot be composed with another width";
 
 /// `compose` (P6num.c `compose`): reads `{ float => { bits } }` and, when
 /// the read and the check have passed, stores the width and makes the
@@ -264,10 +268,13 @@ const already_composed_format = "MVMP6num: Type %s is already composed with anot
 ///   is always the one of the width the type has), and the compose does not
 ///   count as the type's;
 /// - once the type is composed or used (`shared.isSettled`), the other
-///   width is refused with `already_composed_format`, after the read and
-///   the width check: boxes, attribute slots and specialised code were made
-///   with the width the type has (C8, D5). The width the type has is
-///   accepted, and so is `float` without `bits`.
+///   width is refused, after the read and the width check: boxes,
+///   attribute slots and specialised code were made with the width the
+///   type has (C8, D5). The text is `already_composed_format` for a
+///   composed type, whether or not it has also been used, and
+///   `already_in_use_format` for one that was never composed and is in
+///   use. The width the type has is accepted, and so is `float` without
+///   `bits`.
 pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
     const repr_data = shared.reprDataOf(ReprData, st);
     // The C copies the string constants; they do not change.
@@ -284,8 +291,10 @@ pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
             c.MVM_exception_throw_adhoc(tc, unsupported_size_format, new_bits);
     }
 
-    if (shared.isSettled(st, repr_data.*.composed) and new_bits != repr_data.*.bits)
-        c.MVM_exception_throw_adhoc(tc, already_composed_format, shared.nameForRefusal(tc, st));
+    if (shared.isSettled(st, repr_data.*.composed) and new_bits != repr_data.*.bits) {
+        const refusal_format: [*:0]const u8 = if (repr_data.*.composed != 0) already_composed_format else already_in_use_format;
+        c.MVM_exception_throw_adhoc(tc, refusal_format, shared.nameForRefusal(tc, st));
+    }
 
     repr_data.*.bits = @intCast(new_bits);
     makeStorageSpec(repr_data.*.bits, &repr_data.*.storage_spec);

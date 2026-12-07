@@ -321,9 +321,13 @@ const c_type_codes = .{
 /// (for a C type code, the width it stands for).
 const unsupported_size_format = "MVMP6int: Unsupported int size (%" ++ c.PRId64 ++ "bit)";
 
-/// The format of `compose`'s refusal to change a type that is composed or
-/// used; the argument is the type's debug name or `<anon>`.
+/// The formats of `compose`'s refusal to change a type that is composed or
+/// used; the argument is the type's debug name or `<anon>`. A type that is
+/// composed (by a compose with the key, or by the deserializer) gets the
+/// first, whether or not it has also been used; a type that was never
+/// composed and has only been used gets the second.
 const already_composed_format = "MVMP6int: Type %s is already composed with another width or signedness";
+const already_in_use_format = "MVMP6int: Type %s is already in use and cannot be composed with another width or signedness";
 
 /// `compose` (P6int.c `compose`): reads `{ integer => { bits, unsigned } }`
 /// and, when every read and check has passed, stores the width and the
@@ -342,12 +346,15 @@ const already_composed_format = "MVMP6int: Type %s is already composed with anot
 ///   spec is always the one of the width the type has), and the compose
 ///   does not count as the type's;
 /// - once the type is composed or used (`shared.isSettled`), a result that
-///   differs from the width and the signedness the type has is refused
-///   with `already_composed_format`, after the reads and the width check:
-///   boxes, attribute slots and specialised code were made with what the
-///   type is (C8, D5). The same result is accepted, so a compose that
-///   names the type's width and leaves `unsigned` out is, and `integer`
-///   without `bits` is refused on a type of another width than 64.
+///   differs from the width and the signedness the type has is refused,
+///   after the reads and the width check: boxes, attribute slots and
+///   specialised code were made with what the type is (C8, D5). The text
+///   is `already_composed_format` for a composed type, whether or not it
+///   has also been used, and `already_in_use_format` for one that was
+///   never composed and is in use. The same result is accepted, so a
+///   compose that names the type's width and leaves `unsigned` out is, and
+///   `integer` without `bits` is refused on a type of another width than
+///   64.
 pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
     const repr_data = shared.reprDataOf(ReprData, st);
     // The C copies the string constants; they do not change.
@@ -370,7 +377,10 @@ pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
 
     if (shared.isSettled(st, repr_data.*.composed) and
         (new_bits != repr_data.*.bits or new_is_unsigned != (repr_data.*.is_unsigned != 0)))
-        c.MVM_exception_throw_adhoc(tc, already_composed_format, shared.nameForRefusal(tc, st));
+    {
+        const refusal_format: [*:0]const u8 = if (repr_data.*.composed != 0) already_composed_format else already_in_use_format;
+        c.MVM_exception_throw_adhoc(tc, refusal_format, shared.nameForRefusal(tc, st));
+    }
 
     repr_data.*.bits = @intCast(new_bits);
     repr_data.*.is_unsigned = @intFromBool(new_is_unsigned);
