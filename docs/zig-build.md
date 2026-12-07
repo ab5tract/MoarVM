@@ -836,15 +836,47 @@ together:
 The one deliberate difference, the allocator rule below (where the C asks
 its allocator for zero bytes for a kind without storage, the Zig array
 keeps `slots` NULL), can no longer be observed, since no such array can be
-made. A gap remains at first compose (`cfix-open-bugs.md` OB11). #2081
-refuses a second compose to another element kind. But a type made with
-`nqp::newtype`, given instances, and only then composed for the first
-time, to `str` or a native kind, reinterprets the instances' object slots.
-That is undefined; neither array guards it. `tools/bench/repr/diff.sh` of
-the C array (`-Dzig-reprs=false`) against the Zig one exits 0 (no differing
-line). Its list of lines
-undefined in C (`undefined-lines.txt`) is empty since the self-splice
-fixes.
+made.
+
+The gap that was left at first compose (`cfix-open-bugs.md` OB11) is
+closed, in C and Zig together (`traces/llm/bench/pb-vmarray.md`). #2081
+refuses a second compose to another element kind; a type made with
+`nqp::newtype`, given arrays, and only then composed for the first time
+to `str` or a native kind used to reinterpret the arrays' object slots.
+Now an array type knows that it has been used, by the byte
+`type_has_been_used` of its STable, which is set
+
+- by the array's `allocate` (a function of the REPR's own in both
+  languages; it sets the byte and calls `MVM_gc_allocate_object`), which
+  covers an array allocated while its STable is still a stub read from a
+  file;
+- where a fast allocation of the type is emitted: the `create` arm of the
+  REPR's `spesh`, and `src/spesh/args.c` for the slurpy array of a
+  language;
+- when the type's REPR data is read from a file.
+
+A first compose of a type in use, to a kind other than object, is refused
+(`MVMArray: Type <name> already has instances and cannot be composed with
+another element kind`, `<anon>` for a type without a debug name), after
+the refusal of an element type narrower than 8 bits, and the type stays
+as it was. A first compose to an object array, and any first compose of a
+type nothing has used, are accepted as before. The deserializer allocates
+arrays of `BOOTArray`, `BOOTIntArray` and `BOOTStrArray` with the
+collector's function directly; that stays right, since `BOOTArray` has
+arrays from VM startup and the other two have an element type from VM
+startup, so #2081's rule holds for them.
+
+An array type that takes its kind from an element type (an integer, num
+or string type) marks that type's STable as used, at compose and when the
+array type is read from a file (the array's row of OB39), so that a P6int
+or P6num type nothing had composed cannot be given another width after an
+array type was laid out from it; `BOOTInt`, `BOOTNum` and `BOOTStr` are
+marked at VM startup for that reason. An element type that gives object
+slots is not marked: nothing is laid out from it.
+
+`tools/bench/repr/diff.sh` of the C array (`-Dzig-reprs=false`) against
+the Zig one exits 0 (no differing line). Its list of lines undefined in C
+(`undefined-lines.txt`) is empty since the self-splice fixes.
 
 ### How a REPR declares itself
 
@@ -858,8 +890,8 @@ const VMArray = struct {
     pub const name = "VMArray";
     pub const ID = c.MVM_REPR_ID_VMArray;
     pub const type_object_for = Ser.typeObjectFor(&table);
-    /// The C function itself: serialization.c compares against it.
-    pub const allocate = &c.MVM_gc_allocate_object;
+    /// Notes that the type has an array, then allocates one.
+    pub const allocate = serial.allocate;
     pub const copy_to = E.copyTo;
     pub const pos_funcs = struct {
         pub const at_pos = E.atPos;
