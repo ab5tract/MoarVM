@@ -856,8 +856,10 @@ Now an array type knows that it has been used, by the byte
 - when the type's REPR data is read from a file.
 
 A first compose of a type in use, to a kind other than object, is refused
-(`MVMArray: Type <name> already has instances and cannot be composed with
-another element kind`, `<anon>` for a type without a debug name), after
+(`MVMArray: Type <name> is already in use and cannot be composed with
+another element kind`, `<anon>` for a type without a debug name; until
+2026-12-07 the text was "... already has instances and cannot be composed
+...", and it was aligned with P6int's and P6num's on the owner's word), after
 the refusal of an element type narrower than 8 bits, and the type stays
 as it was. A first compose to an object array, and any first compose of a
 type nothing has used, are accepted as before. The deserializer allocates
@@ -1156,10 +1158,16 @@ default build still print the same lines
   data, so a read that throws leaks nothing, and P6num's accepts 32 and 64
   and says `Unsupported num size`.
 - A type that is composed, or that has been used, refuses a compose to
-  another width or signedness (`MVMP6int: Type <name> is already composed
-  with another width or signedness`, `MVMP6num: Type <name> is already
-  composed with another width`); a compose that says what the type already
-  is changes nothing. "Composed" is a byte of the REPR data, set by a
+  another width or signedness; a compose that says what the type already
+  is changes nothing. The refusal has two texts (since 2026-12-07; before,
+  the first stood for both). A type that is composed, whether or not it has
+  also been used, says `MVMP6int: Type <name> is already composed with
+  another width or signedness`, `MVMP6num: Type <name> is already composed
+  with another width`. A type that was never composed and is in use says
+  `MVMP6int: Type <name> is already in use and cannot be composed with
+  another width or signedness`, `MVMP6num: Type <name> is already in use
+  and cannot be composed with another width`. `<name>` is `<anon>` for a
+  type without a debug name. "Composed" is a byte of the REPR data, set by a
   compose with the REPR's key (`integer`, `float`) and by the deserializer.
   "Used" is the byte `type_has_been_used` of the STable, set by the
   `allocate` of P6int and P6num (a function of the REPR's own now,
