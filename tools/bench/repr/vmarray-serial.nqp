@@ -11,6 +11,25 @@
 # then failed to deserialize; its compose is refused now, and the case prints
 # that message as its blob.
 #
+# And three cases of the ported-bugs interlude (area G; cfix-open-bugs.md
+# OB11 and OB39), whose reader does something with what it read and prints
+# the outcome after the contents:
+#   late.type      the type object of an array type that was never composed
+#                  and has no array; the reader composes the type it read
+#                  with an 8-bit integer type. Refused: a type read from
+#                  serialized data counts as used;
+#   late.array     an array of such a type; the reader composes the array's
+#                  type the same way. Refused;
+#   late.elemtype  an array whose type is composed with a P6int type that
+#                  was never composed (64 bits) and that lives in a context
+#                  of its own, which writer and reader each make; the reader
+#                  then composes that P6int type to 8 bits. Refused: an
+#                  array type that takes its kind from an element type marks
+#                  that type as used, when it is composed and when it is
+#                  read. (In the writer's own process the compose has marked
+#                  the type already; a reader in another process has only
+#                  the read.)
+#
 # Without arguments it prints, per case,
 #     <case>.blob: <the serialized bytes as hex>
 #     <case>.strings: <count> <the string heap, '|'-separated>
@@ -271,6 +290,100 @@ sub write_case(str $kind, $type, str $size) {
     say("$case.roundtrip: " ~ ($hex eq '' ?? 'DIED no blob' !! read_case('VA_SERIAL_' ~ $case ~ '_OUT', $cls, $hex, @sh)));
 }
 
+# ---- the late cases (the header): what the writer puts into a case's
+# context as object 0, and what the reader does with the context it read.
+
+# The context of late.elemtype's element type, made on first use by the
+# writer and by a reader alike: a P6int type that nothing has composed, in a
+# context of its own, so that the array type's blob names it by this
+# context's handle and an index.
+sub late_elem_context() {
+    my $context := nqp::createsc('VA_SERIAL_late.elemtype_TYPES');
+    if nqp::scobjcount($context) == 0 {
+        my $elem := nqp::newtype(nqp::null(), 'P6int');
+        nqp::setdebugtypename($elem, 'serial_late_elem');
+        nqp::scsetobj($context, 0, $elem);
+        nqp::setobjsc($elem, $context);
+    }
+    $context
+}
+# Every context of a late case stays referenced (a context nothing refers to
+# is collected, and late.elemtype's blob names the element type's context).
+my @late_contexts := nqp::list();
+sub late_object(str $case) {
+    if $case eq 'late.type' {
+        my $type := nqp::newtype(nqp::null(), 'VMArray');
+        nqp::setdebugtypename($type, 'serial_late_type');
+        $type
+    }
+    elsif $case eq 'late.array' {
+        my $type := nqp::newtype(nqp::null(), 'VMArray');
+        nqp::setdebugtypename($type, 'serial_late_array');
+        build($type, 'o', '3')
+    }
+    else {
+        nqp::push(@late_contexts, late_elem_context());
+        build(arrtype(nqp::scgetobj(late_elem_context(), 0)), 'i', '3')
+    }
+}
+sub late_compose($type, $info) {
+    my $r := 'composed';
+    try { nqp::composetype($type, $info); CATCH { $r := 'DIED ' ~ nqp::getmessage($!) } }
+    $r
+}
+# A new array of the type, used as an object array.
+sub late_new($type) {
+    my $r;
+    try { my $b := nqp::create($type); nqp::push($b, 'x'); $r := '[' ~ nqp::atpos($b, 0) ~ ']'; CATCH { $r := 'DIED ' ~ nqp::getmessage($!) } }
+    'new: ' ~ $r
+}
+sub late_after_read(str $case, $dsc) {
+    my $int8 := nqp::hash('array', nqp::hash('type', inttype(8, 0)));
+    if $case eq 'late.type' {
+        my $type := nqp::scgetobj($dsc, 0);
+        late_compose($type, $int8) ~ ' / ' ~ late_new($type)
+    }
+    elsif $case eq 'late.array' {
+        my $a := nqp::scgetobj($dsc, 0);
+        dump($a, 'o') ~ ' / ' ~ late_compose(nqp::what($a), $int8) ~ ' / ' ~ late_new(nqp::what($a))
+    }
+    else {
+        my $elem := nqp::scgetobj(late_elem_context(), 0);
+        dump(nqp::scgetobj($dsc, 0), 'i') ~ ' / ' ~ late_compose($elem, nqp::hash('integer', nqp::hash('bits', 8)))
+            ~ ' / bits=' ~ nqp::objprimbits($elem)
+    }
+}
+sub read_late_case(str $case, str $handle, str $hex, @strings) {
+    my $r;
+    try {
+        nqp::push(@late_contexts, late_elem_context()) if $case eq 'late.elemtype';
+        my $dsc := nqp::createsc($handle);
+        nqp::push(@late_contexts, $dsc);
+        nqp::deserialize(buf_to_base64(hex_to_buf($hex)), $dsc, @strings, nqp::list(), nqp::null());
+        $r := 'objects=' ~ nqp::scobjcount($dsc) ~ ' ' ~ late_after_read($case, $dsc);
+        CATCH { $r := 'DIED ' ~ nqp::getmessage($!) }
+    }
+    $r
+}
+sub write_late_case(str $case) {
+    my $r;
+    my str $hex := '';
+    my @sh := nqp::list_s();
+    try {
+        my $object := late_object($case);
+        my $sc := nqp::createsc('VA_SERIAL_' ~ $case ~ '_IN');
+        nqp::push(@late_contexts, $sc);
+        nqp::scsetobj($sc, 0, $object);
+        nqp::setobjsc($object, $sc);
+        $hex := buf_to_hex(nqp::serializetobuf($sc, @sh, $buf8));
+        $r := $hex;
+        CATCH { $r := 'DIED ' ~ nqp::getmessage($!) }
+    }
+    say("$case.blob: $r");
+    say("$case.strings: " ~ strings_line(@sh));
+    say("$case.roundtrip: " ~ ($hex eq '' ?? 'DIED no blob' !! read_late_case($case, 'VA_SERIAL_' ~ $case ~ '_OUT', $hex, @sh)));
+}
+
 sub write_all() {
     my @kinds := nqp::list(
         'list',   nqp::what(nqp::list()),
@@ -302,6 +415,8 @@ sub write_all() {
     # serialized, and deserialize took its default arm. Compose refuses that
     # element type now: the blob line is the compose message.
     write_case('u4', { arrtype(inttype(4, 1)) }, '0');
+    # The cases of the ported-bugs interlude, after the older ones.
+    for ('late.type', 'late.array', 'late.elemtype') -> $case { write_late_case($case) }
     say('done: 1');
 }
 
@@ -319,7 +434,9 @@ sub read_all(str $file) {
         elsif nqp::eqat($name, '.strings', nqp::chars($name) - 8) {
             my str $case := nqp::substr($name, 0, nqp::chars($name) - 8);
             my str $kind := nqp::substr($case, 0, nqp::index($case, '.'));
-            say("$case.read: " ~ (nqp::eqat($hex, 'DIED', 0) ?? 'DIED no blob' !! read_case('VA_SERIAL_' ~ $case ~ '_IN', cls_of($kind), $hex, strings_from($value))));
+            say("$case.read: " ~ (nqp::eqat($hex, 'DIED', 0) ?? 'DIED no blob'
+                !! $kind eq 'late' ?? read_late_case($case, 'VA_SERIAL_' ~ $case ~ '_IN', $hex, strings_from($value))
+                !! read_case('VA_SERIAL_' ~ $case ~ '_IN', cls_of($kind), $hex, strings_from($value))));
             $cases++;
         }
     }
