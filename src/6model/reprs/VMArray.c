@@ -1550,6 +1550,11 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
             MVM_ASSIGN_REF(tc, &(st->header), repr_data->elem_type, type);
             repr_data->slot_type = kind.slot_type;
             repr_data->elem_size = kind.elem_size;
+            /* The kind was taken from the element type's storage spec, so
+             * that type may not become something else from now on. (An
+             * object type gives object slots whatever it is.) */
+            if (kind.slot_type != MVM_ARRAY_OBJ)
+                MVM_6model_note_type_used(STABLE(type));
         }
     }
 }
@@ -1583,6 +1588,9 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
         MVM_serialization_force_stable(tc, reader, STABLE(type));
         spec = REPR(type)->get_storage_spec(tc, STABLE(type));
         spec_to_repr_data(tc, repr_data, spec);
+        /* As in compose: the kind was taken from the element type. */
+        if (repr_data->slot_type != MVM_ARRAY_OBJ)
+            MVM_6model_note_type_used(STABLE(type));
     }
 }
 
