@@ -1075,6 +1075,133 @@ test "deserializeStableSize sets the size of an MVMP6int" {
     try expectEqual(@as(c.MVMuint32, @sizeOf(c.MVMP6int)), st.size);
 }
 
+// ---- an integer attribute of a P6opaque class ------------------------------------
+
+/// The names of the attributes of a class `opaqueClass` made, by position.
+const attribute_names = [_][*:0]const u8{ "$!a0", "$!a1", "$!a2", "$!a3", "$!a4", "$!a5", "$!a6", "$!a7", "$!a8", "$!a9" };
+
+/// The name of the attribute at `attribute_index`, as a string of the VM.
+fn attributeName(tc: *c.MVMThreadContext, attribute_index: usize) *c.MVMString {
+    return c.MVM_string_ascii_decode_nt(tc, tc.instance.*.VMString, attribute_names[attribute_index]);
+}
+
+/// A P6opaque class of the linked library, composed as
+/// `nqp::composetype($class, nqp::hash('attribute', nqp::list(nqp::list($class,
+/// @attributes, nqp::list()))))` composes one. Its attributes are, in the
+/// order of `attribute_widths`, an object reference for a 0 and else a
+/// flattened signed P6int type of that many bits. The caller has set the
+/// gen2 default.
+fn opaqueClass(tc: *c.MVMThreadContext, attribute_widths: []const i64) *Object {
+    const str_consts = &tc.instance.*.str_consts;
+    const boot_types = &tc.instance.*.boot_types;
+    const class: *Object = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6opaque).*.type_object_for.?(tc, null);
+    const attribute_list = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    for (attribute_widths, 0..) |bits, attribute_index| {
+        const attribute_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+        c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.name, @ptrCast(attributeName(tc, attribute_index)));
+        if (bits != 0) c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.type, composedType(tc, bits, false));
+        c.MVM_repr_push_o(tc, attribute_list, attribute_info);
+    }
+    const class_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    c.MVM_repr_push_o(tc, class_info, class);
+    c.MVM_repr_push_o(tc, class_info, attribute_list);
+    c.MVM_repr_push_o(tc, class_info, c.MVM_repr_alloc_init(tc, boot_types.BOOTArray));
+    const classes = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    c.MVM_repr_push_o(tc, classes, class_info);
+    const info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    c.MVM_repr_bind_key_o(tc, info, str_consts.attribute, classes);
+    c.MVM_repr_compose(tc, class, info);
+    return class;
+}
+
+test "P6opaque gives an integer attribute of 1, 2 or 4 bits a byte of its own, inside the object" {
+    // P6int stores a value of 1, 2 or 4 bits as one byte (`storedBytes`).
+    // P6opaque gave an attribute of such a type `bits / 8` bytes, which is
+    // none: the byte was the next attribute's first, or, for the last
+    // attribute, the first byte after the object (cfix-open-bugs.md OB28;
+    // area E of the ported-bugs interlude). The object's header is 24 bytes
+    // and the body starts with one pointer, so the first attribute is at 8
+    // in the body; the size is rounded up to a pointer's alignment.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const Layout = struct {
+        attribute_widths: []const i64,
+        attribute_offsets: []const u16,
+        object_size: u32,
+    };
+    const layouts = [_]Layout{
+        // The narrow attribute last, after an attribute that ends on the
+        // object's alignment: its byte was the one after the object, and
+        // the object grows by a pointer's width (40 before).
+        .{ .attribute_widths = &.{ 64, 1 }, .attribute_offsets = &.{ 8, 16 }, .object_size = 48 },
+        .{ .attribute_widths = &.{ 64, 2 }, .attribute_offsets = &.{ 8, 16 }, .object_size = 48 },
+        .{ .attribute_widths = &.{ 64, 4 }, .attribute_offsets = &.{ 8, 16 }, .object_size = 48 },
+        // Alone: 40 where it was 32.
+        .{ .attribute_widths = &.{4}, .attribute_offsets = &.{8}, .object_size = 40 },
+        // Before a byte: the two shared the byte at 8. The size stays,
+        // the bytes come out of the padding.
+        .{ .attribute_widths = &.{ 4, 8 }, .attribute_offsets = &.{ 8, 9 }, .object_size = 40 },
+        .{ .attribute_widths = &.{ 1, 2, 4, 8 }, .attribute_offsets = &.{ 8, 9, 10, 11 }, .object_size = 40 },
+        // The class of the differential program's `opaque.subbyte.*`
+        // (with an object where it has a string): 64 before and after.
+        .{ .attribute_widths = &.{ 0, 8, 4, 8, 2, 16, 1, 32, 8, 0 }, .attribute_offsets = &.{ 8, 16, 17, 18, 19, 20, 22, 24, 28, 32 }, .object_size = 64 },
+        // Nine narrow attributes fill the padding and one byte more.
+        .{ .attribute_widths = &.{ 4, 4, 4, 4, 4, 4, 4, 4, 4 }, .attribute_offsets = &.{ 8, 9, 10, 11, 12, 13, 14, 15, 16 }, .object_size = 48 },
+        // The controls: classes without a narrow attribute are as they were.
+        .{ .attribute_widths = &.{ 64, 8 }, .attribute_offsets = &.{ 8, 16 }, .object_size = 48 },
+        .{ .attribute_widths = &.{ 8, 16, 32, 64 }, .attribute_offsets = &.{ 8, 10, 12, 16 }, .object_size = 48 },
+        .{ .attribute_widths = &.{ 0, 8, 0 }, .attribute_offsets = &.{ 8, 16, 24 }, .object_size = 56 },
+        .{ .attribute_widths = &.{64}, .attribute_offsets = &.{8}, .object_size = 40 },
+    };
+    const header_size: usize = @sizeOf(c.MVMObject);
+    for (layouts, 0..) |layout, layout_index| {
+        errdefer std.debug.print("layout {d}: widths {any}\n", .{ layout_index, layout.attribute_widths });
+        const class = opaqueClass(tc, layout.attribute_widths);
+        const st = class.st;
+        const repr_data: *const c.MVMP6opaqueREPRData = @ptrCast(@alignCast(st.*.REPR_data.?));
+
+        // The layout: every attribute where the table says, and the size.
+        try expectEqual(layout.attribute_widths.len, @as(usize, repr_data.num_attributes));
+        try expectEqualSlices(u16, layout.attribute_offsets, repr_data.attribute_offsets[0..layout.attribute_widths.len]);
+        try expectEqual(layout.object_size, st.*.size);
+        for (layout.attribute_widths, 0..) |bits, attribute_index| {
+            const offset: usize = layout.attribute_offsets[attribute_index];
+            const room: usize = if (bits == 0) @sizeOf(?*anyopaque) else storedBytes(bits);
+            // What P6int writes lies before the next attribute and inside
+            // the object.
+            const room_end = if (attribute_index + 1 < layout.attribute_widths.len) layout.attribute_offsets[attribute_index + 1] else st.*.size - header_size;
+            try expect(offset + room <= room_end);
+            // The two lookups by name and by offset agree with the table;
+            // an offset names one attribute only.
+            try expectEqual(offset, c.MVM_p6opaque_attr_offset(tc, class, class, attributeName(tc, attribute_index)));
+            try expectEqual(@as(u32, @intCast(attribute_index)), c.MVM_p6opaque_offset_to_attr_idx(tc, class, offset));
+        }
+
+        // The values: every integer attribute bound to a value of its own
+        // through the REPR's own functions, then every one read. (Reached
+        // only with the layout above: with an attribute outside the object
+        // the binds would write there.) The values fit a signed byte.
+        const attr_funcs = &st.*.REPR.*.attr_funcs;
+        const object: *Object = c.MVM_repr_alloc_init(tc, class);
+        const object_data: *anyopaque = @ptrCast(@as([*]u8, @ptrCast(object)) + header_size);
+        for (layout.attribute_widths, 0..) |bits, attribute_index| {
+            if (bits == 0) continue;
+            const value: c.MVMRegister = .{ .i64 = @intCast(7 * (attribute_index + 1)) };
+            attr_funcs.bind_attribute.?(tc, st, object, object_data, class, attributeName(tc, attribute_index), c.MVM_NO_HINT, value, c.MVM_reg_int64);
+        }
+        for (layout.attribute_widths, 0..) |bits, attribute_index| {
+            if (bits == 0) continue;
+            var value_read: c.MVMRegister = .{ .i64 = -1 };
+            attr_funcs.get_attribute.?(tc, st, object, object_data, class, attributeName(tc, attribute_index), c.MVM_NO_HINT, &value_read, c.MVM_reg_int64);
+            try expectEqual(@as(i64, @intCast(7 * (attribute_index + 1))), value_read.i64);
+        }
+    }
+}
+
 // ---- serialization -----------------------------------------------------------
 
 test "a box is serialized as the library serializes it and read back into the width" {
