@@ -967,7 +967,19 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
      * names that are strings or P6str boxes, which is what the meta-objects
      * of nqp and Rakudo pass. It does not hold for a protocol made of
      * objects whose REPR allocates in these functions (a CArray of
-     * structures, a context). */
+     * structures, a context).
+     *
+     * The tables have room for what the first pass counted, and the limits
+     * were checked on what it laid out. A protocol that another thread
+     * changes between the passes can show this pass more attributes, fewer,
+     * or others. More would be written behind the tables, so that is looked
+     * for before every attribute; fewer would leave entries of the tables
+     * unset under a count that names them, and another size is one the
+     * limits were not checked on, so the count and the size are compared at
+     * the end. Each of the three ends the process: an exception would say
+     * that the type can be composed again, and a protocol that changes
+     * while it is read can also differ where nothing here sees it (the type
+     * of an attribute of the same size, a box target). */
     mro_pos          = mro_count;
     cur_slot         = 0;
     cur_type         = 0;
@@ -1005,6 +1017,10 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
             MVMint8 inlined = 0;
             MVMuint32 bits;
             MVMuint32 align;
+
+            if (cur_slot >= total_attrs)
+                MVM_oops(tc, "P6opaque: the attribute protocol of %s changed while the type was composed",
+                    MVM_6model_get_stable_debug_name(tc, st));
 
             if (REPR(name_obj)->ID == MVM_REPR_ID_MVMString) {
                 MVM_ASSIGN_REF(tc, &(st->header), name_map->names[i], (MVMString *)name_obj);
@@ -1088,6 +1104,11 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
     }
 
     align_to(&cur_alloc_addr, ALIGNOF(void *));
+
+    if (cur_slot != total_attrs
+            || sizeof(MVMP6opaque) + (cur_alloc_addr - sizeof(MVMP6opaqueBody)) != object_size)
+        MVM_oops(tc, "P6opaque: the attribute protocol of %s changed while the type was composed",
+            MVM_6model_get_stable_debug_name(tc, st));
 
     /* Add allocated amount for body to have total object size. */
     st->size = sizeof(MVMP6opaque) + (cur_alloc_addr - sizeof(MVMP6opaqueBody));
