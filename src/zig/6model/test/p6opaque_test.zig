@@ -860,9 +860,9 @@ fn expectSameReprData(tc: *c.MVMThreadContext, composed: *const ReprData, read: 
     try expectEqual(composed.ass_del_slot, read.ass_del_slot);
     try expectEqual(composed.unbox_slots == null, read.unbox_slots == null);
     if (composed.unbox_slots != null) {
-        // Not REPR id 0: the pairs (0,0) that fill a row's list are read
+        // REPR id 0 too: the pairs (0,0) that fill a row's list were read
         // as "REPR 0 unboxes from slot 0" (row 2 of the P6opaque table).
-        for (1..c.MVM_REPR_MAX_COUNT) |repr_id| try expectEqual(composed.unbox_slots[repr_id], read.unbox_slots[repr_id]);
+        for (0..c.MVM_REPR_MAX_COUNT) |repr_id| try expectEqual(composed.unbox_slots[repr_id], read.unbox_slots[repr_id]);
     }
     var class_index: usize = 0;
     while (composed.name_to_index_mapping[class_index].class_key != null) : (class_index += 1) {
@@ -916,6 +916,15 @@ test "a row of REPR data is read into what compose made" {
     try expectEqual(temp_roots_before, tc.num_temproots);
     try expectEqual(row_writer.written().len, @as(usize, @intCast(row_reader.read_offset)));
     try expectSameReprData(tc, reprDataOf(composed_st).?, reprDataOf(&read_st).?);
+
+    // Written again, what was read is the row it was read from. It was
+    // not: the stored "REPR 0 unboxes from slot 0" was written as a pair
+    // (0,0) before the pairs of the box targets.
+    const first_row = try std.testing.allocator.dupe(u8, row_writer.written());
+    defer std.testing.allocator.free(first_row);
+    row_writer.grow.write_offset = 0;
+    opaqueOps(tc).serialize_repr_data.?(tc, &read_st, &row_writer.grow.writer);
+    try std.testing.expectEqualSlices(u8, first_row, row_writer.written());
 }
 
 /// The STable a child reads a row into.
@@ -1053,6 +1062,14 @@ fn readRowInChild(tc: *c.MVMThreadContext, row: ReprDataRow, read_slot: ReadSlot
         .stable_size => opaqueOps(tc).deserialize_stable_size.?(tc, &child_read_st, row_reader.reader),
     }
     childPrint("read, size {d}\n", .{child_read_st.size});
+    if (reprDataOf(&child_read_st)) |repr_data| {
+        if (repr_data.unbox_slots == null) return childPrint("unbox slots: no list\n", .{});
+        childPrint("unbox slots:", .{});
+        for (0..c.MVM_REPR_MAX_COUNT) |repr_id| {
+            if (repr_data.unbox_slots[repr_id] != 0xffff) childPrint(" {d}={d}", .{ repr_id, repr_data.unbox_slots[repr_id] });
+        }
+        childPrint("\n", .{});
+    }
 }
 
 /// `count` reference attributes, for a row.
@@ -1113,5 +1130,155 @@ test "the reader refuses a row beyond the limits of a layout" {
         if (limit.message) |message| try result.expectThrew(message) else try result.expectReturned();
         try result.expectHas(limit.printed);
         if (liveAllocatedBytes() != null and limit.message != null) try result.expectHas("blocks left: about 0 KiB");
+    }
+}
+
+// ---- the slot numbers of a row -----------------------------------------------------
+
+test "the reader takes an unbox pair for what it names and checks every slot number" {
+    // Row 2 of the P6opaque table and OB64. A row of three attributes: a
+    // reference in slot 0, an integer in slot 1, a string in slot 2. The
+    // reader stored whatever slot numbers a row has, narrowed to 16 bits;
+    // its one check let a slot equal to the number of attributes pass.
+    // The functions that use the numbers index the tables with them.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const types = Types.make(tc);
+    const key = newOpaqueType(tc, "Key");
+    const attributes: []const RowAttribute = &.{ .{}, .{ .flattened = types.int64 }, .{ .flattened = types.str } };
+    const one_class: []const RowClass = &.{.{ .key = key, .names = &.{ .{ .slot = 0 }, .{ .slot = 1 }, .{ .slot = 2 } } }};
+    const int_id: i64 = c.MVM_REPR_ID_P6int;
+    const str_id: i64 = c.MVM_REPR_ID_P6str;
+    const num_id: i64 = c.MVM_REPR_ID_P6num;
+
+    var text_buffer: [16][160]u8 = undefined;
+    var texts_used: usize = 0;
+    const Local = struct {
+        fn text(buffers: *[16][160]u8, used: *usize, comptime format: []const u8, args: anytype) []const u8 {
+            defer used.* += 1;
+            return std.fmt.bufPrint(&buffers[used.*], format, args) catch unreachable;
+        }
+    };
+    const Case = struct { row: ReprDataRow, message: ?[]const u8, printed: []const u8 = "state: no REPR data\n" };
+    const cases = [_]Case{
+        // What is taken. The pairs of the box targets, then the filling.
+        .{
+            .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 1, .unbox_str_slot = 2, .unbox_pairs = &.{ .{ .repr_id = str_id, .slot = 2 }, .{ .repr_id = int_id, .slot = 1 } } },
+            .message = null,
+            .printed = Local.text(&text_buffer, &texts_used, "unbox slots: {d}=1 {d}=2\n", .{ @min(int_id, str_id), @max(int_id, str_id) }),
+        },
+        // The row of a type that was read and written again by a libmoar
+        // that stored the filling: a pair (0,0) first.
+        .{
+            .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 1, .unbox_pairs = &.{ .{ .repr_id = 0, .slot = 0 }, .{ .repr_id = int_id, .slot = 1 } } },
+            .message = null,
+            .printed = Local.text(&text_buffer, &texts_used, "unbox slots: {d}=1\n", .{int_id}),
+        },
+        // Nothing but filling: no list, as compose leaves a type without
+        // box targets.
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{} }, .message = null, .printed = "unbox slots: no list\n" },
+        // The delegates and the box slots of a sound row.
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 1, .unbox_uint_slot = 1, .unbox_num_slot = 1, .unbox_str_slot = 2, .positional_delegate_slot = 0, .associative_delegate_slot = 0 }, .message = null, .printed = "state: 3 attributes, size 56\n" },
+
+        // An unbox pair's slot.
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = int_id, .slot = 3 }} }, .message = "Serialization error: P6opaque's unbox slot out of range (slot 3, 3 attributes)." },
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = int_id, .slot = 4 }} }, .message = "Serialization error: P6opaque's unbox slot out of range (slot 4, 3 attributes)." },
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = int_id, .slot = -1 }} }, .message = "Serialization error: P6opaque's unbox slot out of range (slot -1, 3 attributes)." },
+        // 65,536 + 1, which 16 bits hold as the integer's slot.
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = int_id, .slot = 65537 }} }, .message = "Serialization error: P6opaque's unbox slot out of range (slot 65537, 3 attributes)." },
+        // An unbox pair's REPR id.
+        .{
+            .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = c.MVM_REPR_MAX_COUNT, .slot = 1 }} },
+            .message = Local.text(&text_buffer, &texts_used, "Serialization error: P6opaque's unbox slot repr id out of range (repr id {d} >= {d}).", .{ c.MVM_REPR_MAX_COUNT, c.MVM_REPR_MAX_COUNT }),
+        },
+        // 65,536 and slot 0, which 16 bits hold as the filling.
+        .{
+            .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = 65536, .slot = 0 }} },
+            .message = Local.text(&text_buffer, &texts_used, "Serialization error: P6opaque's unbox slot repr id out of range (repr id 65536 >= {d}).", .{c.MVM_REPR_MAX_COUNT}),
+        },
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = -1, .slot = 1 }} }, .message = "Serialization error: P6opaque's unbox slot 1 holds no attribute of REPR id -1." },
+        // A pair for what the slot does not hold: a reference, another
+        // REPR, and REPR 0 in another slot than 0.
+        .{
+            .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = int_id, .slot = 0 }} },
+            .message = Local.text(&text_buffer, &texts_used, "Serialization error: P6opaque's unbox slot 0 holds no attribute of REPR id {d}.", .{int_id}),
+        },
+        .{
+            .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{ .{ .repr_id = int_id, .slot = 1 }, .{ .repr_id = num_id, .slot = 1 } } },
+            .message = Local.text(&text_buffer, &texts_used, "Serialization error: P6opaque's unbox slot 1 holds no attribute of REPR id {d}.", .{num_id}),
+        },
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = 0, .slot = 1 }} }, .message = "Serialization error: P6opaque's unbox slot 1 holds no attribute of REPR id 0." },
+
+        // The four box slots.
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 3 }, .message = "Serialization error: P6opaque's int box slot out of range (slot 3, 3 attributes)." },
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_uint_slot = -2 }, .message = "Serialization error: P6opaque's uint box slot out of range (slot -2, 3 attributes)." },
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_num_slot = 65537 }, .message = "Serialization error: P6opaque's num box slot out of range (slot 65537, 3 attributes)." },
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_str_slot = 0 }, .message = "Serialization error: P6opaque's str box slot 0 is not a flattened attribute." },
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 0 }, .message = "Serialization error: P6opaque's int box slot 0 is not a flattened attribute." },
+
+        // The slots of the names.
+        .{ .row = .{ .attributes = attributes, .classes = &.{.{ .key = key, .names = &.{ .{ .slot = 0 }, .{ .slot = 3 } } }} }, .message = "Serialization error: P6opaque's attribute name slot out of range (slot 3, 3 attributes)." },
+        .{ .row = .{ .attributes = attributes, .classes = &.{.{ .key = key, .names = &.{.{ .slot = -1 }} }} }, .message = "Serialization error: P6opaque's attribute name slot out of range (slot -1, 3 attributes)." },
+        .{ .row = .{ .attributes = attributes, .classes = &.{.{ .key = key, .names = &.{.{ .slot = 65536 }} }} }, .message = "Serialization error: P6opaque's attribute name slot out of range (slot 65536, 3 attributes)." },
+
+        // The two delegates.
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .positional_delegate_slot = 3 }, .message = "Serialization error: P6opaque's positional delegate slot out of range (slot 3, 3 attributes)." },
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .associative_delegate_slot = -2 }, .message = "Serialization error: P6opaque's associative delegate slot out of range (slot -2, 3 attributes)." },
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .positional_delegate_slot = 1 }, .message = "Serialization error: P6opaque's positional delegate slot 1 is a flattened attribute." },
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .associative_delegate_slot = 2 }, .message = "Serialization error: P6opaque's associative delegate slot 2 is a flattened attribute." },
+    };
+    for (cases, 0..) |case, case_index| {
+        errdefer std.debug.print("case {d}\n", .{case_index});
+        const result = try childRun(readRowInChild, .{ tc, case.row, .repr_data, 56 });
+        if (case.message) |message| try result.expectThrew(message) else try result.expectReturned();
+        try result.expectHas(case.printed);
+        if (liveAllocatedBytes() != null and case.message != null) try result.expectHas("blocks left: about 0 KiB");
+    }
+}
+
+test "a refusal that needs the tables frees what the row was read into" {
+    // The checks of a box slot, a delegate slot and an unbox pair run on
+    // the REPR data the row was read into, which belongs to nothing yet.
+    // A row of 8,000 attributes with names is about 200 KiB of tables.
+    if (liveAllocatedBytes() == null) return error.SkipZigTest;
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const types = Types.make(tc);
+    const attribute_count = 8000;
+    const page_allocator = std.heap.page_allocator;
+    const attributes = try page_allocator.alloc(RowAttribute, attribute_count);
+    defer page_allocator.free(attributes);
+    const names = try page_allocator.alloc(RowName, attribute_count);
+    defer page_allocator.free(names);
+    for (attributes, names, 0..) |*attribute, *row_name, slot| {
+        attribute.* = .{ .flattened = if (slot == 1) types.int64 else null };
+        row_name.* = .{ .slot = @intCast(slot) };
+    }
+    const classes: []const RowClass = &.{.{ .key = newOpaqueType(tc, "Key"), .names = names }};
+    const held_size: u32 = @sizeOf(c.MVMObject) + 8 + 8 * attribute_count;
+    const Case = struct { row: ReprDataRow, message: []const u8 };
+    var message_buffer: [160]u8 = undefined;
+    const cases = [_]Case{
+        .{ .row = .{ .attributes = attributes, .classes = classes, .with_auto_viv_values = true, .unbox_int_slot = 0 }, .message = "Serialization error: P6opaque's int box slot 0 is not a flattened attribute." },
+        .{ .row = .{ .attributes = attributes, .classes = classes, .with_auto_viv_values = true, .positional_delegate_slot = 1 }, .message = "Serialization error: P6opaque's positional delegate slot 1 is a flattened attribute." },
+        .{
+            .row = .{ .attributes = attributes, .classes = classes, .with_auto_viv_values = true, .unbox_pairs = &.{ .{ .repr_id = c.MVM_REPR_ID_P6int, .slot = 1 }, .{ .repr_id = c.MVM_REPR_ID_P6int, .slot = 2 } } },
+            .message = try std.fmt.bufPrint(&message_buffer, "Serialization error: P6opaque's unbox slot 2 holds no attribute of REPR id {d}.", .{c.MVM_REPR_ID_P6int}),
+        },
+    };
+    for (cases, 0..) |case, case_index| {
+        errdefer std.debug.print("case {d}\n", .{case_index});
+        const result = try childRun(readRowInChild, .{ tc, case.row, .repr_data, held_size });
+        try result.expectThrew(case.message);
+        try result.expectHas("state: no REPR data\n");
+        try result.expectHas("blocks left: about 0 KiB");
     }
 }

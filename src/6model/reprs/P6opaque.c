@@ -1210,18 +1210,35 @@ static void serialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializ
     MVM_serialization_write_int(tc, writer, repr_data->ass_del_slot);
 }
 
+/* Reads a slot number of a row and refuses one that is not a slot of the
+ * type: lowest is -1 where the row may say "none" and 0 where it may not.
+ * For deserialize_repr_data's first pass, which has nothing allocated. */
+static MVMint64 read_slot_number(MVMThreadContext *tc, MVMSerializationReader *reader,
+        const char *slot_kind, MVMint64 lowest, MVMint64 num_attributes) {
+    MVMint64 slot = MVM_serialization_read_int(tc, reader);
+    if (slot < lowest || slot >= num_attributes)
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: P6opaque's %s slot out of range (slot %"PRId64", %"PRId64" attributes).",
+            slot_kind, slot, num_attributes);
+    return slot;
+}
+
 /* Deserializes representation data.
  *
  * The row is read twice. The first pass allocates nothing. It makes every
  * call that can throw (the reads, which may run past the row's end or meet a
  * reference that cannot be resolved, and the get_storage_spec of the
- * flattened types) and every check. The second pass allocates the REPR data
- * and reads the row into it. It makes the reads of the first pass again on
- * the same bytes, so what the first resolved it finds resolved, and nothing
- * throws while the block belongs to nothing that would free it. */
+ * flattened types) and every check that needs no table. The second pass
+ * allocates the REPR data and reads the row into it. It makes the reads of
+ * the first pass again on the same bytes, so what the first resolved it finds
+ * resolved, and nothing that is called throws while the block belongs to
+ * nothing that would free it. The checks that need the tables (is the
+ * attribute in this slot flattened, and with which REPR) come after the last
+ * read, on the complete block, and free it before they throw. */
 static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {
     const MVMint32 row_start = *(reader->cur_read_offset);
     MVMint64 row_num_attributes, row_num_classes, row_index;
+    MVMint64 refused_unbox_repr_id, refused_unbox_slot;
     MVMuint16 i, num_classes;
     MVMuint32 j, num_rooted_values;
     MVMuint64 cur_offset;
@@ -1261,20 +1278,22 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
         for (row_index = 0; row_index < row_num_attributes; row_index++)
             MVM_serialization_read_ref(tc, reader);
 
-    MVM_serialization_read_int(tc, reader); /* unbox_int_slot */
+    read_slot_number(tc, reader, "int box", -1, row_num_attributes);
     if (reader->root.version >= 24)
-        MVM_serialization_read_int(tc, reader); /* unbox_uint_slot */
-    MVM_serialization_read_int(tc, reader); /* unbox_num_slot */
-    MVM_serialization_read_int(tc, reader); /* unbox_str_slot */
+        read_slot_number(tc, reader, "uint box", -1, row_num_attributes);
+    read_slot_number(tc, reader, "num box", -1, row_num_attributes);
+    read_slot_number(tc, reader, "str box", -1, row_num_attributes);
 
     if (MVM_serialization_read_int(tc, reader)) {
         for (row_index = 0; row_index < row_num_attributes; row_index++) {
-            MVMuint16 repr_id = MVM_serialization_read_int(tc, reader);
-            MVMuint16 slot = MVM_serialization_read_int(tc, reader);
-            if (slot > row_num_attributes)
-                MVM_exception_throw_adhoc(tc, "Serialization error: P6opaque's unbox slot out of range (slot %d > %d attributes).", slot, (int)row_num_attributes);
+            MVMint64 repr_id = MVM_serialization_read_int(tc, reader);
+            MVMint64 slot = read_slot_number(tc, reader, "unbox", 0, row_num_attributes);
             if (repr_id >= MVM_REPR_MAX_COUNT)
-                MVM_exception_throw_adhoc(tc, "Serialization error: P6opaque's unbox slot repr id out of range (repr id %d >= %d).", repr_id, MVM_REPR_MAX_COUNT);
+                MVM_exception_throw_adhoc(tc, "Serialization error: P6opaque's unbox slot repr id out of range (repr id %"PRId64" >= %d).", repr_id, MVM_REPR_MAX_COUNT);
+            /* No attribute has a negative REPR id. */
+            if (repr_id < 0)
+                MVM_exception_throw_adhoc(tc,
+                    "Serialization error: P6opaque's unbox slot %"PRId64" holds no attribute of REPR id %"PRId64".", slot, repr_id);
         }
     }
 
@@ -1292,12 +1311,12 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
                 "Serialization error: P6opaque's number of attributes out of range (%"PRId64").", class_num_attributes);
         for (name_index = 0; name_index < class_num_attributes; name_index++) {
             MVM_serialization_read_str(tc, reader); /* name */
-            MVM_serialization_read_int(tc, reader); /* slot */
+            read_slot_number(tc, reader, "attribute name", 0, row_num_attributes);
         }
     }
 
-    MVM_serialization_read_int(tc, reader); /* pos_del_slot */
-    MVM_serialization_read_int(tc, reader); /* ass_del_slot */
+    read_slot_number(tc, reader, "positional delegate", -1, row_num_attributes);
+    read_slot_number(tc, reader, "associative delegate", -1, row_num_attributes);
 
     /* Second pass, from the row's start. */
     *(reader->cur_read_offset) = row_start;
@@ -1317,7 +1336,7 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
             repr_data->flattened_stables[i] = NULL;
         }
 
-    repr_data->mi = MVM_serialization_read_int(tc, reader);
+    repr_data->mi = MVM_serialization_read_int(tc, reader) != 0;
 
     num_rooted_values = 0;
     if (MVM_serialization_read_int(tc, reader)) {
@@ -1348,15 +1367,31 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
     repr_data->unbox_num_slot = MVM_serialization_read_int(tc, reader);
     repr_data->unbox_str_slot = MVM_serialization_read_int(tc, reader);
 
+    /* The list of box targets by REPR. compose enters a pair (REPR id, slot)
+     * for a box target, which is a flattened attribute, under the id of the
+     * REPR of the attribute's type. The writer fills the list up to one pair
+     * for each attribute with pairs (0,0). So a pair is taken when the
+     * attribute in its slot is flattened with the REPR of its id; a pair
+     * (0,0) that is not taken is the filling, and is skipped (it was stored,
+     * as "REPR 0 unboxes from slot 0"); any other pair is refused, after the
+     * last read. What is left is what compose made. */
+    refused_unbox_repr_id = -1;
+    refused_unbox_slot    = -1;
     if (MVM_serialization_read_int(tc, reader)) {
-        repr_data->unbox_slots = allocate_unbox_slots();
         for (i = 0; i < repr_data->num_attributes; i++) {
-            MVMuint16 repr_id = MVM_serialization_read_int(tc, reader);
-            MVMuint16 slot = MVM_serialization_read_int(tc, reader);
-            repr_data->unbox_slots[repr_id] = slot;
+            MVMint64 repr_id = MVM_serialization_read_int(tc, reader);
+            MVMint64 slot = MVM_serialization_read_int(tc, reader);
+            MVMSTable *flattened_st = repr_data->flattened_stables[slot];
+            if (flattened_st && flattened_st->REPR->ID == repr_id) {
+                if (repr_data->unbox_slots == NULL)
+                    repr_data->unbox_slots = allocate_unbox_slots();
+                repr_data->unbox_slots[repr_id] = slot;
+            }
+            else if ((repr_id != 0 || slot != 0) && refused_unbox_slot < 0) {
+                refused_unbox_repr_id = repr_id;
+                refused_unbox_slot    = slot;
+            }
         }
-    } else {
-        repr_data->unbox_slots = NULL;
     }
 
     num_classes = (MVMuint16)MVM_serialization_read_int(tc, reader);
@@ -1388,6 +1423,41 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
 
     /* That was the last read. */
     MVM_gc_root_temp_pop_n(tc, num_rooted_values);
+
+    /* The checks that need the tables. A box slot is the slot of a flattened
+     * attribute, and a delegate slot the slot of one that is not: the
+     * functions that use them read the attribute as the one or the other
+     * without asking. */
+    if (refused_unbox_slot >= 0) {
+        free_repr_data(repr_data);
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: P6opaque's unbox slot %"PRId64" holds no attribute of REPR id %"PRId64".",
+            refused_unbox_slot, refused_unbox_repr_id);
+    }
+    {
+        const MVMint16 box_slots[4] = { repr_data->unbox_int_slot, repr_data->unbox_uint_slot,
+                                        repr_data->unbox_num_slot, repr_data->unbox_str_slot };
+        const char * const box_slot_kinds[4] = { "int box", "uint box", "num box", "str box" };
+        const MVMint16 delegate_slots[2] = { repr_data->pos_del_slot, repr_data->ass_del_slot };
+        const char * const delegate_slot_kinds[2] = { "positional delegate", "associative delegate" };
+        MVMuint32 kind_index;
+        for (kind_index = 0; kind_index < 4; kind_index++) {
+            if (box_slots[kind_index] >= 0 && !repr_data->flattened_stables[box_slots[kind_index]]) {
+                free_repr_data(repr_data);
+                MVM_exception_throw_adhoc(tc,
+                    "Serialization error: P6opaque's %s slot %d is not a flattened attribute.",
+                    box_slot_kinds[kind_index], box_slots[kind_index]);
+            }
+        }
+        for (kind_index = 0; kind_index < 2; kind_index++) {
+            if (delegate_slots[kind_index] >= 0 && repr_data->flattened_stables[delegate_slots[kind_index]]) {
+                free_repr_data(repr_data);
+                MVM_exception_throw_adhoc(tc,
+                    "Serialization error: P6opaque's %s slot %d is a flattened attribute.",
+                    delegate_slot_kinds[kind_index], delegate_slots[kind_index]);
+            }
+        }
+    }
 
     /* Re-calculate the remaining info, which is platform specific or
      * derived information. */
