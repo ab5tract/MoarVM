@@ -24,6 +24,8 @@ const expectEqual = std.testing.expectEqual;
 const Object = c.MVMObject;
 const ReprData = c.MVMP6opaqueREPRData;
 
+const GrowBuffer = @import("serialization_support.zig").GrowBuffer;
+
 const childRun = int_test.childRun;
 const childPrint = int_test.childPrint;
 
@@ -84,9 +86,15 @@ fn reportLiveBytesGrowth() void {
 const Kind = enum { object, int8, int64, num64, str, bigint, native_call };
 
 /// The types of the flattened kinds. One set per test, so that two classes
-/// of a test flatten the same STables.
+/// of a test flatten the same STables. They are types of the test's own
+/// and not the VM's (BOOTInt, ...), which belong to the VM's serialization
+/// context: a row that names one of these needs no other context than the
+/// one it is written to.
 const Types = struct {
     int8: *Object,
+    int64: *Object,
+    num64: *Object,
+    str: *Object,
     bigint: *Object,
     native_call: *Object,
 
@@ -101,6 +109,9 @@ const Types = struct {
         c.MVM_repr_compose(tc, int8, info);
         return .{
             .int8 = int8,
+            .int64 = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int).*.type_object_for.?(tc, null),
+            .num64 = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6num).*.type_object_for.?(tc, null),
+            .str = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6str).*.type_object_for.?(tc, null),
             .bigint = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6bigint).*.type_object_for.?(tc, null),
             .native_call = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_MVMNativeCall).*.type_object_for.?(tc, null),
         };
@@ -108,14 +119,13 @@ const Types = struct {
 
     /// The type an attribute of `kind` is declared with; none for a
     /// reference.
-    fn of(types: *const Types, tc: *c.MVMThreadContext, kind: Kind) ?*Object {
-        const boot_types = &tc.instance.*.boot_types;
+    fn of(types: *const Types, kind: Kind) ?*Object {
         return switch (kind) {
             .object => null,
             .int8 => types.int8,
-            .int64 => boot_types.BOOTInt,
-            .num64 => boot_types.BOOTNum,
-            .str => boot_types.BOOTStr,
+            .int64 => types.int64,
+            .num64 => types.num64,
+            .str => types.str,
             .bigint => types.bigint,
             .native_call => types.native_call,
         };
@@ -156,7 +166,7 @@ fn attributeInfo(tc: *c.MVMThreadContext, types: *const Types, attribute: Attrib
     const boot_types = &tc.instance.*.boot_types;
     const attribute_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
     c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.name, @ptrCast(vmString(tc, attribute.name)));
-    if (types.of(tc, attribute.kind)) |attribute_type| c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.type, attribute_type);
+    if (types.of(attribute.kind)) |attribute_type| c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.type, attribute_type);
     const flag = c.MVM_repr_box_int(tc, boot_types.BOOTInt, 1);
     if (attribute.box_target) c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.box_target, flag);
     if (attribute.positional_delegate) c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.positional_delegate, flag);
@@ -493,23 +503,15 @@ test "is_attribute_initialized: 1 for a flattened attribute, the pointer for a r
 
 // ---- compose: checks first, then allocates -----------------------------------------
 
-test "compose fills the REPR data of a child class with every kind of attribute" {
-    // What compose leaves for a type of two classes, table by table. It
-    // holds before and after compose was made to check the whole protocol
-    // before it allocates (rows 4 and 5 of the P6opaque table), and is
-    // here to hold that rewrite to what the function did.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+/// A type `Composed` of two classes, with every kind of attribute.
+const EveryKind = struct { composed_type: *Object, parent_key: *Object, child_key: *Object };
 
-    const types = Types.make(tc);
+fn composeEveryKind(tc: *c.MVMThreadContext, types: *const Types) EveryKind {
     const parent_key = newOpaqueType(tc, "ParentKey");
     const child_key = newOpaqueType(tc, "ChildKey");
     const composed_type = newOpaqueType(tc, "Composed");
     // Most derived first; the layout starts with the last class.
-    c.MVM_repr_compose(tc, composed_type, composeProtocol(tc, &types, &.{
+    c.MVM_repr_compose(tc, composed_type, composeProtocol(tc, types, &.{
         .{ .key = child_key, .parent_count = 2, .attributes = &.{
             .{ .name = "$!big", .kind = .bigint, .box_target = true },
             .{ .name = "$!narrow", .kind = .int8 },
@@ -522,6 +524,25 @@ test "compose fills the REPR data of a child class with every kind of attribute"
             .{ .name = "$!ratio", .kind = .num64, .box_target = true },
         } },
     }));
+    return .{ .composed_type = composed_type, .parent_key = parent_key, .child_key = child_key };
+}
+
+test "compose fills the REPR data of a child class with every kind of attribute" {
+    // What compose leaves for a type of two classes, table by table. It
+    // holds before and after compose was made to check the whole protocol
+    // before it allocates (rows 4 and 5 of the P6opaque table), and is
+    // here to hold that rewrite to what the function did.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const types = Types.make(tc);
+    const every_kind = composeEveryKind(tc, &types);
+    const parent_key = every_kind.parent_key;
+    const child_key = every_kind.child_key;
+    const composed_type = every_kind.composed_type;
     const st: *c.MVMSTable = composed_type.st;
     const repr_data = reprDataOf(st).?;
 
@@ -532,8 +553,7 @@ test "compose fills the REPR data of a child class with every kind of attribute"
     // byte and its hash.
     try std.testing.expectEqualSlices(u16, &.{ 8, 16, 24, 32, 40, 48, 56 }, repr_data.attribute_offsets[0..7]);
     try expectEqual(@as(u32, @sizeOf(c.MVMObject) + 64), st.size);
-    const boot_types = &tc.instance.*.boot_types;
-    const expected_flattened = [_]?*c.MVMSTable{ null, boot_types.BOOTStr.*.st, boot_types.BOOTInt.*.st, boot_types.BOOTNum.*.st, types.bigint.st, types.int8.st, null };
+    const expected_flattened = [_]?*c.MVMSTable{ null, types.str.st, types.int64.st, types.num64.st, types.bigint.st, types.int8.st, null };
     for (expected_flattened, 0..) |expected_st, slot| try expectEqual(@intFromPtr(expected_st), @intFromPtr(repr_data.flattened_stables[slot]));
     try expectEqual(@as(u16, 2), repr_data.gc_obj_mark_offsets_count);
     try std.testing.expectEqualSlices(u16, &.{ 8, 56 }, repr_data.gc_obj_mark_offsets[0..2]);
@@ -629,6 +649,320 @@ test "a compose that something it calls makes throw leaves no block behind" {
 
     const result = try childRun(composeWithFaultyLastNameInChild, .{ tc, 8000 });
     try result.expectThrew("This representation (VMArray) cannot unbox to a native string (for type BOOTArray)");
+    try result.expectHas("state: no REPR data\n");
+    if (liveAllocatedBytes() == null) return error.SkipZigTest;
+    try result.expectHas("blocks left: about 0 KiB");
+}
+
+// ---- rows of serialized REPR data --------------------------------------------------
+
+/// The version of the serialization format that the rows are written in
+/// (CURRENT_VERSION of serialization.c). From 24 on a row has the slot of
+/// the unsigned box.
+const row_version = 24;
+
+/// A serialization context, a string heap and a writer over them, set up
+/// as `MVM_serialization_serialize` sets its writer up, so that a test can
+/// write a row of REPR data: with P6opaque's `serialize_repr_data`, or
+/// number by number with `writeRow`. The writer puts every STable and
+/// object it is given a reference to into the context, where a `RowReader`
+/// finds them.
+const RowWriter = struct {
+    sc: *c.MVMSerializationContext,
+    grow: GrowBuffer,
+
+    fn init(row_writer: *RowWriter, tc: *c.MVMThreadContext) void {
+        const boot_types = &tc.instance.*.boot_types;
+        row_writer.sc = @ptrCast(@alignCast(c.MVM_sc_create(tc, vmString(tc, "p6opaque-test-rows"))));
+        c.MVM_sc_set_description(tc, row_writer.sc, vmString(tc, "test rows"));
+        row_writer.grow.init();
+        const writer = &row_writer.grow.writer;
+        writer.root.version = row_version;
+        writer.root.sc = row_writer.sc;
+        writer.root.string_heap = c.MVM_repr_alloc_init(tc, boot_types.BOOTStrArray);
+        // Entry 0 of a heap is the null string.
+        c.MVM_repr_push_s(tc, writer.root.string_heap, null);
+        writer.seen_strings = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    }
+    fn deinit(row_writer: *RowWriter) void {
+        row_writer.grow.deinit();
+    }
+    /// Puts `string` into the heap, as the writer does for a string it
+    /// has not seen. The writer's own way to note the heap index boxes it
+    /// in the type of the running frame's language, and a test has no
+    /// frame; with the string noted here, the writer only looks it up.
+    fn noteString(row_writer: *RowWriter, tc: *c.MVMThreadContext, string: *c.MVMString) void {
+        const writer = &row_writer.grow.writer;
+        if (c.MVM_repr_exists_key(tc, writer.seen_strings, string) != 0) return;
+        const heap_index: i64 = @intCast(c.MVM_repr_elems(tc, writer.root.string_heap));
+        c.MVM_repr_bind_pos_s(tc, writer.root.string_heap, heap_index, string);
+        c.MVM_repr_bind_key_o(tc, writer.seen_strings, string, c.MVM_repr_box_int(tc, tc.instance.*.boot_types.BOOTInt, heap_index));
+    }
+    /// Notes every attribute name of a composed type, for a call of
+    /// `serialize_repr_data`.
+    fn noteNamesOf(row_writer: *RowWriter, tc: *c.MVMThreadContext, repr_data: *const ReprData) void {
+        var entry: [*]const c.MVMP6opaqueNameMap = repr_data.name_to_index_mapping;
+        while (entry[0].class_key != null) : (entry += 1) {
+            for (0..entry[0].num_attrs) |name_index| row_writer.noteString(tc, entry[0].names[name_index]);
+        }
+    }
+    fn written(row_writer: *const RowWriter) []u8 {
+        return row_writer.grow.written();
+    }
+};
+
+/// A reader over the bytes of a row, with the context and the string heap
+/// of the `RowWriter` that wrote it. The reader itself is a block of the
+/// VM's allocator, because a read that fails frees it. Not movable once
+/// `init` has pointed the reader at this structure's fields.
+const RowReader = struct {
+    read_buffer: [*c]u8,
+    read_offset: c.MVMint32,
+    read_end: [*c]u8,
+    reader: *c.MVMSerializationReader,
+
+    fn init(row_reader: *RowReader, row_writer: *const RowWriter, bytes: []u8) void {
+        row_reader.read_buffer = bytes.ptr;
+        row_reader.read_offset = 0;
+        row_reader.read_end = bytes.ptr + bytes.len;
+        row_reader.reader = @ptrCast(@alignCast(c.MVM_calloc(1, @sizeOf(c.MVMSerializationReader))));
+        row_reader.reader.root.version = row_version;
+        row_reader.reader.root.sc = row_writer.sc;
+        row_reader.reader.root.string_heap = row_writer.grow.writer.root.string_heap;
+        row_reader.reader.cur_read_buffer = &row_reader.read_buffer;
+        row_reader.reader.cur_read_offset = &row_reader.read_offset;
+        row_reader.reader.cur_read_end = &row_reader.read_end;
+    }
+};
+
+/// An STable of P6opaque with no REPR data, as the reader gives one to
+/// `deserialize_repr_data`, with the size its stub read.
+fn unreadStable(tc: *c.MVMThreadContext, size: u32) c.MVMSTable {
+    var st = std.mem.zeroes(c.MVMSTable);
+    st.REPR = opaqueOps(tc);
+    st.size = size;
+    return st;
+}
+
+/// One attribute of a hand-written row.
+const RowAttribute = struct {
+    /// The type flattened into the slot; none for a reference.
+    flattened: ?*Object = null,
+    /// The value to auto-vivify the attribute with, written when the row
+    /// has the list of them.
+    auto_viv: ?*Object = null,
+};
+
+/// One name of a class of a hand-written row.
+const RowName = struct { name: [*:0]const u8 = "$!attribute", slot: i64 };
+
+/// One class of a hand-written row's name map.
+const RowClass = struct {
+    key: ?*Object,
+    names: []const RowName = &.{},
+    /// The count written before the names; that of `names` when null.
+    written_name_count: ?i64 = null,
+};
+
+/// One pair of a row's list of box targets by REPR.
+const UnboxPair = struct { repr_id: i64, slot: i64 };
+
+/// A row of P6opaque REPR data, number by number as `serialize_repr_data`
+/// writes it, so that a test can write what that function never would.
+const ReprDataRow = struct {
+    attributes: []const RowAttribute = &.{},
+    /// The count the row starts with; that of `attributes` when null.
+    written_attribute_count: ?i64 = null,
+    mi: i64 = 0,
+    with_auto_viv_values: bool = false,
+    unbox_int_slot: i64 = -1,
+    unbox_uint_slot: i64 = -1,
+    unbox_num_slot: i64 = -1,
+    unbox_str_slot: i64 = -1,
+    /// The pairs of the list of box targets by REPR, before the pairs
+    /// (0,0) that fill the list up to one pair for each attribute, as the
+    /// writer fills it. When null the row says that it has no list.
+    unbox_pairs: ?[]const UnboxPair = null,
+    classes: []const RowClass = &.{},
+    /// The count written before the classes; that of `classes` when null.
+    written_class_count: ?i64 = null,
+    positional_delegate_slot: i64 = -1,
+    associative_delegate_slot: i64 = -1,
+};
+
+fn writeRow(tc: *c.MVMThreadContext, row_writer: *RowWriter, row: ReprDataRow) void {
+    const writer = &row_writer.grow.writer;
+    c.MVM_serialization_write_int(tc, writer, row.written_attribute_count orelse @as(i64, @intCast(row.attributes.len)));
+    for (row.attributes) |attribute| {
+        c.MVM_serialization_write_int(tc, writer, @intFromBool(attribute.flattened != null));
+        if (attribute.flattened) |flattened_type| c.MVM_serialization_write_stable_ref(tc, writer, flattened_type.st);
+    }
+    c.MVM_serialization_write_int(tc, writer, row.mi);
+    c.MVM_serialization_write_int(tc, writer, @intFromBool(row.with_auto_viv_values));
+    if (row.with_auto_viv_values) {
+        for (row.attributes) |attribute| c.MVM_serialization_write_ref(tc, writer, attribute.auto_viv);
+    }
+    c.MVM_serialization_write_int(tc, writer, row.unbox_int_slot);
+    c.MVM_serialization_write_int(tc, writer, row.unbox_uint_slot);
+    c.MVM_serialization_write_int(tc, writer, row.unbox_num_slot);
+    c.MVM_serialization_write_int(tc, writer, row.unbox_str_slot);
+    if (row.unbox_pairs) |unbox_pairs| {
+        c.MVM_serialization_write_int(tc, writer, 1);
+        for (unbox_pairs) |unbox_pair| {
+            c.MVM_serialization_write_int(tc, writer, unbox_pair.repr_id);
+            c.MVM_serialization_write_int(tc, writer, unbox_pair.slot);
+        }
+        for (unbox_pairs.len..@max(unbox_pairs.len, row.attributes.len)) |_| {
+            c.MVM_serialization_write_int(tc, writer, 0);
+            c.MVM_serialization_write_int(tc, writer, 0);
+        }
+    } else {
+        c.MVM_serialization_write_int(tc, writer, 0);
+    }
+    c.MVM_serialization_write_int(tc, writer, row.written_class_count orelse @as(i64, @intCast(row.classes.len)));
+    for (row.classes) |class| {
+        c.MVM_serialization_write_ref(tc, writer, class.key);
+        c.MVM_serialization_write_int(tc, writer, class.written_name_count orelse @as(i64, @intCast(class.names.len)));
+        for (class.names) |row_name| {
+            const name = vmString(tc, row_name.name);
+            row_writer.noteString(tc, name);
+            c.MVM_serialization_write_str(tc, writer, name);
+            c.MVM_serialization_write_int(tc, writer, row_name.slot);
+        }
+    }
+    c.MVM_serialization_write_int(tc, writer, row.positional_delegate_slot);
+    c.MVM_serialization_write_int(tc, writer, row.associative_delegate_slot);
+}
+
+/// That `read` is the REPR data `composed` is, table by table, for a row
+/// that `serialize_repr_data` wrote of `composed`. The references are the
+/// same objects, but for an auto-vivification value, which a row holds a
+/// copy of.
+fn expectSameReprData(tc: *c.MVMThreadContext, composed: *const ReprData, read: *const ReprData) !void {
+    const attribute_count: usize = composed.num_attributes;
+    try expectEqual(composed.num_attributes, read.num_attributes);
+    try expectEqual(composed.mi, read.mi);
+    try std.testing.expectEqualSlices(u16, composed.attribute_offsets[0..attribute_count], read.attribute_offsets[0..attribute_count]);
+    for (0..attribute_count) |slot| {
+        try expectEqual(@intFromPtr(composed.flattened_stables[slot]), @intFromPtr(read.flattened_stables[slot]));
+        const composed_value: ?*Object = composed.auto_viv_values[slot];
+        const read_value: ?*Object = read.auto_viv_values[slot];
+        try expectEqual(composed_value == null, read_value == null);
+        if (read_value) |value| try expectEqual(@intFromPtr(composed_value.?.st), @intFromPtr(value.st));
+    }
+    try expectEqual(composed.gc_obj_mark_offsets_count, read.gc_obj_mark_offsets_count);
+    try std.testing.expectEqualSlices(u16, composed.gc_obj_mark_offsets[0..composed.gc_obj_mark_offsets_count], read.gc_obj_mark_offsets[0..read.gc_obj_mark_offsets_count]);
+    try expectEqual(composed.unbox_int_slot, read.unbox_int_slot);
+    try expectEqual(composed.unbox_uint_slot, read.unbox_uint_slot);
+    try expectEqual(composed.unbox_num_slot, read.unbox_num_slot);
+    try expectEqual(composed.unbox_str_slot, read.unbox_str_slot);
+    try expectEqual(composed.pos_del_slot, read.pos_del_slot);
+    try expectEqual(composed.ass_del_slot, read.ass_del_slot);
+    try expectEqual(composed.unbox_slots == null, read.unbox_slots == null);
+    if (composed.unbox_slots != null) {
+        // Not REPR id 0: the pairs (0,0) that fill a row's list are read
+        // as "REPR 0 unboxes from slot 0" (row 2 of the P6opaque table).
+        for (1..c.MVM_REPR_MAX_COUNT) |repr_id| try expectEqual(composed.unbox_slots[repr_id], read.unbox_slots[repr_id]);
+    }
+    var class_index: usize = 0;
+    while (composed.name_to_index_mapping[class_index].class_key != null) : (class_index += 1) {
+        const composed_entry = &composed.name_to_index_mapping[class_index];
+        const read_entry = &read.name_to_index_mapping[class_index];
+        try expectEqual(@intFromPtr(composed_entry.class_key), @intFromPtr(read_entry.class_key));
+        try expectEqual(composed_entry.num_attrs, read_entry.num_attrs);
+        try std.testing.expectEqualSlices(u16, composed_entry.slots[0..composed_entry.num_attrs], read_entry.slots[0..read_entry.num_attrs]);
+        for (0..composed_entry.num_attrs) |name_index| try expect(c.MVM_string_equal(tc, composed_entry.names[name_index], read_entry.names[name_index]) != 0);
+    }
+    try expect(read.name_to_index_mapping[class_index].class_key == null);
+    inline for (.{ "initialize_slots", "gc_mark_slots", "gc_cleanup_slots" }) |list_name| {
+        const composed_list: [*]const i16 = @field(composed, list_name);
+        const read_list: [*]const i16 = @field(read, list_name);
+        var list_index: usize = 0;
+        while (composed_list[list_index] != -1) : (list_index += 1) try expectEqual(composed_list[list_index], read_list[list_index]);
+        try expectEqual(@as(i16, -1), read_list[list_index]);
+    }
+    try expectEqual(composed.storage_spec.can_box, read.storage_spec.can_box);
+    try expectEqual(composed.storage_spec.inlineable, read.storage_spec.inlineable);
+}
+
+test "a row of REPR data is read into what compose made" {
+    // The reader reads a row twice, once to check it with nothing
+    // allocated and once into the REPR data (rows 4 and 5 of the P6opaque
+    // table). This holds what it makes to what the type was composed as,
+    // table by table, and that it leaves the read position at the row's
+    // end and no temporary root behind (the second pass roots the
+    // auto-vivification values it reads until the last read).
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const types = Types.make(tc);
+    const composed_st: *c.MVMSTable = composeEveryKind(tc, &types).composed_type.st;
+    var row_writer: RowWriter = undefined;
+    row_writer.init(tc);
+    defer row_writer.deinit();
+    row_writer.noteNamesOf(tc, reprDataOf(composed_st).?);
+    opaqueOps(tc).serialize_repr_data.?(tc, composed_st, &row_writer.grow.writer);
+
+    var read_st = unreadStable(tc, composed_st.size);
+    var row_reader: RowReader = undefined;
+    row_reader.init(&row_writer, row_writer.written());
+    defer c.MVM_free(row_reader.reader);
+    const temp_roots_before = tc.num_temproots;
+    opaqueOps(tc).deserialize_repr_data.?(tc, &read_st, row_reader.reader);
+    defer opaqueOps(tc).gc_free_repr_data.?(tc, &read_st);
+    try expectEqual(temp_roots_before, tc.num_temproots);
+    try expectEqual(row_writer.written().len, @as(usize, @intCast(row_reader.read_offset)));
+    try expectSameReprData(tc, reprDataOf(composed_st).?, reprDataOf(&read_st).?);
+}
+
+/// The STable a child reads a row into.
+var child_read_st: c.MVMSTable = undefined;
+
+/// In a child: the row of a type of one class with `attribute_count`
+/// reference attributes, without its last byte, read into an STable. The
+/// exit report prints what the STable holds and what the throw left
+/// allocated.
+fn readRowCutShortInChild(tc: *c.MVMThreadContext, attribute_count: usize) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const page_allocator = std.heap.page_allocator;
+    const attributes = page_allocator.alloc(RowAttribute, attribute_count) catch unreachable;
+    const names = page_allocator.alloc(RowName, attribute_count) catch unreachable;
+    for (attributes, names, 0..) |*attribute, *row_name, slot| {
+        attribute.* = .{};
+        row_name.* = .{ .slot = @intCast(slot) };
+    }
+    var row_writer: RowWriter = undefined;
+    row_writer.init(tc);
+    writeRow(tc, &row_writer, .{
+        .attributes = attributes,
+        .with_auto_viv_values = true,
+        .classes = &.{.{ .key = newOpaqueType(tc, "Key"), .names = names }},
+    });
+    const row = row_writer.written();
+    var row_reader: RowReader = undefined;
+    row_reader.init(&row_writer, row[0 .. row.len - 1]);
+    child_read_st = unreadStable(tc, @intCast(@sizeOf(c.MVMObject) + 8 + 8 * attribute_count));
+    watched_st = &child_read_st;
+    int_test.child_exit_report = &reportTypeAndLiveBytes;
+    live_bytes_before_call = liveAllocatedBytes();
+    opaqueOps(tc).deserialize_repr_data.?(tc, &child_read_st, row_reader.reader);
+}
+
+test "a row that ends before its last number leaves no block behind" {
+    // Row 4 of the P6opaque table and OB55's item: the reader allocated
+    // the REPR data and its tables as it went, and a read that threw
+    // (here the last one, past the row's end) left all of them allocated
+    // and referenced by nothing: about 200 KiB for a row of 8,000
+    // attributes.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const result = try childRun(readRowCutShortInChild, .{ tc, 8000 });
+    try result.expectThrew("Read past end of serialization data buffer");
     try result.expectHas("state: no REPR data\n");
     if (liveAllocatedBytes() == null) return error.SkipZigTest;
     try result.expectHas("blocks left: about 0 KiB");

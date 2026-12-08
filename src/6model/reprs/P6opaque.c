@@ -195,36 +195,6 @@ static void gc_mark_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMGCWorklist
     }
 }
 
-/* Marks the representation data in an STable.*/
-static void gc_free_repr_data(MVMThreadContext *tc, MVMSTable *st) {
-    MVMP6opaqueREPRData *repr_data = (MVMP6opaqueREPRData *)st->REPR_data;
-
-    /* May not have survived to composition. */
-    if (repr_data == NULL)
-        return;
-
-    if (repr_data->name_to_index_mapping) {
-        MVMP6opaqueNameMap *cur_map_entry = repr_data->name_to_index_mapping;
-        while (cur_map_entry->class_key != NULL) {
-            MVM_free(cur_map_entry->names);
-            MVM_free(cur_map_entry->slots);
-            cur_map_entry++;
-        }
-        MVM_free(repr_data->name_to_index_mapping);
-    }
-
-    MVM_free(repr_data->attribute_offsets);
-    MVM_free(repr_data->flattened_stables);
-    MVM_free(repr_data->auto_viv_values);
-    MVM_free(repr_data->unbox_slots);
-    MVM_free(repr_data->gc_obj_mark_offsets);
-    MVM_free(repr_data->initialize_slots);
-    MVM_free(repr_data->gc_mark_slots);
-    MVM_free(repr_data->gc_cleanup_slots);
-
-    MVM_free(st->REPR_data);
-}
-
 /* Frees the representation data.*/
 static void free_repr_data(MVMP6opaqueREPRData *repr_data) {
     if (repr_data->name_to_index_mapping) {
@@ -247,6 +217,13 @@ static void free_repr_data(MVMP6opaqueREPRData *repr_data) {
     MVM_free(repr_data->gc_cleanup_slots);
 
     MVM_free(repr_data);
+}
+
+/* Frees the representation data in an STable.*/
+static void gc_free_repr_data(MVMThreadContext *tc, MVMSTable *st) {
+    /* May not have survived to composition. */
+    if (st->REPR_data)
+        free_repr_data((MVMP6opaqueREPRData *)st->REPR_data);
 }
 
 /* Helper for complaining about attribute access errors. */
@@ -1184,14 +1161,75 @@ static void serialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializ
     MVM_serialization_write_int(tc, writer, repr_data->ass_del_slot);
 }
 
-/* Deserializes representation data. */
+/* Deserializes representation data.
+ *
+ * The row is read twice. The first pass allocates nothing. It makes every
+ * call that can throw (the reads, which may run past the row's end or meet a
+ * reference that cannot be resolved, and the get_storage_spec of the
+ * flattened types) and every check. The second pass allocates the REPR data
+ * and reads the row into it. It makes the reads of the first pass again on
+ * the same bytes, so what the first resolved it finds resolved, and nothing
+ * throws while the block belongs to nothing that would free it. */
 static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {
-    MVMuint16 i, num_classes;
-    MVMuint32 j;
+    const MVMint32 row_start = *(reader->cur_read_offset);
+    MVMuint16 i, num_attributes, num_classes;
+    MVMuint32 j, num_rooted_values;
     MVMuint64 cur_offset;
     MVMint16 cur_initialize_slot, cur_gc_mark_slot, cur_gc_cleanup_slot;
+    MVMP6opaqueREPRData *repr_data;
 
-    MVMP6opaqueREPRData *repr_data = MVM_calloc(1, sizeof(MVMP6opaqueREPRData));
+    /* First pass. */
+    num_attributes = (MVMuint16)MVM_serialization_read_int(tc, reader);
+    for (i = 0; i < num_attributes; i++) {
+        if (MVM_serialization_read_int(tc, reader)) {
+            MVMSTable *flattened_st = MVM_serialization_read_stable_ref(tc, reader);
+            const MVMStorageSpec *spec = flattened_st->REPR->get_storage_spec(tc, flattened_st);
+            if (spec->align == 0)
+                MVM_exception_throw_adhoc(tc, "Serialization error: Storage Spec of P6opaque must not have align set to 0.");
+        }
+    }
+
+    MVM_serialization_read_int(tc, reader); /* mi */
+
+    if (MVM_serialization_read_int(tc, reader))
+        for (i = 0; i < num_attributes; i++)
+            MVM_serialization_read_ref(tc, reader);
+
+    MVM_serialization_read_int(tc, reader); /* unbox_int_slot */
+    if (reader->root.version >= 24)
+        MVM_serialization_read_int(tc, reader); /* unbox_uint_slot */
+    MVM_serialization_read_int(tc, reader); /* unbox_num_slot */
+    MVM_serialization_read_int(tc, reader); /* unbox_str_slot */
+
+    if (MVM_serialization_read_int(tc, reader)) {
+        for (i = 0; i < num_attributes; i++) {
+            MVMuint16 repr_id = MVM_serialization_read_int(tc, reader);
+            MVMuint16 slot = MVM_serialization_read_int(tc, reader);
+            if (slot > num_attributes)
+                MVM_exception_throw_adhoc(tc, "Serialization error: P6opaque's unbox slot out of range (slot %d > %d attributes).", slot, num_attributes);
+            if (repr_id >= MVM_REPR_MAX_COUNT)
+                MVM_exception_throw_adhoc(tc, "Serialization error: P6opaque's unbox slot repr id out of range (repr id %d >= %d).", repr_id, MVM_REPR_MAX_COUNT);
+        }
+    }
+
+    num_classes = (MVMuint16)MVM_serialization_read_int(tc, reader);
+    for (i = 0; i < num_classes; i++) {
+        MVMuint32 num_attrs;
+        MVM_serialization_read_ref(tc, reader); /* class_key */
+        num_attrs = MVM_serialization_read_int(tc, reader);
+        for (j = 0; j < num_attrs; j++) {
+            MVM_serialization_read_str(tc, reader); /* name */
+            MVM_serialization_read_int(tc, reader); /* slot */
+        }
+    }
+
+    MVM_serialization_read_int(tc, reader); /* pos_del_slot */
+    MVM_serialization_read_int(tc, reader); /* ass_del_slot */
+
+    /* Second pass, from the row's start. */
+    *(reader->cur_read_offset) = row_start;
+
+    repr_data = MVM_calloc(1, sizeof(MVMP6opaqueREPRData));
 
     repr_data->num_attributes = (MVMuint16)MVM_serialization_read_int(tc, reader);
 
@@ -1208,10 +1246,23 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
 
     repr_data->mi = MVM_serialization_read_int(tc, reader);
 
+    num_rooted_values = 0;
     if (MVM_serialization_read_int(tc, reader)) {
         repr_data->auto_viv_values = (MVMObject **)MVM_malloc(P6OMAX(repr_data->num_attributes, 1) * sizeof(MVMObject *));
-        for (i = 0; i < repr_data->num_attributes; i++)
+        for (i = 0; i < repr_data->num_attributes; i++) {
             MVM_ASSIGN_REF(tc, &(st->header), repr_data->auto_viv_values[i], MVM_serialization_read_ref(tc, reader));
+            /* A value that was written inline (the empty list or hash of an
+             * nqp @ or % attribute) is an object this read made. Until the
+             * REPR data is installed only this block refers to it, and the
+             * collector does not know the block. A later read of the row may
+             * block, on the mutex of a context that another thread is
+             * reading, and a collection that runs meanwhile must find the
+             * value. */
+            if (repr_data->auto_viv_values[i]) {
+                MVM_gc_root_temp_push(tc, (MVMCollectable **)&repr_data->auto_viv_values[i]);
+                num_rooted_values++;
+            }
+        }
     } else {
         repr_data->auto_viv_values = NULL;
     }
@@ -1229,17 +1280,7 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
         for (i = 0; i < repr_data->num_attributes; i++) {
             MVMuint16 repr_id = MVM_serialization_read_int(tc, reader);
             MVMuint16 slot = MVM_serialization_read_int(tc, reader);
-            if (slot > repr_data->num_attributes) {
-                MVMuint16 num_attributes = repr_data->num_attributes;
-                free_repr_data(repr_data);
-                MVM_exception_throw_adhoc(tc, "Serialization error: P6opaque's unbox slot out of range (slot %d > %d attributes).", slot, num_attributes);
-            }
-            if (repr_id < MVM_REPR_MAX_COUNT)
-                repr_data->unbox_slots[repr_id] = slot;
-            else {
-                free_repr_data(repr_data);
-                MVM_exception_throw_adhoc(tc, "Serialization error: P6opaque's unbox slot repr id out of range (repr id %d >= %d).", repr_id, MVM_REPR_MAX_COUNT);
-            }
+            repr_data->unbox_slots[repr_id] = slot;
         }
     } else {
         repr_data->unbox_slots = NULL;
@@ -1271,6 +1312,9 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
 
     repr_data->pos_del_slot = (MVMint16)MVM_serialization_read_int(tc, reader);
     repr_data->ass_del_slot = (MVMint16)MVM_serialization_read_int(tc, reader);
+
+    /* That was the last read. */
+    MVM_gc_root_temp_pop_n(tc, num_rooted_values);
 
     /* Re-calculate the remaining info, which is platform specific or
      * derived information. */
@@ -1309,11 +1353,7 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
             if (cur_st->REPR->gc_cleanup)
                 repr_data->gc_cleanup_slots[cur_gc_cleanup_slot++] = i;
 
-            if (spec->align == 0) {
-                free_repr_data(repr_data);
-                MVM_exception_throw_adhoc(tc, "Serialization error: Storage Spec of P6opaque must not have align set to 0.");
-            }
-
+            /* The first pass refused an alignment of 0. */
             align_to(&cur_offset, spec->align);
 
             repr_data->attribute_offsets[i] = cur_offset;
