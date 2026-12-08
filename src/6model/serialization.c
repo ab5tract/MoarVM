@@ -2718,11 +2718,15 @@ static MVMint32 repossessed_layout_differs(MVMThreadContext *tc, MVMSTable *st, 
  * nulls; nothing else looks at the array's size.
  *
  * What remains. The stores and the reader's loads are plain ones, which the
- * C memory model lets a compiler reorder; only atomics on both sides close
- * that. While a load is in flight a reader can get a wrong answer, once: with
- * the old length and a longer new array it misses a type that the row put
- * behind the old length, and a type that is a C null (the reader does not
- * test for one) equals a null of the tail. The array is sized from the
+ * C memory model lets a compiler reorder, and which a CPU with weak ordering
+ * reorders by itself; only atomics on both sides close that. While a load is
+ * in flight a reader can get a wrong answer, once: with the old length and a
+ * longer new array it misses a type that the row put behind the old length,
+ * and a type that is a C null (the reader does not test for one) equals a
+ * null of the tail. When that reader is the specialiser the answer is not
+ * lost after the one read: optimize_istype folds it into a constant of the
+ * specialised code (settypecache has the same race with it). The array is
+ * sized from the
  * length the STable holds at this exchange: a reader whose length is older
  * than that (a settypecache or another exchange came in between) is not
  * covered. And the old array lives until the second STable is collected. */
