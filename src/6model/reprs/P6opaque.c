@@ -1324,14 +1324,17 @@ static void allocate_replaced_body(MVMThreadContext *tc, MVMObject *obj, MVMSTab
     MVMP6opaqueBody *body = (MVMP6opaqueBody *)OBJECT_BODY(obj);
     void            *old  = body->replaced ? body->replaced : body;
 
-    /* Allocate new memory. */
+    /* Allocate new memory. The size of what the object holds now is the
+     * size it was allocated with while its body is its own block, which a
+     * change of its STable does not change; a replaced body has the size of
+     * the object's type. */
     size_t  new_size = new_type->size - sizeof(MVMObject);
-    size_t  old_size = STABLE(obj)->size - sizeof(MVMObject);
+    size_t  old_size = (body->replaced ? STABLE(obj)->size : obj->header.size) - sizeof(MVMObject);
     void   *new      = MVM_calloc(1, new_size);
 
-    /* Copy existing to new.
+    /* Copy existing to new, no more than the one holds and the other takes.
      * XXX Need more care here, as may have to re-barrier pointers. */
-    memcpy(new, old, old_size);
+    memcpy(new, old, old_size < new_size ? old_size : new_size);
 
     /* Pointer switch, taking care of existing body issues. */
     if (body->replaced) {
