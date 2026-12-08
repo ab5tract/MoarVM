@@ -3200,6 +3200,16 @@ static void leave_reader(MVMThreadContext *tc, MVMSerializationReaderEntry *entr
  * entry a demand of an STable cleared; and the context's mutex is released.
  * The reader's current object is cleared: none is being read any more.
  *
+ * The working count and the read position are stored as the values the
+ * entry found, not counted back. A demand makes its entry with the context's
+ * mutex held, and no other demand changes them while it runs. The entry of
+ * MVM_serialization_deserialize holds no mutex: a demand of the same context
+ * that another thread makes while the load runs can have its increment of
+ * the working count, and its read position, overwritten here, and its own
+ * decrement then wraps the count. That is part of the reader's lack of a
+ * lock during a load, which was there before this function; a demand on
+ * another thread during a load is not supported.
+ *
  * What this does not do: a reader that a throw of another function than
  * fail_deserialize's leaves stays with its context and goes on reading at
  * the next demand, and what was being read when the exception came stays as
