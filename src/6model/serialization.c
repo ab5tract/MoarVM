@@ -3014,9 +3014,10 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
         exchange_with_read_aside_stable(tc, st, read_aside_st);
         MVM_gc_root_temp_pop(tc);
     }
-    /* Call post deserialize handlerse. */
-    else if (flags & STABLE_HAS_CONTAINER_SPEC && st->container_spec->post_deserialize)
+    else if (flags & STABLE_HAS_CONTAINER_SPEC && st->container_spec->post_deserialize) {
+        /* Any other STable: call the post deserialize handler in place. */
         st->container_spec->post_deserialize(tc, st);
+    }
 
     /* Restore original read positions. */
     reader->stables_data_offset = orig_stables_data_offset;
