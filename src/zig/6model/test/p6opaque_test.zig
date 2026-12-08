@@ -1432,3 +1432,49 @@ test "change_type refuses a type that is not composed" {
     try result.expectThrew("P6opaque: must compose Mixin before using change_type");
     try result.expectHas("object: type as before, body as before\n");
 }
+
+/// In a child: an object of a type with a big integer attribute `$!held`,
+/// bound to 2^40, is changed to a mixin type that adds a class with a big
+/// integer attribute `$!added`. Prints what the two read as.
+fn changeTypeAddingBigIntegerInChild(tc: *c.MVMThreadContext) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const types = Types.make(tc);
+    const shared_key = newOpaqueType(tc, "Shared");
+    const added_key = newOpaqueType(tc, "Added");
+    const shared_attributes: []const Attribute = &.{.{ .name = "$!held", .kind = .bigint }};
+    const base_type = newOpaqueType(tc, "Base");
+    c.MVM_repr_compose(tc, base_type, composeProtocol(tc, &types, &.{.{ .key = shared_key, .attributes = shared_attributes }}));
+    const mixin_type = newMixinType(tc, "Mixin");
+    c.MVM_repr_compose(tc, mixin_type, composeProtocol(tc, &types, &.{
+        .{ .key = added_key, .attributes = &.{.{ .name = "$!added", .kind = .bigint }} },
+        .{ .key = shared_key, .attributes = shared_attributes },
+    }));
+    const object: *Object = c.MVM_repr_alloc_init(tc, base_type);
+    const base_st: *c.MVMSTable = base_type.st;
+    base_st.REPR.*.attr_funcs.bind_attribute.?(tc, base_st, object, bodyOf(object), shared_key, vmString(tc, "$!held"), c.MVM_NO_HINT, .{ .i64 = 1 << 40 }, c.MVM_reg_int64);
+    base_st.REPR.*.change_type.?(tc, object, mixin_type);
+
+    const mixin_st: *c.MVMSTable = object.st;
+    var value: c.MVMRegister = undefined;
+    mixin_st.REPR.*.attr_funcs.get_attribute.?(tc, mixin_st, object, bodyOf(object), added_key, vmString(tc, "$!added"), c.MVM_NO_HINT, &value, c.MVM_reg_int64);
+    childPrint("$!added: {d}\n", .{value.i64});
+    mixin_st.REPR.*.attr_funcs.get_attribute.?(tc, mixin_st, object, bodyOf(object), shared_key, vmString(tc, "$!held"), c.MVM_NO_HINT, &value, c.MVM_reg_int64);
+    childPrint("$!held: 2^40 + {d}\n", .{value.i64 - (1 << 40)});
+}
+
+test "change_type initializes the flattened attributes the new type adds" {
+    // OB69: the body the object gets is zeroes where the new type adds
+    // attributes, and nothing ran their REPR's `initialize`. A big
+    // integer of all zeroes is one "with digits" whose digits are a null
+    // pointer: reading it was a segmentation fault. An object created of
+    // the mixin type reads 0. The attribute the object had keeps its
+    // value, which lies outside the body.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const result = try childRun(changeTypeAddingBigIntegerInChild, .{tc});
+    try result.expectReturned();
+    try result.expectHas("$!added: 0\n");
+    try result.expectHas("$!held: 2^40 + 0\n");
+}

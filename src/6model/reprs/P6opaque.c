@@ -1635,6 +1635,10 @@ static void change_type(MVMThreadContext *tc, MVMObject *obj, MVMObject *new_typ
     MVMP6opaqueREPRData *cur_repr_data = (MVMP6opaqueREPRData *)STABLE(obj)->REPR_data;
     MVMP6opaqueREPRData *new_repr_data = (MVMP6opaqueREPRData *)STABLE(new_type)->REPR_data;
     MVMP6opaqueNameMap *cur_map_entry, *new_map_entry;
+    MVMP6opaqueBody *body = (MVMP6opaqueBody *)OBJECT_BODY(obj);
+    size_t held_body_size, new_body_size;
+    void *data;
+    MVMint64 i;
 
     /* Ensure we don't have a type object. */
     if (!IS_CONCRETE(obj))
@@ -1679,9 +1683,29 @@ static void change_type(MVMThreadContext *tc, MVMObject *obj, MVMObject *new_typ
         new_map_entry++;
     }
 
-    /* Resize if needed. */
+    /* Resize if needed. The size of what the object holds is worked out as
+     * in allocate_replaced_body. */
+    held_body_size = (body->replaced ? STABLE(obj)->size : obj->header.size) - sizeof(MVMObject);
+    new_body_size  = held_body_size;
     if (STABLE(obj)->size != STABLE(new_type)->size) {
         allocate_replaced_body(tc, obj, STABLE(new_type));
+        new_body_size = STABLE(new_type)->size - sizeof(MVMObject);
+    }
+
+    /* The flattened attributes that the new type adds are zeroes now. Those
+     * whose REPR has an initialize get it, as they do in an object that is
+     * created of the new type: for a P6bigint, all zeroes is not the value
+     * 0 but a big integer without its digits. The attributes of the classes
+     * the two types share keep what they hold; they come first in both and
+     * have the same slots. */
+    data = MVM_p6opaque_real_data(tc, body);
+    for (i = 0; new_repr_data->initialize_slots[i] >= 0; i++) {
+        MVMint16  slot   = new_repr_data->initialize_slots[i];
+        MVMuint16 offset = new_repr_data->attribute_offsets[slot];
+        if ((slot >= cur_repr_data->num_attributes || offset >= held_body_size) && offset < new_body_size) {
+            MVMSTable *flattened_st = new_repr_data->flattened_stables[slot];
+            flattened_st->REPR->initialize(tc, flattened_st, obj, (char *)data + offset);
+        }
     }
 
     /* Finally, ready to switch over the STable. */
