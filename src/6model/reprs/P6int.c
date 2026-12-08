@@ -108,10 +108,11 @@ MVMint16 MVMP6int_is_unsigned(MVMSTable *st) {
     return ((MVMP6intREPRData *)st->REPR_data)->is_unsigned;
 }
 
-/* Frees the representation data of an STable and clears the pointer.
- * serialization.c calls this on an STable that is being repossessed and then
- * goes on with the STable (deserialize_stable); deserialize_repr_data fills
- * the block an STable has, so the pointer must not outlive the block. */
+/* Frees the representation data of an STable and clears the pointer. The
+ * collector calls this when it frees the STable (MVM_6model_stable_gc_free).
+ * A repossessed STable's REPR data is freed the same way: serialization.c
+ * moves it into a second STable (deserialize_stable) and leaves that one to
+ * the collector, so no STable that is in use goes on without its data. */
 static void gc_free_repr_data(MVMThreadContext *tc, MVMSTable *st) {
     MVM_free_null(st->REPR_data);
 }
@@ -129,12 +130,11 @@ static const MVMStorageSpec default_storage_spec = {
 /* Gets the storage specification for this representation. An STable without
  * REPR data answers with the default. An STable stubbed from serialized data
  * is not one: it has its REPR data, and so its own width, from the moment it
- * is stubbed (deserialize_stable_size). The ones that are left are an STable
- * that is being repossessed, from the free of its old REPR data until
- * deserialize_repr_data has run, and a stub whose serialized REPR data was
- * refused. REPR data always holds one of the supported widths (the new type's
- * 64, or what compose or the deserializer checked), and its spec is made from
- * that width. */
+ * is stubbed (deserialize_stable_size). The one that is left is a stub whose
+ * serialized REPR data was refused; a repossessed STable keeps its data while
+ * the row is read (deserialize_stable in serialization.c). REPR data always
+ * holds one of the supported widths (the new type's 64, or what compose or
+ * the deserializer checked), and its spec is made from that width. */
 static const MVMStorageSpec * get_storage_spec(MVMThreadContext *tc, MVMSTable *st) {
     MVMP6intREPRData *repr_data = (MVMP6intREPRData *)st->REPR_data;
     if (repr_data)
@@ -232,9 +232,10 @@ static void serialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializ
  *
  * An STable that was stubbed has REPR data already, read from these same
  * bytes by deserialize_stable_size, and it is filled in place: no second
- * block. An STable without REPR data gets a new block; that is a repossessed
- * STable, whose old data serialization.c has freed through
- * gc_free_repr_data. */
+ * block. An STable without REPR data gets a new block; that is the second
+ * STable that serialization.c reads the row of a repossessed STable into
+ * (deserialize_stable), which gives the block to the repossessed STable when
+ * the whole row has been read. */
 static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {
     MVMint64 bits        = MVM_serialization_read_int(tc, reader);
     MVMint64 is_unsigned = MVM_serialization_read_int(tc, reader);

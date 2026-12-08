@@ -2508,6 +2508,49 @@ static MVMObject *read_param_intern(MVMThreadContext *tc, MVMSerializationReader
     return params;
 }
 
+/* Gives a repossessed STable what its row held: the REPR data, the type check
+ * cache with its length, the boolification spec and the debug name that
+ * deserialize_stable read into a second STable. The second STable gets what
+ * the repossessed one held, and the collector frees it with that STable
+ * (MVM_6model_stable_gc_free), at a time when nothing reads it any more.
+ *
+ * Nothing in here allocates, so no collection of this thread runs between the
+ * stores and the collector never sees the STable with half of each. Another
+ * thread that reads the type check cache without a lock can still pair one
+ * cache's length with the other's array, as it can around settypecache. */
+static void exchange_with_read_aside_stable(MVMThreadContext *tc, MVMSTable *st, MVMSTable *read_aside_st) {
+    void                 *held_REPR_data               = st->REPR_data;
+    MVMObject           **held_type_check_cache        = st->type_check_cache;
+    MVMuint16             held_type_check_cache_length = st->type_check_cache_length;
+    MVMBoolificationSpec *held_boolification_spec      = st->boolification_spec;
+    char                 *held_debug_name              = st->debug_name;
+
+    st->REPR_data               = read_aside_st->REPR_data;
+    st->type_check_cache        = read_aside_st->type_check_cache;
+    st->type_check_cache_length = read_aside_st->type_check_cache_length;
+    st->boolification_spec      = read_aside_st->boolification_spec;
+    st->debug_name              = read_aside_st->debug_name;
+
+    read_aside_st->REPR_data               = held_REPR_data;
+    read_aside_st->type_check_cache        = held_type_check_cache;
+    read_aside_st->type_check_cache_length = held_type_check_cache_length;
+    read_aside_st->boolification_spec      = held_boolification_spec;
+    read_aside_st->debug_name              = held_debug_name;
+
+    /* A REPR that notes the STable it reads into as used (P6int, P6num,
+     * VMArray) noted the second one. */
+    if (read_aside_st->type_has_been_used)
+        MVM_6model_note_type_used(st);
+
+    /* What was read was stored with the second STable as the owner, and some
+     * REPRs store without a barrier: each STable now holds references the
+     * collector has not been told of. */
+    if (st->header.flags2 & MVM_CF_SECOND_GEN)
+        MVM_gc_write_barrier_hit(tc, &(st->header));
+    if (read_aside_st->header.flags2 & MVM_CF_SECOND_GEN)
+        MVM_gc_write_barrier_hit(tc, &(read_aside_st->header));
+}
+
 /* Deserializes a single STable, along with its REPR data. */
 static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *reader, MVMint32 i, MVMSTable *st) {
     /* Save last read positions. */
@@ -2524,20 +2567,31 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
     MVMuint8 flags;
     MVMuint8 mode;
 
+    /* A repossessed STable is in use while its row is read: reading the row
+     * can run code and collections, and can throw. Its REPR data, type check
+     * cache, boolification spec and debug name are therefore read into a
+     * second STable of the same REPR, and the two exchange them when all of
+     * them are there. Until then the repossessed STable holds what it held,
+     * whole; after a throw it still does, and the collector frees what was
+     * read with the second STable. Any other STable is read in place. */
+    MVMSTable *read_aside_st = NULL;
+    MVMSTable *read_into_st  = st;
+
     /* Set STable read position, and set current read buffer to the correct thing. */
     reader->stables_data_offset = read_int32(st_table_row, 4);
     reader->cur_read_buffer     = &(reader->root.stables_data);
     reader->cur_read_offset     = &(reader->stables_data_offset);
     reader->cur_read_end        = &(reader->stables_data_end);
 
-    /* If the STable is being repossessed, clean up its existing data before we
-     * write over it. */
     if (st->being_repossessed) {
-        if (st->REPR->gc_free_repr_data)
-            st->REPR->gc_free_repr_data(tc, st);
-        MVM_free_null(st->type_check_cache);
-        MVM_free_null(st->boolification_spec);
-        MVM_free_null(st->debug_name);
+        /* In the second generation, as every STable in here: the code below
+         * and the REPR's function hold it across allocations. */
+        MVM_gc_allocate_gen2_default_set(tc);
+        read_aside_st = MVM_gc_allocate_stable(tc, st->REPR, NULL);
+        MVM_gc_allocate_gen2_default_clear(tc);
+        read_aside_st->size = st->size;
+        MVM_gc_root_temp_push(tc, (MVMCollectable **)&read_aside_st);
+        read_into_st = read_aside_st;
         st->being_repossessed = 0;
     }
 
@@ -2551,15 +2605,15 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
 
     /* Type check cache. */
     MVMuint16 type_check_cache_length = MVM_serialization_read_int(tc, reader);
-    st->type_check_cache_length = 0;
+    read_into_st->type_check_cache_length = 0;
     if (type_check_cache_length > 0) {
-        st->type_check_cache = (MVMObject **)MVM_malloc(type_check_cache_length * sizeof(MVMObject *));
+        read_into_st->type_check_cache = (MVMObject **)MVM_malloc(type_check_cache_length * sizeof(MVMObject *));
         for (i = 0; i < type_check_cache_length; i++) {
-            MVM_ASSIGN_REF(tc, &(st->header), st->type_check_cache[i], MVM_serialization_read_ref(tc, reader));
+            MVM_ASSIGN_REF(tc, &(read_into_st->header), read_into_st->type_check_cache[i], MVM_serialization_read_ref(tc, reader));
             /* deserializing an object may trigger GC, so make sure a gc_mark
              * of the half-deserialized stable only sees the already
              * deserialized objects */
-            st->type_check_cache_length = i + 1;
+            read_into_st->type_check_cache_length = i + 1;
         }
     }
 
@@ -2579,11 +2633,11 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
     if (mode != 0xF) {
         MVMBoolificationSpec *boolification_spec = (MVMBoolificationSpec *)MVM_malloc(sizeof(MVMBoolificationSpec));
         boolification_spec->mode = mode;
-        MVM_ASSIGN_REF(tc, &(st->header), boolification_spec->method, MVM_serialization_read_ref(tc, reader));
+        MVM_ASSIGN_REF(tc, &(read_into_st->header), boolification_spec->method, MVM_serialization_read_ref(tc, reader));
         /* Deserializing an object may trigger GC, so make sure a gc_mark of
          * the half-deserialized STable doesn't see the boolification_spec
          * until the method is actually there */
-        st->boolification_spec = boolification_spec;
+        read_into_st->boolification_spec = boolification_spec;
     }
 
     /* Container spec. */
@@ -2658,12 +2712,18 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
         MVM_repr_push_o(tc, lookup, st->WHAT);
     }
 
-    st->debug_name = MVM_serialization_read_cstr(tc, reader, NULL);
+    read_into_st->debug_name = MVM_serialization_read_cstr(tc, reader, NULL);
     st->is_mixin_type = MVM_serialization_read_int(tc, reader);
 
     /* If the REPR has a function to deserialize representation data, call it. */
     if (st->REPR->deserialize_repr_data)
-        st->REPR->deserialize_repr_data(tc, st, reader);
+        st->REPR->deserialize_repr_data(tc, read_into_st, reader);
+
+    /* Everything a repossessed STable's row holds has been read. */
+    if (read_aside_st) {
+        exchange_with_read_aside_stable(tc, st, read_aside_st);
+        MVM_gc_root_temp_pop(tc);
+    }
 
     /* Call post deserialize handlerse. */
     if (flags & STABLE_HAS_CONTAINER_SPEC && st->container_spec->post_deserialize)
