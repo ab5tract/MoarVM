@@ -130,6 +130,42 @@ struct MVMSerializationReader {
     MVMuint32  data_needs_free;
 };
 
+/* An entry into the reader: MVM_serialization_deserialize, or a demand of an
+ * object, an STable or a code object. For the time of the call an entry
+ * raises the thread's count of allocations in the second generation and the
+ * reader's working count, holds the serialization context's mutex (a demand)
+ * and moves the reader's read position; and what it calls can throw. An
+ * exception does not return through the C stack, so each entry leaves this
+ * record of what it found in the thread context, and the exception code puts
+ * it all back (MVM_serialization_unwind_reader_entries). */
+struct MVMSerializationReaderEntry {
+    /* The body of the serialization context (it does not move), and the
+     * reader the context had when the entry began. A failed deserialization
+     * frees the reader and takes it off the context. */
+    MVMSerializationContextBody *sc_body;
+    MVMSerializationReader      *reader;
+
+    /* What the entry found. */
+    MVMuint32   saved_allocate_in_gen2;
+    AO_t        saved_working;
+    char      **saved_cur_read_buffer;
+    MVMint32   *saved_cur_read_offset;
+    char      **saved_cur_read_end;
+
+    /* A demand of an STable clears the STable's entry of the context's
+     * param_intern_st_lookup while it reads the parameterization, against
+     * endless recursion: the index of that entry and the value to put back,
+     * or an index of -1. */
+    MVMint64    cleared_param_intern_st_index;
+    MVMuint32   cleared_param_intern_st_value;
+
+    /* Whether the entry holds the context's mutex. */
+    MVMuint8    holds_sc_mutex;
+
+    /* The entry this one is inside of, if any. */
+    MVMSerializationReaderEntry *outer_entry;
+};
+
 /* Represents the serialization writer and the various functions available
  * on it. */
 struct MVMSerializationWriter {
@@ -193,6 +229,10 @@ MVMObject * MVM_serialization_serialize(MVMThreadContext *tc, MVMSerializationCo
 MVMObject * MVM_serialization_demand_object(MVMThreadContext *tc, MVMSerializationContext *sc, MVMint64 idx);
 MVMSTable * MVM_serialization_demand_stable(MVMThreadContext *tc, MVMSerializationContext *sc, MVMint64 idx);
 MVMObject * MVM_serialization_demand_code(MVMThreadContext *tc, MVMSerializationContext *sc, MVMint64 idx);
+
+/* For the exception code: puts back what the entries into the reader that
+ * the thread is inside of changed. */
+void MVM_serialization_unwind_reader_entries(MVMThreadContext *tc);
 
 /* Reader/writer functions. */
 MVMint64 MVM_serialization_read_int64(MVMThreadContext *tc, MVMSerializationReader *reader);

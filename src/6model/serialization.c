@@ -1496,7 +1496,11 @@ static MVMnum64 read_double(const char *buffer, size_t offset) {
     return value;
 }
 
-/* If deserialization should fail, cleans up before throwing an exception. */
+/* If deserialization should fail, cleans up before throwing an exception.
+ * The count of allocations in the second generation is not touched here: the
+ * entries into the reader that the exception ends put back the count each of
+ * them found (MVM_serialization_unwind_reader_entries), however many of them
+ * there are and whether or not the one that fails had raised it yet. */
 MVM_NO_RETURN static void fail_deserialize(MVMThreadContext *tc, char **waste, MVMSerializationReader *reader,
                              const char *messageFormat, ...) MVM_NO_RETURN_ATTRIBUTE MVM_FORMAT(printf, 4, 5);
 MVM_NO_RETURN static void fail_deserialize(MVMThreadContext *tc, char **waste, MVMSerializationReader *reader,
@@ -1511,7 +1515,6 @@ MVM_NO_RETURN static void fail_deserialize(MVMThreadContext *tc, char **waste, M
     if (reader->root.dependent_scs)
         MVM_free(reader->root.dependent_scs);
     MVM_free(reader);
-    MVM_gc_allocate_gen2_default_clear(tc);
     va_start(args, messageFormat);
     MVM_exception_throw_adhoc_free_va(tc, waste, messageFormat, args);
     va_end(args);
@@ -3106,11 +3109,79 @@ static MVMObject * install_object_repos(MVMThreadContext *tc, MVMSerializationRe
     return orig_obj;
 }
 
+/* Begins an entry into the reader: notes in the thread context what the
+ * entry found, so that an exception can put it back. A demand calls this
+ * with the context's mutex held. */
+static void enter_reader(MVMThreadContext *tc, MVMSerializationReaderEntry *entry,
+        MVMSerializationContext *sc, MVMSerializationReader *reader, MVMuint8 holds_sc_mutex) {
+    entry->sc_body                       = sc->body;
+    entry->reader                        = reader;
+    entry->saved_allocate_in_gen2        = tc->allocate_in_gen2;
+    entry->saved_working                 = MVM_load(&reader->working);
+    entry->saved_cur_read_buffer         = reader->cur_read_buffer;
+    entry->saved_cur_read_offset         = reader->cur_read_offset;
+    entry->saved_cur_read_end            = reader->cur_read_end;
+    entry->cleared_param_intern_st_index = -1;
+    entry->holds_sc_mutex                = holds_sc_mutex;
+    entry->outer_entry                   = tc->serialization_reader_entries;
+    tc->serialization_reader_entries     = entry;
+}
+
+/* Ends an entry into the reader that returns: the entry has put back what it
+ * raised itself; this takes its record out of the thread context and
+ * releases the context's mutex if the entry holds it. */
+static void leave_reader(MVMThreadContext *tc, MVMSerializationReaderEntry *entry) {
+    assert(tc->serialization_reader_entries == entry);
+    tc->serialization_reader_entries = entry->outer_entry;
+    if (entry->holds_sc_mutex)
+        MVM_reentrantmutex_unlock(tc, (MVMReentrantMutex *)entry->sc_body->mutex);
+}
+
+/* Ends every entry into the reader that the thread is inside of, innermost
+ * first, for an exception that abandons the C stack: the exception code
+ * calls this before it jumps back to the interpreter. (Entries below a
+ * nested runloop are not in the list while that runloop runs.) Each entry
+ * gets back what it found: the thread's count of allocations in the second
+ * generation, whoever raised it since; the reader's working count and read
+ * position, unless a failed deserialization has freed the reader; the lookup
+ * entry a demand of an STable cleared; and the context's mutex is released.
+ * The reader's current object is cleared: none is being read any more.
+ *
+ * What this does not do: a reader that a throw of another function than
+ * fail_deserialize's leaves stays with its context and goes on reading at
+ * the next demand, and what was being read when the exception came stays as
+ * far as it was read. */
+void MVM_serialization_unwind_reader_entries(MVMThreadContext *tc) {
+    while (tc->serialization_reader_entries) {
+        MVMSerializationReaderEntry *entry   = tc->serialization_reader_entries;
+        MVMSerializationContextBody *sc_body = entry->sc_body;
+        tc->serialization_reader_entries = entry->outer_entry;
+
+        tc->allocate_in_gen2 = entry->saved_allocate_in_gen2;
+        if (entry->cleared_param_intern_st_index >= 0
+                && (MVMuint64)entry->cleared_param_intern_st_index < sc_body->num_param_intern_st_lookup)
+            sc_body->param_intern_st_lookup[entry->cleared_param_intern_st_index]
+                = entry->cleared_param_intern_st_value;
+        if (sc_body->sr && sc_body->sr == entry->reader) {
+            MVMSerializationReader *reader = entry->reader;
+            MVM_store(&reader->working, entry->saved_working);
+            reader->cur_read_buffer = entry->saved_cur_read_buffer;
+            reader->cur_read_offset = entry->saved_cur_read_offset;
+            reader->cur_read_end    = entry->saved_cur_read_end;
+            reader->current_object  = NULL;
+        }
+        if (entry->holds_sc_mutex)
+            MVM_reentrantmutex_unlock(tc, (MVMReentrantMutex *)sc_body->mutex);
+    }
+}
+
 /* Demands that we finish deserializing an object. */
 MVMObject * MVM_serialization_demand_object(MVMThreadContext *tc, MVMSerializationContext *sc, MVMint64 idx) {
+    MVMSerializationReader      *sr;
+    MVMSerializationReaderEntry  entry;
+
     /* Obtain lock and check we didn't lose a race to deserialize this
      * object. */
-    MVMSerializationReader *sr = sc->body->sr;
     MVMROOT(tc, sc) {
         MVM_reentrantmutex_lock(tc, (MVMReentrantMutex *)sc->body->mutex);
     }
@@ -3118,6 +3189,11 @@ MVMObject * MVM_serialization_demand_object(MVMThreadContext *tc, MVMSerializati
         MVM_reentrantmutex_unlock(tc, (MVMReentrantMutex *)sc->body->mutex);
         return sc->body->root_objects[idx];
     }
+
+    /* The reader is looked at with the lock held: a deserialization that
+     * failed on another thread while this one waited has freed it. */
+    sr = sc->body->sr;
+    enter_reader(tc, &entry, sc, sr, 1);
 
     /* While repossessions are being processed, a slot may be the
      * destination of a pending object repossession. Install orig now
@@ -3143,7 +3219,7 @@ MVMObject * MVM_serialization_demand_object(MVMThreadContext *tc, MVMSerializati
             }
             MVM_gc_allocate_gen2_default_clear(tc);
             MVM_decr(&sr->working);
-            MVM_reentrantmutex_unlock(tc, (MVMReentrantMutex *)sc->body->mutex);
+            leave_reader(tc, &entry);
             return sc->body->root_objects[idx];
         }
     }
@@ -3153,7 +3229,7 @@ MVMObject * MVM_serialization_demand_object(MVMThreadContext *tc, MVMSerializati
      * Re-check so an installed repossession target is never displaced
      * by a fresh stub. */
     if (sc->body->root_objects[idx]) {
-        MVM_reentrantmutex_unlock(tc, (MVMReentrantMutex *)sc->body->mutex);
+        leave_reader(tc, &entry);
         return sc->body->root_objects[idx];
     }
 
@@ -3169,7 +3245,7 @@ MVMObject * MVM_serialization_demand_object(MVMThreadContext *tc, MVMSerializati
             assert(type_idx == idx);
             MVM_sc_set_object_no_update(tc, sr->root.sc, idx, matching);
             MVM_sc_set_stable(tc, sr->root.sc, st_idx, STABLE(matching));
-            MVM_reentrantmutex_unlock(tc, (MVMReentrantMutex *)sc->body->mutex);
+            leave_reader(tc, &entry);
             return sc->body->root_objects[idx];
         }
     }
@@ -3192,7 +3268,7 @@ MVMObject * MVM_serialization_demand_object(MVMThreadContext *tc, MVMSerializati
     /* Clear up. */
     MVM_gc_allocate_gen2_default_clear(tc);
     MVM_decr(&sr->working);
-    MVM_reentrantmutex_unlock(tc, (MVMReentrantMutex *)sc->body->mutex);
+    leave_reader(tc, &entry);
 
     /* Return the (perhaps just stubbed) object. */
     return sc->body->root_objects[idx];
@@ -3200,9 +3276,11 @@ MVMObject * MVM_serialization_demand_object(MVMThreadContext *tc, MVMSerializati
 
 /* Demands that we finish deserializing an STable. */
 MVMSTable * MVM_serialization_demand_stable(MVMThreadContext *tc, MVMSerializationContext *sc, MVMint64 idx) {
+    MVMSerializationReader      *sr;
+    MVMSerializationReaderEntry  entry;
+
     /* Obtain lock and ensure we didn't lose a race to deserialize this
      * STable. */
-    MVMSerializationReader *sr = sc->body->sr;
     MVMROOT(tc, sc) {
         MVM_reentrantmutex_lock(tc, (MVMReentrantMutex *)sc->body->mutex);
     }
@@ -3211,8 +3289,14 @@ MVMSTable * MVM_serialization_demand_stable(MVMThreadContext *tc, MVMSerializati
         return sc->body->root_stables[idx];
     }
 
+    /* The reader is looked at with the lock held, as for an object. */
+    sr = sc->body->sr;
+    enter_reader(tc, &entry, sc, sr, 1);
+
     if ((MVMuint64)idx < sr->root.sc->body->num_param_intern_st_lookup && sr->root.sc->body->param_intern_st_lookup[idx]) {
         MVMint32 intern_idx = sr->root.sc->body->param_intern_st_lookup[idx];
+        entry.cleared_param_intern_st_value = intern_idx;
+        entry.cleared_param_intern_st_index = idx;
         sr->root.sc->body->param_intern_st_lookup[idx] = 0; /* prevent endless recursion */
         MVMint32 type_idx, st_idx;
         MVMObject *params;
@@ -3222,11 +3306,12 @@ MVMSTable * MVM_serialization_demand_stable(MVMThreadContext *tc, MVMSerializati
         MVMObject *ptype = MVM_repr_shift_o(tc, params);
         MVMObject *matching = MVM_6model_parametric_try_find_parameterization(tc, STABLE(ptype), params);
         sr->root.sc->body->param_intern_st_lookup[idx] = intern_idx;
+        entry.cleared_param_intern_st_index = -1;
         if (matching) {
             assert(st_idx == idx);
             MVM_sc_set_object_no_update(tc, sr->root.sc, type_idx, matching);
             MVM_sc_set_stable(tc, sr->root.sc, st_idx, STABLE(matching));
-            MVM_reentrantmutex_unlock(tc, (MVMReentrantMutex *)sc->body->mutex);
+            leave_reader(tc, &entry);
             return sc->body->root_stables[idx];
         }
     }
@@ -3249,7 +3334,7 @@ MVMSTable * MVM_serialization_demand_stable(MVMThreadContext *tc, MVMSerializati
     /* Clear up. */
     MVM_gc_allocate_gen2_default_clear(tc);
     MVM_decr(&sr->working);
-    MVM_reentrantmutex_unlock(tc, (MVMReentrantMutex *)sc->body->mutex);
+    leave_reader(tc, &entry);
 
     /* Return the (perhaps just stubbed) STable. */
     return sc->body->root_stables[idx];
@@ -3257,14 +3342,19 @@ MVMSTable * MVM_serialization_demand_stable(MVMThreadContext *tc, MVMSerializati
 
 /* Demands that we finish deserializing a coderef. */
 MVMObject * MVM_serialization_demand_code(MVMThreadContext *tc, MVMSerializationContext *sc, MVMint64 idx) {
+    MVMSerializationReader      *sr;
+    MVMSerializationReaderEntry  entry;
+
     /* Obtain lock and ensure we didn't lose a race to deserialize this
-     * code object. */
-    MVMSerializationReader *sr = sc->body->sr;
+     * code object. The reader is looked at with the lock held, as for an
+     * object; the check itself reads the reader's list of code objects. */
     MVMROOT(tc, sc) {
         MVM_reentrantmutex_lock(tc, (MVMReentrantMutex *)sc->body->mutex);
     }
+    sr = sc->body->sr;
+    enter_reader(tc, &entry, sc, sr, 1);
     if (!MVM_is_null(tc, MVM_repr_at_pos_o(tc, sr->codes_list, idx))) {
-        MVM_reentrantmutex_unlock(tc, (MVMReentrantMutex *)sc->body->mutex);
+        leave_reader(tc, &entry);
         return MVM_repr_at_pos_o(tc, sr->codes_list, idx);
     }
 
@@ -3285,7 +3375,7 @@ MVMObject * MVM_serialization_demand_code(MVMThreadContext *tc, MVMSerialization
     /* Clear up. */
     MVM_gc_allocate_gen2_default_clear(tc);
     MVM_decr(&sr->working);
-    MVM_reentrantmutex_unlock(tc, (MVMReentrantMutex *)sc->body->mutex);
+    leave_reader(tc, &entry);
 
     /* Return the (perhaps just stubbed) STable. */
     return MVM_repr_at_pos_o(tc, sr->codes_list, idx);
@@ -3486,6 +3576,7 @@ void MVM_serialization_deserialize(MVMThreadContext *tc, MVMSerializationContext
         MVMObject *string_heap, MVMObject *codes_static,
         MVMObject *repo_conflicts, MVMString *data) {
     MVMint32 scodes, i;
+    MVMSerializationReaderEntry entry;
 
     /* Allocate and set up reader. */
     MVMSerializationReader *reader = MVM_calloc(1, sizeof(MVMSerializationReader));
@@ -3503,6 +3594,9 @@ void MVM_serialization_deserialize(MVMThreadContext *tc, MVMSerializationContext
     /* Store reader inside serialization context; it'll need it for lazy
      * deserialization. */
     sc->body->sr = reader;
+
+    /* From here on calls can throw. This entry takes no mutex. */
+    enter_reader(tc, &entry, sc, reader, 0);
 
     /* Put code root list into SC. We'll end up mutating it, but that's
      * probably fine. */
@@ -3595,6 +3689,7 @@ void MVM_serialization_deserialize(MVMThreadContext *tc, MVMSerializationContext
 
     /* Restore normal GC allocation. */
     MVM_gc_allocate_gen2_default_clear(tc);
+    leave_reader(tc, &entry);
 }
 
 /*
