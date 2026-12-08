@@ -3342,8 +3342,18 @@ static void repossess(MVMThreadContext *tc, MVMSerializationReader *reader, MVMi
                 "STable conflict detected during deserialization.\n"
                 "(Probable attempt to load a mutated module or modules that cannot be loaded together).");
 
-        /* Put it into STables root set at the apporpriate slot. */
+        /* The slot must be a row of this unit's STables table, and the row
+         * must be of the REPR the STable has: the row is read by the STable's
+         * REPR, which takes it for its own. */
         slot = read_int32(table_row, 4);
+        if (slot >= (MVMuint32)reader->root.num_stables
+                || MVM_repr_get_by_name(tc, read_string_from_heap(tc, reader,
+                    read_int32(reader->root.stables_table + slot * STABLES_TABLE_ENTRY_SIZE, 0))) != orig_st->REPR)
+            fail_deserialize(tc, NULL, reader,
+                "STable conflict detected during deserialization.\n"
+                "(Probable attempt to load a mutated module or modules that cannot be loaded together).");
+
+        /* Put it into STables root set at the apporpriate slot. */
         MVM_sc_set_stable(tc, reader->root.sc, slot, orig_st);
         MVM_sc_set_stable_sc(tc, orig_st, reader->root.sc);
         MVM_sc_set_idx_in_sc(&(orig_st->header), slot);
