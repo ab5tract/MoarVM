@@ -758,12 +758,16 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
         MVM_exception_throw_adhoc(tc, "P6opaque: missing attribute protocol in compose of %s", MVM_6model_get_stable_debug_name(tc, st));
 
     /* The first pass checks, and allocates nothing: it makes every call into
-     * the objects of the protocol that the second pass makes, in the same
-     * order, and every check. Anything that throws, here or in what is
-     * called, throws before there is REPR data that the throw would leave
-     * behind. On the way it looks for multiple inheritance, counts the
-     * attributes and finds the slots to box and to delegate to; -1 says that
-     * a type has none. It also lays the object out, for its size. */
+     * the objects of the protocol that the second pass makes, and every
+     * check. Not in the second pass's order: of a class it reads the
+     * attributes and the parents before the key, and it makes calls the
+     * second pass does not (the parents, the delegates). So when a protocol
+     * has faults in two places, the one that is reported is the first this
+     * pass meets. Anything that throws, here or in what is called, throws
+     * before there is REPR data that the throw would leave behind. On the
+     * way it looks for multiple inheritance, counts the attributes and finds
+     * the slots to box and to delegate to; -1 says that a type has none. It
+     * also lays the object out, for its size. */
     mro_count       = REPR(info)->elems(tc, STABLE(info), info, OBJECT_BODY(info));
     if (mro_count > MVM_P6OPAQUE_MAX_CLASSES)
         MVM_exception_throw_adhoc(tc,
