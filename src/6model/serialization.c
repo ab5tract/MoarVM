@@ -2167,7 +2167,9 @@ static void resolve_dependencies(MVMThreadContext *tc, MVMSerializationReader *r
     char      *table_pos = reader->root.dependencies_table;
     MVMuint32  num_deps  = reader->root.num_dependencies;
     MVMuint32  i;
-    reader->root.dependent_scs = MVM_malloc(MAX(num_deps, 1) * sizeof(MVMSerializationContext *));
+    /* Zeroed: the collector marks all of them from the context, also after
+     * an exception that one of the reads below throws. */
+    reader->root.dependent_scs = MVM_calloc(MAX(num_deps, 1), sizeof(MVMSerializationContext *));
     for (i = 0; i < num_deps; i++) {
         MVMString *handle = read_string_from_heap(tc, reader, read_int32(table_pos, 0));
         MVMSerializationContext *sc;
@@ -3624,10 +3626,16 @@ void MVM_serialization_deserialize(MVMThreadContext *tc, MVMSerializationContext
     /* Read header and dissect the data into its parts. */
     check_and_dissect_input(tc, reader, data);
 
+    /* The contexts array, before anything else can throw: the collector
+     * marks as many contexts as the header says there are, from the moment
+     * the header is read, and an exception thrown below leaves the reader
+     * with its serialization context. */
+    reader->contexts = MVM_calloc(reader->root.num_contexts, sizeof(MVMFrame *));
+
     /* Resolve the SCs in the dependencies table. */
     resolve_dependencies(tc, reader);
 
-    /* Size objects, STables, and contexts arrays. */
+    /* Size objects and STables arrays. */
     if (sc->body->root_objects)
         MVM_free(sc->body->root_objects);
     if (sc->body->root_stables)
@@ -3642,7 +3650,6 @@ void MVM_serialization_deserialize(MVMThreadContext *tc, MVMSerializationContext
     sc->body->num_param_intern_st_lookup = reader->root.num_stables;
     sc->body->param_intern_st_lookup  = MVM_calloc(reader->root.num_stables, sizeof(MVMuint32));
     sc->body->alloc_stables = reader->root.num_stables;
-    reader->contexts        = MVM_calloc(reader->root.num_contexts, sizeof(MVMFrame *));
 
     /* Increase size of code refs list to include closures we'll later
      * deserialize. */
