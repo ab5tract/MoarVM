@@ -229,6 +229,12 @@ pub fn parse(b: *std.Build) Options {
         null;
     if (asan_runtime) |runtime_path| {
         if (!std.fs.path.isAbsolute(runtime_path)) std.process.fatal("-Dasan-runtime must be an absolute path, got {s}", .{runtime_path});
+        // The link and the RUNPATH take the path's directory, so the path
+        // has to name a file: without this a wrong path fails only at the
+        // link, and `/` has no directory to take.
+        const runtime_stat = std.Io.Dir.cwd().statFile(b.graph.io, runtime_path, .{}) catch |stat_error|
+            std.process.fatal("-Dasan-runtime: cannot read {s}: {t}", .{ runtime_path, stat_error });
+        if (runtime_stat.kind != .file) std.process.fatal("-Dasan-runtime must name the runtime's file, got {s}", .{runtime_path});
     }
     const mimalloc = mimallocChoice(asan, b.option(bool, "mimalloc", "Use the bundled mimalloc allocator (default true; false under -Dasan)")) catch
         std.process.fatal("{s}", .{asan_with_mimalloc_message});

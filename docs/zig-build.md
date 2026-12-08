@@ -1380,6 +1380,7 @@ AddressSanitizer runtime (`lib/zig` has `libtsan` and `ubsan_rt.zig` only): `zig
 `__asan_*` names. The build therefore links a shared runtime from outside zig,
 `-Dasan-runtime=<absolute path>`, by default the system clang's: what `clang
 -print-file-name=libclang_rt.asan.so` prints, then `libclang_rt.asan-<arch>.so` (the older layout).
+The path has to name an existing file; the configure step refuses anything else.
 The instrumented objects check the runtime's interface version when they start
 (`__asan_version_mismatch_check_v8`); clang 23.1.5's runtime, the one this was run with, exports
 that name. gcc 16's `libasan.so.8` exports it too and a `moar` linked with it starts, but six unit
@@ -1409,11 +1410,17 @@ directory's `libmoar.so` in ahead of the build's.
   there), not the runtime's. With the default REPRs an overrun inside `VMArray`, `P6int`,
   `P6num` or `P6str` is seen only if it ends in a segmentation fault or if C later touches the
   damage; `-Dzig-reprs=false` puts those REPRs back in C, where they are watched. `strlen`
-  called from C is zig's copy too, so an overread by `strlen` itself is not reported.
+  called from C is zig's copy too, so an overread by `strlen` itself is not reported. The same
+  holds for C's `memcmp`: the compiler turns it into `bcmp`, zig's `bcmp` is a local symbol of
+  libmoar too, and libmoar has no `memcmp` symbol at all, so an overread by a `memcmp` in the C
+  (string comparison, the bytecode reader, the callsite interning, libuv) is not reported.
 - Not watched: memory MoarVM hands out from blocks of its own. The nursery is one large block
   and each generation-2 size class is carved from pages, so an overrun from one object into its
   neighbour stays inside a valid block and is not reported; neither is a read of a dead object
-  whose page is still mapped. The C has no poisoning hooks for these (`src/memdebug.h` holds
+  whose page is still mapped. The call-stack regions (the `work` and `env` registers of frames
+  and the argument buffers of stack frames) and the specialiser's region allocator
+  (`src/core/regionalloc.c`) are carved from large blocks in the same way, so a register index
+  out of range in the interpreter is not reported either. The C has no poisoning hooks for these (`src/memdebug.h` holds
   valgrind macros nothing uses). An overrun past the end of such a block, or of anything
   allocated on its own with `MVM_malloc` (REPR data, a VMArray's slots, a P6opaque's replaced
   body, strings' storage), is reported.
@@ -1442,7 +1449,14 @@ with the runtime's path and `ldrpath` ends with the runtime's directory, so conf
 --prefix=<prefix>` gives runners that are instrumented and start. A runner built against another
 prefix cannot map an AddressSanitizer libmoar through `LD_LIBRARY_PATH`: it is not linked with the
 runtime, and the runtime refuses to start. A runner built against one AddressSanitizer prefix
-can map the libmoar of another one that way.
+can map the libmoar of another one that way. A relocatable runner would not find the runtime (the
+relocatable `ldrpath` does not carry the runtime's directory, which is not on the loader's default
+path); `--relocatable` is not supported by the port.
+
+Under the instrument one file of Rakudo's `make test` fails in most runs with a segmentation
+fault in `run_handler`: `t/02-rakudo/26-channel-closed-promise-race.t` (OB56 of the open bugs
+register, in the C the port shares with upstream; the ordinary builds pass it). It is the second
+known failing file there, beside `t/04-nativecall/02-simple-args.t`.
 
 ### valgrind
 
