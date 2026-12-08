@@ -1273,7 +1273,7 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
     MVMint64 row_num_attributes, row_num_classes, row_index;
     MVMint64 refused_unbox_repr_id, refused_unbox_slot;
     MVMuint16 i, num_classes;
-    MVMuint32 j, num_rooted_values;
+    MVMuint32 j, num_rooted_objects;
     MVMuint64 cur_offset;
     MVMuint32 row_object_size;
     MVMint16 cur_initialize_slot, cur_gc_mark_slot, cur_gc_cleanup_slot;
@@ -1384,7 +1384,7 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
 
     repr_data->mi = MVM_serialization_read_int(tc, reader) != 0;
 
-    num_rooted_values = 0;
+    num_rooted_objects = 0;
     if (MVM_serialization_read_int(tc, reader)) {
         repr_data->auto_viv_values = (MVMObject **)MVM_malloc(P6OMAX(repr_data->num_attributes, 1) * sizeof(MVMObject *));
         for (i = 0; i < repr_data->num_attributes; i++) {
@@ -1398,7 +1398,7 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
              * value. */
             if (repr_data->auto_viv_values[i]) {
                 MVM_gc_root_temp_push(tc, (MVMCollectable **)&repr_data->auto_viv_values[i]);
-                num_rooted_values++;
+                num_rooted_objects++;
             }
         }
     } else {
@@ -1447,6 +1447,13 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
 
         MVM_ASSIGN_REF(tc, &(st->header), repr_data->name_to_index_mapping[i].class_key,
             MVM_serialization_read_ref(tc, reader));
+        /* A class key can be an object that was written inline too (a list
+         * of the VM's that a protocol made by hand uses as a key), and is
+         * rooted as the auto-viv values are. */
+        if (repr_data->name_to_index_mapping[i].class_key) {
+            MVM_gc_root_temp_push(tc, (MVMCollectable **)&repr_data->name_to_index_mapping[i].class_key);
+            num_rooted_objects++;
+        }
 
         num_attrs = MVM_serialization_read_int(tc, reader);
         repr_data->name_to_index_mapping[i].names = (MVMString **)MVM_malloc(P6OMAX(num_attrs, 1) * sizeof(MVMString *));
@@ -1468,7 +1475,7 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
     repr_data->ass_del_slot = (MVMint16)MVM_serialization_read_int(tc, reader);
 
     /* That was the last read. */
-    MVM_gc_root_temp_pop_n(tc, num_rooted_values);
+    MVM_gc_root_temp_pop_n(tc, num_rooted_objects);
 
     /* The checks that need the tables. A box slot is the slot of a flattened
      * attribute, and a delegate slot the slot of one that is not: the
