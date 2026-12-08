@@ -993,7 +993,10 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                     MVM_exception_throw_adhoc(tc,
                         "While composing %s: Duplicate positional delegate attributes: %d and %"PRId64"", MVM_6model_get_stable_debug_name(tc, st), pos_del_slot, cur_slot);
                 }
-                if (unboxed_type == MVM_STORAGE_SPEC_BP_NONE)
+                /* A delegate is an object the attribute refers to. An
+                 * attribute that is flattened has none, whether or not its
+                 * type boxes a primitive. */
+                if (!inlined)
                     repr_data->pos_del_slot = cur_slot;
                 else {
                     if (num_attrs) {
@@ -1016,7 +1019,7 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                     MVM_exception_throw_adhoc(tc,
                         "While composing %s: Duplicate associative delegate attributes: %d and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), ass_del_slot, cur_slot);
                 }
-                if (unboxed_type == MVM_STORAGE_SPEC_BP_NONE)
+                if (!inlined)
                     repr_data->ass_del_slot = cur_slot;
                 else {
                     if (num_attrs) {

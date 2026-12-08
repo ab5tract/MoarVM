@@ -232,3 +232,37 @@ test "a second box target of one kind is refused with the slots of the two" {
         try result.expectHas("state: no REPR data\n");
     }
 }
+
+test "a flattened attribute is refused as a delegate, whatever its type boxes" {
+    // OB71: the test was "the attribute's type boxes no primitive", which
+    // a flattened type that is no box passes too (a NativeCall type here).
+    // The delegated operations then used the attribute's bytes as an
+    // object pointer.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const positional_refusal = "While composing Composed: Positional delegate attribute must be a reference type";
+    const associative_refusal = "While composing Composed: Associative delegate attribute must be a reference type";
+    const Row = struct { attribute: Attribute, message: ?[]const u8 };
+    const rows = [_]Row{
+        .{ .attribute = .{ .name = "$!delegate", .kind = .native_call, .positional_delegate = true }, .message = positional_refusal },
+        .{ .attribute = .{ .name = "$!delegate", .kind = .native_call, .associative_delegate = true }, .message = associative_refusal },
+        // A flattened box was refused before, and a reference is taken.
+        .{ .attribute = .{ .name = "$!delegate", .kind = .int64, .positional_delegate = true }, .message = positional_refusal },
+        .{ .attribute = .{ .name = "$!delegate", .kind = .str, .associative_delegate = true }, .message = associative_refusal },
+        .{ .attribute = .{ .name = "$!delegate", .positional_delegate = true }, .message = null },
+        .{ .attribute = .{ .name = "$!delegate", .associative_delegate = true }, .message = null },
+    };
+    for (rows, 0..) |row, row_index| {
+        errdefer std.debug.print("row {d}\n", .{row_index});
+        const result = try childRun(composeInChild, .{ tc, @as([]const []const Attribute, &.{&.{row.attribute}}) });
+        if (row.message) |message| {
+            try result.expectThrew(message);
+            try result.expectHas("state: no REPR data\n");
+        } else {
+            try result.expectReturned();
+            try result.expectHas("state: 1 attributes, size 40\n");
+        }
+    }
+}
