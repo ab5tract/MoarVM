@@ -812,12 +812,20 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
             MVMint8 inlined = 0;
             MVMuint32 bits = sizeof(MVMObject *) * 8;
             MVMuint32 align = ALIGNOF(void *);
+            MVMString *name;
 
-            /* Ensure we have a name, and one that a string can be had of. */
+            /* Ensure we have a name, and one that a string can be had of.
+             * A box that holds no string and a type object where a string
+             * should be are no name either: stored, they made every lookup
+             * of an attribute of the class throw, for the names beside
+             * them as well. */
             if (MVM_is_null(tc, name_obj))
                 MVM_exception_throw_adhoc(tc, "P6opaque: %s missing attribute name for attribute %"PRId64, MVM_6model_get_stable_debug_name(tc, st), i);
-            if (REPR(name_obj)->ID != MVM_REPR_ID_MVMString)
-                MVM_repr_get_str(tc, name_obj);
+            name = REPR(name_obj)->ID == MVM_REPR_ID_MVMString
+                ? (MVMString *)name_obj
+                : MVM_repr_get_str(tc, name_obj);
+            if (!name || !IS_CONCRETE(name))
+                MVM_exception_throw_adhoc(tc, "P6opaque: %s missing attribute name for attribute %"PRId64, MVM_6model_get_stable_debug_name(tc, st), i);
 
             /* Consider the type. */
             unboxed_type = MVM_STORAGE_SPEC_BP_NONE;

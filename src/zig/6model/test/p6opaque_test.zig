@@ -599,11 +599,21 @@ test "compose fills the REPR data of a child class with every kind of attribute"
     try expectEqual(@as(u16, c.MVM_STORAGE_SPEC_CAN_BOX_INT | c.MVM_STORAGE_SPEC_CAN_BOX_NUM | c.MVM_STORAGE_SPEC_CAN_BOX_STR), repr_data.storage_spec.can_box);
 }
 
+/// What stands where the name of an attribute should be.
+const FaultyName = enum {
+    /// A list of the VM's: its unbox to a string throws.
+    list,
+    /// A P6str box that holds no string: its unbox answers null.
+    box_of_no_string,
+    /// The type object of the VM's strings: not null, and not a string.
+    string_type_object,
+};
+
 /// In a child: a type composed from one class of `attribute_count`
-/// reference attributes, of which the last has a list for its name. The
-/// exit report prints what the type holds and what the throw left
-/// allocated.
-fn composeWithFaultyLastNameInChild(tc: *c.MVMThreadContext, attribute_count: usize) void {
+/// reference attributes, of which the last has `faulty_name` for its
+/// name. The exit report prints what the type holds and what the throw
+/// left allocated.
+fn composeWithFaultyLastNameInChild(tc: *c.MVMThreadContext, attribute_count: usize, faulty_name: FaultyName) void {
     c.MVM_gc_allocate_gen2_default_set(tc);
     const str_consts = &tc.instance.*.str_consts;
     const boot_types = &tc.instance.*.boot_types;
@@ -613,7 +623,11 @@ fn composeWithFaultyLastNameInChild(tc: *c.MVMThreadContext, attribute_count: us
     const attribute_list = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
     for (0..attribute_count) |attribute_index| {
         const attribute_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
-        const name_object: *Object = if (attribute_index + 1 < attribute_count) @ptrCast(name) else c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+        const name_object: *Object = if (attribute_index + 1 < attribute_count) @ptrCast(name) else switch (faulty_name) {
+            .list => c.MVM_repr_alloc_init(tc, boot_types.BOOTArray),
+            .box_of_no_string => c.MVM_repr_alloc_init(tc, boot_types.BOOTStr),
+            .string_type_object => tc.instance.*.VMString,
+        };
         c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.name, name_object);
         c.MVM_repr_push_o(tc, attribute_list, attribute_info);
     }
@@ -647,11 +661,30 @@ test "a compose that something it calls makes throw leaves no block behind" {
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const result = try childRun(composeWithFaultyLastNameInChild, .{ tc, 8000 });
+    const result = try childRun(composeWithFaultyLastNameInChild, .{ tc, 8000, .list });
     try result.expectThrew("This representation (VMArray) cannot unbox to a native string (for type BOOTArray)");
     try result.expectHas("state: no REPR data\n");
     if (liveAllocatedBytes() == null) return error.SkipZigTest;
     try result.expectHas("blocks left: about 0 KiB");
+}
+
+test "compose refuses a name that holds no string" {
+    // A box of a null string and a type object of the VM's string type are
+    // not null objects, and compose stored the one's null and the other
+    // itself as the attribute's name: the type composed, and every lookup
+    // of an attribute of that class, by any name, threw in the comparison
+    // with that entry.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    for ([_]FaultyName{ .box_of_no_string, .string_type_object }) |faulty_name| {
+        errdefer std.debug.print("name: {s}\n", .{@tagName(faulty_name)});
+        const result = try childRun(composeWithFaultyLastNameInChild, .{ tc, 3, faulty_name });
+        try result.expectThrew("P6opaque: Composed missing attribute name for attribute 2");
+        try result.expectHas("state: no REPR data\n");
+        if (liveAllocatedBytes() != null) try result.expectHas("blocks left: about 0 KiB");
+    }
 }
 
 // ---- rows of serialized REPR data --------------------------------------------------
