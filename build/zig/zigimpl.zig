@@ -80,9 +80,9 @@ pub fn add(b: *std.Build, opts: Options, config: ConfigSource, zig_repr_names: [
         .optimize = opts.optimize,
         .link_libc = true,
         .pic = true,
-        // Match thirdparty.newCModule for the optimize mode.
+        // Match thirdparty.newCModule for the optimize mode and -Dasan.
         .strip = opts.strip orelse (opts.optimize != .debug),
-        .omit_frame_pointer = opts.optimize != .debug,
+        .omit_frame_pointer = !opts.asan and opts.optimize != .debug,
         .imports = &.{
             .{ .name = "moar", .module = moar_mod },
             .{ .name = "zig_options", .module = zig_opts.createModule() },
@@ -223,7 +223,9 @@ pub fn addShimTests(
     moar.addIncludes(b, test_mod);
     test_mod.addConfigHeader(config_h);
     test_mod.addCSourceFile(.{ .file = b.path("src/zig/test/layout_probe.c"), .flags = cflags });
+    moar.linkAsanRuntime(b, test_mod, opts);
     test_mod.linkLibrary(libmoar);
+    moar.addAsanRuntimeRPath(b, test_mod, opts);
     return b.addTest(.{ .name = name, .root_module = test_mod });
 }
 
@@ -259,7 +261,9 @@ pub fn addHashBench(
     moar.addIncludes(b, mod);
     mod.addConfigHeader(config_h);
     mod.addCSourceFile(.{ .file = b.path("src/zig/core/hash/bench_shim.c"), .flags = cflags });
+    moar.linkAsanRuntime(b, mod, opts);
     mod.linkLibrary(libmoar);
+    moar.addAsanRuntimeRPath(b, mod, opts);
     return b.addExecutable(.{ .name = "hash-bench", .root_module = mod });
 }
 
@@ -292,6 +296,8 @@ pub fn addUniBench(
     moar.addIncludes(b, mod);
     mod.addConfigHeader(config_h);
     mod.addCSourceFile(.{ .file = b.path("src/zig/core/hash/uni_bench_shim.c"), .flags = cflags });
+    moar.linkAsanRuntime(b, mod, opts);
     mod.linkLibrary(libmoar);
+    moar.addAsanRuntimeRPath(b, mod, opts);
     return b.addExecutable(.{ .name = "uni-bench", .root_module = mod });
 }

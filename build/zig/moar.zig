@@ -24,7 +24,25 @@ pub fn cflags(b: *std.Build, opts: Options) []const []const u8 {
         flags.appendSlice(b.allocator, &.{ "-DNDEBUG", "-O3" }) catch @panic("OOM");
     }
     if (opts.hash_stats) flags.append(b.allocator, "-g") catch @panic("OOM");
+    if (opts.asan) flags.appendSlice(b.allocator, &thirdparty.asan_cflags) catch @panic("OOM");
     return flags.items;
+}
+
+/// `-Dasan`: link the shared AddressSanitizer runtime into `mod`. In an
+/// executable this must come before libmoar is added: the runtime refuses
+/// to start unless it is the first library the executable names.
+pub fn linkAsanRuntime(b: *std.Build, mod: *std.Build.Module, opts: Options) void {
+    const runtime_path = opts.asan_runtime orelse return;
+    mod.addObjectFile(b.graph.cwdRelativePath(runtime_path));
+}
+
+/// `-Dasan`: let what is linked from `mod` find the runtime of
+/// `linkAsanRuntime` when it runs. This must come after the module's
+/// other run paths: a runtime that lives in a system directory would
+/// otherwise bring that directory's libmoar.so in ahead of the build's.
+pub fn addAsanRuntimeRPath(b: *std.Build, mod: *std.Build.Module, opts: Options) void {
+    const runtime_path = opts.asan_runtime orelse return;
+    mod.addRPath(b.graph.cwdRelativePath(std.fs.path.dirname(runtime_path).?));
 }
 
 fn withFlag(b: *std.Build, flags: []const []const u8, extra: []const u8) []const []const u8 {
@@ -145,6 +163,8 @@ pub fn addLibmoar(b: *std.Build, in: LibInputs) *std.Build.Step.Compile {
     mod.addCSourceFile(.{ .file = in.config_c, .flags = flags });
     if (in.zig_object) |obj| mod.addObject(obj);
 
+    linkAsanRuntime(b, mod, in.opts);
+    addAsanRuntimeRPath(b, mod, in.opts);
     for (in.tp.all()) |tp_lib| mod.linkLibrary(tp_lib);
     for (in.facts.system_libs) |name| mod.linkSystemLibrary(name, .{});
     if (in.opts.zstd) mod.linkSystemLibrary("zstd", .{});
@@ -182,6 +202,7 @@ pub fn addMoar(
     const flags = if (opts.static) base else withFlag(b, base, "-DMVM_SHARED");
     mod.addCSourceFiles(.{ .files = lists.main, .flags = flags });
 
+    linkAsanRuntime(b, mod, opts);
     if (opts.static) {
         mod.linkLibrary(libmoar);
     } else {
@@ -194,5 +215,6 @@ pub fn addMoar(
         mod.addRPathSpecial("$ORIGIN/../lib");
         mod.addRPath(b.graph.path(.deployed_lib, ""));
     }
+    addAsanRuntimeRPath(b, mod, opts);
     return exe;
 }

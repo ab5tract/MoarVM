@@ -182,11 +182,25 @@ pub fn backendEntries(b: *std.Build, in: Inputs, paths: InstallPaths, cflags: []
     const opt_flags: []const u8 = if (in.opts.optimize == .debug) "" else "-O3 -DNDEBUG";
     const ldlibs: []const u8 = if (in.opts.zstd) "-lm -lpthread -lrt -ldl -lzstd" else "-lm -lpthread -lrt -ldl";
     const cflags_str = std.mem.join(b.allocator, " ", cflags) catch @panic("OOM");
-    const config_str = b.fmt("zig build -Djit={} -Dstatic={} -Dmimalloc={} -Dzstd={} -Doptimize={s}", .{
-        in.opts.jit, in.opts.static, in.opts.mimalloc, in.opts.zstd, legacyOptimizeName(in.opts.optimize),
+    const asan_suffix: []const u8 = if (in.opts.asan) " -Dasan=true" else "";
+    const config_str = b.fmt("zig build -Djit={} -Dstatic={} -Dmimalloc={} -Dzstd={} -Doptimize={s}{s}", .{
+        in.opts.jit, in.opts.static, in.opts.mimalloc, in.opts.zstd, legacyOptimizeName(in.opts.optimize), asan_suffix,
     });
-    const ldrpath = b.fmt("-Wl,-rpath,\"{s}\"", .{paths.libdir});
-    const ldflags = if (opt_flags.len == 0) ldrpath else b.fmt("{s} {s}", .{ opt_flags, ldrpath });
+    const libdir_rpath = b.fmt("-Wl,-rpath,\"{s}\"", .{paths.libdir});
+    // Under -Dasan nqp and Rakudo compile their runners with `cflags`,
+    // so instrumented, and `zig cc` links no AddressSanitizer runtime:
+    // `ldflags` names the one libmoar is linked with, ahead of everything
+    // else on their link lines, where the runtime has to be. Its directory
+    // is part of `ldrpath`, behind the prefix's: both take `ldrpath` out
+    // of `ldflags` and put it back as one piece, and a runtime that lives
+    // in a system directory must not bring that directory's libmoar.so
+    // in ahead of the prefix's.
+    const ldrpath = if (in.opts.asan_runtime) |runtime_path|
+        b.fmt("{s} -Wl,-rpath,\"{s}\"", .{ libdir_rpath, std.fs.path.dirname(runtime_path).? })
+    else
+        libdir_rpath;
+    const plain_ldflags = if (opt_flags.len == 0) ldrpath else b.fmt("{s} {s}", .{ opt_flags, ldrpath });
+    const ldflags = if (in.opts.asan_runtime) |runtime_path| b.fmt("{s} {s}", .{ runtime_path, plain_ldflags }) else plain_ldflags;
     const entries = [_]Entry{
         .{ .key = "name", .value = "moar" },
         .{ .key = "version", .value = in.version.full },

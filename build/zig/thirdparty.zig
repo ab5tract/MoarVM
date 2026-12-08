@@ -23,6 +23,22 @@ pub const base_cflags = [_][]const u8{
     "-D_GNU_SOURCE",
 };
 
+/// What `-Dasan` adds to every C compile: the instrumentation, frame
+/// pointers for the runtime's fast unwinder, and debug info so a report
+/// names file and line.
+pub const asan_cflags = [_][]const u8{
+    "-fsanitize=address",
+    "-fno-omit-frame-pointer",
+    "-g",
+};
+
+/// The flags of a bundled library's C files: `base_cflags`, plus
+/// `asan_cflags` under `-Dasan`.
+pub fn libraryCflags(b: *std.Build, opts: Options) []const []const u8 {
+    if (!opts.asan) return &base_cflags;
+    return std.mem.concat(b.allocator, []const u8, &.{ &base_cflags, &asan_cflags }) catch @panic("OOM");
+}
+
 pub const Libs = struct {
     uv: *std.Build.Step.Compile,
     tommath: *std.Build.Step.Compile,
@@ -47,8 +63,10 @@ pub fn newCModule(b: *std.Build, opts: Options) *std.Build.Module {
         .pic = true,
         .sanitize_c = .off,
         // Perl's --optimize build carries no debug info and omits frame pointers.
+        // An AddressSanitizer build keeps the frame pointers for its
+        // runtime's unwinder (and the symbols: options.zig sets `strip`).
         .strip = opts.strip orelse (opts.optimize != .debug),
-        .omit_frame_pointer = opts.optimize != .debug,
+        .omit_frame_pointer = !opts.asan and opts.optimize != .debug,
     });
 }
 
@@ -73,12 +91,12 @@ fn addLibuv(b: *std.Build, opts: Options, facts: Facts) *std.Build.Step.Compile 
     lib.root_module.addCSourceFiles(.{
         .root = b.path("3rdparty/libuv/src"),
         .files = &platform.libuv_unix_sources,
-        .flags = &base_cflags,
+        .flags = libraryCflags(b, opts),
     });
     lib.root_module.addCSourceFiles(.{
         .root = b.path("3rdparty/libuv/src"),
         .files = facts.libuv_platform_sources,
-        .flags = &base_cflags,
+        .flags = libraryCflags(b, opts),
     });
     return lib;
 }
@@ -88,7 +106,7 @@ fn addLibtommath(b: *std.Build, opts: Options) *std.Build.Step.Compile {
     lib.root_module.addCSourceFiles(.{
         .root = b.path("3rdparty/libtommath"),
         .files = globC(b, "3rdparty/libtommath"),
-        .flags = &base_cflags,
+        .flags = libraryCflags(b, opts),
     });
     return lib;
 }
@@ -118,7 +136,7 @@ fn addDyncall(b: *std.Build, opts: Options) *std.Build.Step.Compile {
             "dynload/dynload.c",
             "dynload/dynload_syms.c",
         },
-        .flags = &base_cflags,
+        .flags = libraryCflags(b, opts),
     });
     // .S is detected as assembly-with-preprocessor by extension.
     lib.root_module.addCSourceFiles(.{
@@ -131,13 +149,13 @@ fn addDyncall(b: *std.Build, opts: Options) *std.Build.Step.Compile {
 
 fn addSha1(b: *std.Build, opts: Options) *std.Build.Step.Compile {
     const lib = newStaticLib(b, opts, "sha1");
-    lib.root_module.addCSourceFile(.{ .file = b.path("3rdparty/sha1/sha1.c"), .flags = &base_cflags });
+    lib.root_module.addCSourceFile(.{ .file = b.path("3rdparty/sha1/sha1.c"), .flags = libraryCflags(b, opts) });
     return lib;
 }
 
 fn addCmp(b: *std.Build, opts: Options) *std.Build.Step.Compile {
     const lib = newStaticLib(b, opts, "cmp");
-    lib.root_module.addCSourceFile(.{ .file = b.path("3rdparty/cmp/cmp.c"), .flags = &base_cflags });
+    lib.root_module.addCSourceFile(.{ .file = b.path("3rdparty/cmp/cmp.c"), .flags = libraryCflags(b, opts) });
     return lib;
 }
 

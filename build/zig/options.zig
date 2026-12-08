@@ -49,6 +49,17 @@ pub const Options = struct {
     /// MVM_NURSERY_SIZE (src/gc/collect.h), the maximum nursery size in
     /// bytes; a small value is the GC stress configuration.
     nursery_size: u32,
+    /// AddressSanitizer build (`-Dasan`): every C file of libmoar, of the
+    /// bundled libraries and of `moar` is compiled with
+    /// `thirdparty.asan_cflags`, mimalloc is off, and symbols and frame
+    /// pointers are kept (forces `strip` off). The Zig object is not
+    /// instrumented. See docs/zig-build.md, "AddressSanitizer".
+    asan: bool,
+    /// Absolute path of the shared AddressSanitizer runtime that libmoar,
+    /// `moar` and the test binaries link (zig ships none); null without
+    /// `asan`. `-Dasan-runtime`, or the system clang's.
+    /// The port was run with clang 23's; see the docs for gcc's.
+    asan_runtime: ?[]const u8,
 };
 
 pub const gc_debug_default: u8 = 0;
@@ -116,6 +127,42 @@ pub fn zigReprs(
     return .{ .names = try names.toOwnedSlice(allocator) };
 }
 
+pub const asan_with_mimalloc_message = "-Dasan needs -Dmimalloc=false (AddressSanitizer has to own malloc); leave -Dmimalloc out and -Dasan turns it off";
+pub const asan_with_static_message = "-Dasan with -Dstatic=true has not been tried; build the shared libmoar";
+pub const asan_runtime_without_asan_message = "-Dasan-runtime needs -Dasan";
+pub const asan_runtime_not_found_message = "-Dasan: zig has no AddressSanitizer runtime and `clang -print-file-name` found no shared one " ++
+    "(libclang_rt.asan.so, libclang_rt.asan-<arch>.so); give the absolute path of a clang's with -Dasan-runtime=<path>";
+
+/// The -Dmimalloc value under -Dasan: AddressSanitizer has to own malloc,
+/// so mimalloc is off with it and asking for both is an error.
+pub fn mimallocChoice(asan: bool, given: ?bool) error{AsanWithMimalloc}!bool {
+    if (!asan) return given orelse true;
+    if (given == true) return error.AsanWithMimalloc;
+    return false;
+}
+
+/// What `clang -print-file-name=<name>` printed, if it is the path of a
+/// file clang found: clang echoes the bare name back when it found nothing.
+pub fn printedFilePath(printed: []const u8) ?[]const u8 {
+    const trimmed = std.mem.trim(u8, printed, " \t\r\n");
+    return if (std.fs.path.isAbsolute(trimmed)) trimmed else null;
+}
+
+/// The shared AddressSanitizer runtime of the system clang: asked for
+/// under its name in the per-target runtime directory, then under the
+/// older name that carries the architecture.
+fn findAsanRuntime(b: *std.Build, arch_name: []const u8) ?[]const u8 {
+    const runtime_names = [_][]const u8{ "libclang_rt.asan.so", b.fmt("libclang_rt.asan-{s}.so", .{arch_name}) };
+    for (runtime_names) |runtime_name| {
+        const argv = [_][]const u8{ "clang", b.fmt("-print-file-name={s}", .{runtime_name}) };
+        switch (b.runFallible(&argv, .{ .stderr_behavior = .ignore })) {
+            .success => |printed| if (printedFilePath(printed)) |runtime_path| return runtime_path,
+            .spawn_failed, .bad_exit_code, .crashed => {},
+        }
+    }
+    return null;
+}
+
 /// The -Dnursery-size value, defaulted.
 pub fn nurserySize(raw: ?u32) u32 {
     return raw orelse nursery_size_default;
@@ -170,12 +217,30 @@ pub fn parse(b: *std.Build) Options {
         error.OutOfMemory => @panic("OOM"),
     };
 
+    const static = b.option(bool, "static", "Build libmoar as a static library (default: shared)") orelse false;
+    const asan = b.option(bool, "asan", "AddressSanitizer build: compile every C file with -fsanitize=address and link the shared runtime of -Dasan-runtime; turns mimalloc off and keeps symbols; the Zig code is not instrumented (default false)") orelse false;
+    const asan_runtime_given = b.option([]const u8, "asan-runtime", "Absolute path of the shared AddressSanitizer runtime for -Dasan (default: the system clang's libclang_rt.asan.so, found with `clang -print-file-name`)");
+    if (asan and static) std.process.fatal("{s}", .{asan_with_static_message});
+    if (!asan and asan_runtime_given != null) std.process.fatal("{s}", .{asan_runtime_without_asan_message});
+    const asan_runtime: ?[]const u8 = if (asan)
+        asan_runtime_given orelse findAsanRuntime(b, @tagName(target.result.cpu.arch)) orelse
+            std.process.fatal("{s}", .{asan_runtime_not_found_message})
+    else
+        null;
+    if (asan_runtime) |runtime_path| {
+        if (!std.fs.path.isAbsolute(runtime_path)) std.process.fatal("-Dasan-runtime must be an absolute path, got {s}", .{runtime_path});
+    }
+    const mimalloc = mimallocChoice(asan, b.option(bool, "mimalloc", "Use the bundled mimalloc allocator (default true; false under -Dasan)")) catch
+        std.process.fatal("{s}", .{asan_with_mimalloc_message});
+
     return .{
         .target = target,
         .optimize = optimize,
         .jit = jit,
-        .static = b.option(bool, "static", "Build libmoar as a static library (default: shared)") orelse false,
-        .mimalloc = b.option(bool, "mimalloc", "Use the bundled mimalloc allocator (default true)") orelse true,
+        .static = static,
+        .mimalloc = mimalloc,
+        .asan = asan,
+        .asan_runtime = asan_runtime,
         .zstd = b.option(bool, "zstd", "Link the system libzstd and use heap snapshot format 3 (default true)") orelse true,
         .zig_impl = zig_impl,
         .zig_gc = zig_gc,
@@ -185,7 +250,7 @@ pub fn parse(b: *std.Build) Options {
         .uni_swiss = uni_swiss,
         .gc_debug = gc_debug,
         .nursery_size = nursery_size,
-        .strip = if (hash_stats) false else strip,
+        .strip = if (hash_stats or asan) false else strip,
         .lto = b.option(bool, "lto", "Full link-time optimisation for libmoar and the Zig object (default: true unless -Doptimize=debug); false links about three times faster") orelse (optimize != .debug),
         .nqp_prefix = b.option([]const u8, "nqp-prefix", "Prefix of an installed MoarVM and nqp (<P>/bin/nqp-m) for `zig build strategy-test`; when given, `zig build test` runs that step too"),
     };
@@ -198,6 +263,21 @@ test "gc-debug and nursery-size default and parse" {
     try std.testing.expectEqual(@as(u32, 524288), nurserySize(524288));
     try std.testing.expectError(error.GcDebugOutOfRange, gcDebugLevel(4));
     try std.testing.expectEqualStrings("-Dgc-debug must be 0..3", gc_debug_range_message);
+}
+
+test "asan turns mimalloc off and refuses it when asked for" {
+    try std.testing.expectEqual(true, try mimallocChoice(false, null));
+    try std.testing.expectEqual(true, try mimallocChoice(false, true));
+    try std.testing.expectEqual(false, try mimallocChoice(false, false));
+    try std.testing.expectEqual(false, try mimallocChoice(true, null));
+    try std.testing.expectEqual(false, try mimallocChoice(true, false));
+    try std.testing.expectError(error.AsanWithMimalloc, mimallocChoice(true, true));
+}
+
+test "printedFilePath: a path clang found, not a name it echoed back" {
+    try std.testing.expectEqualStrings("/usr/lib/clang/23/lib/x86_64-pc-linux-gnu/libclang_rt.asan.so", printedFilePath("/usr/lib/clang/23/lib/x86_64-pc-linux-gnu/libclang_rt.asan.so\n").?);
+    try std.testing.expectEqual(@as(?[]const u8, null), printedFilePath("libclang_rt.asan.so\n"));
+    try std.testing.expectEqual(@as(?[]const u8, null), printedFilePath(""));
 }
 
 test "zig-gc needs zig-impl" {
