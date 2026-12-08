@@ -1524,14 +1524,15 @@ static void shift(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *da
     REPR(del)->pos_funcs.shift(tc, STABLE(del), del, OBJECT_BODY(del), value, kind);
 }
 
+/* A slice is not delegated. The slice op allocates the result from the type
+ * of the source, so dest is an object of this P6opaque type, and the
+ * delegate's slice would fill it in as an object of its own REPR. */
 static void oslice(MVMThreadContext *tc, MVMSTable *st, MVMObject *src, void *data, MVMObject *dest, MVMint64 start, MVMint64 end) {
     MVMP6opaqueREPRData *repr_data = (MVMP6opaqueREPRData *)st->REPR_data;
-    MVMObject *del;
     if (repr_data->pos_del_slot == -1)
         die_no_pos_del(tc, st);
-    data = MVM_p6opaque_real_data(tc, data);
-    del = get_obj_at_offset(data, repr_data->attribute_offsets[repr_data->pos_del_slot]);
-    REPR(del)->pos_funcs.slice(tc, STABLE(del), del, OBJECT_BODY(del), dest, start, end);
+    MVM_exception_throw_adhoc(tc, "This type (%s) does not support slice: its positional operations are delegated",
+        MVM_6model_get_stable_debug_name(tc, st));
 }
 
 static void osplice(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data, MVMObject *target_array, MVMint64 offset, MVMuint64 elems) {

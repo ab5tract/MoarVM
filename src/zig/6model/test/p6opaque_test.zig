@@ -39,6 +39,11 @@ fn reprDataOf(st: *const c.MVMSTable) ?*const ReprData {
     return @ptrCast(@alignCast(st.REPR_data));
 }
 
+/// The body of an object, as the REPR functions are given it.
+fn bodyOf(object: *Object) *anyopaque {
+    return @ptrCast(@as([*]u8, @ptrCast(object)) + @sizeOf(c.MVMObject));
+}
+
 // ---- hand-made classes -----------------------------------------------------------
 
 /// What an attribute of a hand-made class holds: a reference, or a value of
@@ -265,4 +270,43 @@ test "a flattened attribute is refused as a delegate, whatever its type boxes" {
             try result.expectHas("state: 1 attributes, size 40\n");
         }
     }
+}
+
+// ---- positional delegation --------------------------------------------------------
+
+/// In a child: an object of a class `Sliced` with one reference attribute,
+/// a positional delegate when `with_delegate`, bound to a list of four;
+/// then the REPR's slice of it into an object of the same type, which is
+/// what the slice op passes.
+fn sliceInChild(tc: *c.MVMThreadContext, with_delegate: bool) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const boot_types = &tc.instance.*.boot_types;
+    const types = Types.make(tc);
+    const key = newOpaqueType(tc, "Key");
+    const sliced_type = newOpaqueType(tc, "Sliced");
+    c.MVM_repr_compose(tc, sliced_type, composeProtocol(tc, &types, &.{.{ .key = key, .attributes = &.{.{ .name = "$!list", .positional_delegate = with_delegate }} }}));
+    const st: *c.MVMSTable = sliced_type.st;
+    const source: *Object = c.MVM_repr_alloc_init(tc, sliced_type);
+    const list = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    for (0..4) |element| c.MVM_repr_push_o(tc, list, c.MVM_repr_box_int(tc, boot_types.BOOTInt, @intCast(element)));
+    st.REPR.*.attr_funcs.bind_attribute.?(tc, st, source, bodyOf(source), key, vmString(tc, "$!list"), c.MVM_NO_HINT, .{ .o = list }, c.MVM_reg_obj);
+    if (with_delegate) childPrint("elems through the delegate: {d}\n", .{c.MVM_repr_elems(tc, source)});
+    const dest: *Object = c.MVM_repr_alloc_init(tc, sliced_type);
+    st.REPR.*.pos_funcs.slice.?(tc, st, source, bodyOf(source), dest, 0, 1);
+}
+
+test "a slice of an object with a positional delegate is refused" {
+    // OB22: the slice was handed on to the delegate with the op's `dest`,
+    // an object of the P6opaque type, which the array's slice then filled
+    // in as an array (a size read from the object's attribute bytes, and
+    // an allocation of that many).
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const delegating = try childRun(sliceInChild, .{ tc, true });
+    try delegating.expectHas("elems through the delegate: 4\n");
+    try delegating.expectThrew("This type (Sliced) does not support slice: its positional operations are delegated");
+    const plain = try childRun(sliceInChild, .{ tc, false });
+    try plain.expectThrew("This type (Sliced) does not support positional operations");
 }
