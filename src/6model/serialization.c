@@ -2699,10 +2699,11 @@ static MVMint32 repossessed_layout_differs(MVMThreadContext *tc, MVMSTable *st, 
 }
 
 /* Gives a repossessed STable what its row held: the REPR data, the type check
- * cache with its length, the boolification spec and the debug name that
- * deserialize_stable read into a second STable. The second STable gets what
- * the repossessed one held, and the collector frees it with that STable
- * (MVM_6model_stable_gc_free), at a time when nothing reads it any more.
+ * cache with its length, the boolification spec, the debug name and, when the
+ * row has one, the container spec with its data, that deserialize_stable read
+ * into a second STable. The second STable gets what the repossessed one held,
+ * and the collector frees it with that STable (MVM_6model_stable_gc_free), at
+ * a time when nothing reads it any more.
  *
  * Nothing in here allocates from the collector's heap, so no collection of
  * this thread runs between the stores and the collector never sees the STable
@@ -2739,6 +2740,8 @@ static MVMint32 repossessed_layout_differs(MVMThreadContext *tc, MVMSTable *st, 
  * covered. And the old array lives until the second STable is collected. */
 static void exchange_with_read_aside_stable(MVMThreadContext *tc, MVMSTable *st, MVMSTable *read_aside_st) {
     void                 *held_REPR_data               = st->REPR_data;
+    const MVMContainerSpec *held_container_spec        = st->container_spec;
+    void                 *held_container_data          = st->container_data;
     MVMObject           **held_type_check_cache        = st->type_check_cache;
     MVMuint16             held_type_check_cache_length = st->type_check_cache_length;
     MVMBoolificationSpec *held_boolification_spec      = st->boolification_spec;
@@ -2767,6 +2770,20 @@ static void exchange_with_read_aside_stable(MVMThreadContext *tc, MVMSTable *st,
     read_aside_st->type_check_cache_length = held_type_check_cache_length;
     read_aside_st->boolification_spec      = held_boolification_spec;
     read_aside_st->debug_name              = held_debug_name;
+
+    /* The container spec and its data, when the row has a spec; a row
+     * without one leaves the STable the spec it has. The data is stored
+     * first: code that finds the row's spec in the STable finds the row's
+     * data. (Code that loaded the held spec just before and loads the data
+     * now has the held spec with the row's data, which is the same kind of
+     * data unless the repossession changes the kind of the type's container
+     * spec.) */
+    if (read_aside_st->container_spec) {
+        st->container_data            = read_aside_st->container_data;
+        st->container_spec            = read_aside_st->container_spec;
+        read_aside_st->container_spec = held_container_spec;
+        read_aside_st->container_data = held_container_data;
+    }
 
     /* A REPR that notes the STable it reads into as used (P6int, P6num,
      * VMArray) noted the second one. */
@@ -2800,12 +2817,13 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
 
     /* A repossessed STable is in use while its row is read: reading the row
      * can run code and collections, and can throw. Its REPR data, type check
-     * cache, boolification spec and debug name are therefore read into a
-     * second STable of the same REPR, and the two exchange them when all of
-     * them are there. Until then the repossessed STable holds the four it
-     * held, whole; after a throw it still does, and the collector frees what
-     * was read with the second STable. Any other STable is read in place, as
-     * is the rest of a repossessed STable's row. */
+     * cache, boolification spec, debug name and container spec with the
+     * spec's data are therefore read into a second STable of the same REPR,
+     * and the two exchange them when all of them are there. Until then the
+     * repossessed STable holds what it held of these, whole; after a throw it
+     * still does, and the collector frees what was read with the second
+     * STable. Any other STable is read in place, as is the rest of a
+     * repossessed STable's row. */
     MVMSTable *read_aside_st = NULL;
     MVMSTable *read_into_st  = st;
 
@@ -2882,8 +2900,8 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
             fail_deserialize(tc, waste, reader, "Could not look up the container config for '%s'",
                 cname);
         }
-        cc->set_container_spec(tc, st);
-        st->container_spec->deserialize(tc, st, reader);
+        cc->set_container_spec(tc, read_into_st);
+        read_into_st->container_spec->deserialize(tc, read_into_st, reader);
     }
 
     /* Invocation spec. */
@@ -2953,7 +2971,8 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
 
     /* Everything a repossessed STable's row holds has been read. A row with
      * another layout than the STable has is refused; the STable keeps its
-     * REPR data, type check cache, boolification spec and debug name. */
+     * REPR data, type check cache, boolification spec, debug name and
+     * container spec. */
     if (read_aside_st) {
         if (repossessed_layout_differs(tc, st, read_aside_st)) {
             const char *debug_name = MVM_6model_get_stable_debug_name(tc, st);
@@ -2962,12 +2981,24 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
                 "(Probable attempt to load a module that was compiled against another build of a module it depends on).",
                 *debug_name ? debug_name : "<anon>", st->REPR->name);
         }
+
+        /* The container spec's post deserialize handler completes the
+         * spec's data from the REPR data of the type (value_desc_cont works
+         * out the offsets of two attributes). It is given the second STable,
+         * which holds the row's container data and the row's REPR data, and
+         * finds the type through the STable's WHAT: for the call the second
+         * STable gets a type object of its own. */
+        if (flags & STABLE_HAS_CONTAINER_SPEC && read_aside_st->container_spec->post_deserialize) {
+            MVMObject *read_aside_type = MVM_gc_allocate_type_object(tc, read_aside_st);
+            MVM_ASSIGN_REF(tc, &(read_aside_st->header), read_aside_st->WHAT, read_aside_type);
+            read_aside_st->container_spec->post_deserialize(tc, read_aside_st);
+        }
+
         exchange_with_read_aside_stable(tc, st, read_aside_st);
         MVM_gc_root_temp_pop(tc);
     }
-
     /* Call post deserialize handlerse. */
-    if (flags & STABLE_HAS_CONTAINER_SPEC && st->container_spec->post_deserialize)
+    else if (flags & STABLE_HAS_CONTAINER_SPEC && st->container_spec->post_deserialize)
         st->container_spec->post_deserialize(tc, st);
 
     /* Restore original read positions. */
