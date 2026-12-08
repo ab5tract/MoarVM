@@ -473,13 +473,18 @@ static void bind_attribute(MVMThreadContext *tc, MVMSTable *st, MVMObject *root,
     }
 }
 
-/* Checks if an attribute has been initialized. */
+/* Checks if an attribute has been initialized. A reference attribute is
+ * initialized when it holds an object. A flattened attribute has no state
+ * "not bound": it holds a value from the moment the object exists, so the
+ * answer for it is 1, and its bytes, which are as many as its type takes and
+ * not a pointer's, are not looked at. A native string is the exception: its
+ * slot is the pointer to the string, null until one is bound. */
 static MVMint64 is_attribute_initialized(MVMThreadContext *tc, MVMSTable *st, void *data, MVMObject *class_handle, MVMString *name, MVMint64 hint) {
     MVMP6opaqueREPRData *repr_data = (MVMP6opaqueREPRData *)st->REPR_data;
     MVMint64 slot;
 
     if (!repr_data)
-        MVM_exception_throw_adhoc(tc, "P6opaque: must compose %s before using bind_attribute_boxed", MVM_6model_get_stable_debug_name(tc, st));
+        MVM_exception_throw_adhoc(tc, "P6opaque: must compose %s before using is_attribute_initialized", MVM_6model_get_stable_debug_name(tc, st));
 
     data = MVM_p6opaque_real_data(tc, data);
     /* This can stay commented out until we actually pass something other than NO_HINT
@@ -487,8 +492,12 @@ static MVMint64 is_attribute_initialized(MVMThreadContext *tc, MVMSTable *st, vo
         try_get_slot(tc, repr_data, class_handle, name);
     */
     slot = try_get_slot(tc, repr_data, class_handle, name);
-    if (slot >= 0)
+    if (slot >= 0) {
+        MVMSTable *flattened_st = repr_data->flattened_stables[slot];
+        if (flattened_st && flattened_st->REPR->ID != MVM_REPR_ID_P6str)
+            return 1;
         return NULL != get_obj_at_offset(data, repr_data->attribute_offsets[slot]);
+    }
     else
         no_such_attribute(tc, "check if it's initialized", class_handle, name, st);
     return 0;

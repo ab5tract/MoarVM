@@ -384,3 +384,73 @@ test "the offset of an attribute is refused for what has none" {
         try result.expectHas(row.printed);
     }
 }
+
+// ---- attrinited ---------------------------------------------------------------------
+
+/// In a child: `is_attribute_initialized` on a type that is not composed.
+fn attributeInitializedOfUncomposedInChild(tc: *c.MVMThreadContext) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const key = newOpaqueType(tc, "Key");
+    const not_composed = newOpaqueType(tc, "NotComposed");
+    var body = std.mem.zeroes(c.MVMP6opaqueBody);
+    const answer = opaqueOps(tc).attr_funcs.is_attribute_initialized.?(tc, not_composed.st, &body, key, vmString(tc, "$!value"), c.MVM_NO_HINT);
+    childPrint("answered {d}\n", .{answer});
+}
+
+test "is_attribute_initialized: 1 for a flattened attribute, the pointer for a reference and a native string" {
+    // Row 7 of the P6opaque table: the answer for every attribute was
+    // "the eight bytes at its offset are not zero". For an integer or a
+    // number that is "its value is not 0", for an attribute narrower than
+    // a pointer it takes in the bytes of the attributes after it, and for
+    // the last narrow attribute of a body it reads past the body.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const types = Types.make(tc);
+    const key = newOpaqueType(tc, "Key");
+    const holder = newOpaqueType(tc, "Holder");
+    c.MVM_repr_compose(tc, holder, composeProtocol(tc, &types, &.{.{ .key = key, .attributes = &.{
+        .{ .name = "$!object" },
+        .{ .name = "$!int", .kind = .int64 },
+        .{ .name = "$!num", .kind = .num64 },
+        .{ .name = "$!narrow", .kind = .int8 },
+        .{ .name = "$!narrow_too", .kind = .int8 },
+        .{ .name = "$!str", .kind = .str },
+        .{ .name = "$!last_narrow", .kind = .int8 },
+    } }}));
+    const st: *c.MVMSTable = holder.st;
+    const attr_funcs = &st.REPR.*.attr_funcs;
+    const object: *Object = c.MVM_repr_alloc_init(tc, holder);
+    const Asked = struct { name: [*:0]const u8, fresh: i64, bound: i64 };
+    const asked = [_]Asked{
+        .{ .name = "$!object", .fresh = 0, .bound = 1 },
+        .{ .name = "$!int", .fresh = 1, .bound = 1 },
+        .{ .name = "$!num", .fresh = 1, .bound = 1 },
+        .{ .name = "$!narrow", .fresh = 1, .bound = 1 },
+        .{ .name = "$!narrow_too", .fresh = 1, .bound = 1 },
+        .{ .name = "$!str", .fresh = 0, .bound = 1 },
+        .{ .name = "$!last_narrow", .fresh = 1, .bound = 1 },
+    };
+    for (asked) |attribute| {
+        errdefer std.debug.print("{s}, fresh\n", .{attribute.name});
+        try expectEqual(attribute.fresh, attr_funcs.is_attribute_initialized.?(tc, st, bodyOf(object), key, vmString(tc, attribute.name), c.MVM_NO_HINT));
+    }
+    // Bound: the reference and the string to something, the integers and
+    // the number to zero.
+    attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), key, vmString(tc, "$!object"), c.MVM_NO_HINT, .{ .o = holder }, c.MVM_reg_obj);
+    attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), key, vmString(tc, "$!str"), c.MVM_NO_HINT, .{ .s = vmString(tc, "text") }, c.MVM_reg_str);
+    for ([_][*:0]const u8{ "$!int", "$!narrow", "$!narrow_too", "$!last_narrow" }) |name|
+        attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), key, vmString(tc, name), c.MVM_NO_HINT, .{ .i64 = 0 }, c.MVM_reg_int64);
+    attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), key, vmString(tc, "$!num"), c.MVM_NO_HINT, .{ .n64 = 0.0 }, c.MVM_reg_num64);
+    for (asked) |attribute| {
+        errdefer std.debug.print("{s}, bound\n", .{attribute.name});
+        try expectEqual(attribute.bound, attr_funcs.is_attribute_initialized.?(tc, st, bodyOf(object), key, vmString(tc, attribute.name), c.MVM_NO_HINT));
+    }
+
+    // The refusal for a type that is not composed named another function.
+    const uncomposed = try childRun(attributeInitializedOfUncomposedInChild, .{tc});
+    try uncomposed.expectThrew("P6opaque: must compose NotComposed before using is_attribute_initialized");
+}
