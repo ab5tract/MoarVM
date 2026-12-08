@@ -1529,7 +1529,24 @@ static void allocate_replaced_body(MVMThreadContext *tc, MVMObject *obj, MVMSTab
     void   *new      = MVM_calloc(1, new_size);
 
     /* Copy existing to new, no more than the one holds and the other takes.
-     * XXX Need more care here, as may have to re-barrier pointers. */
+     *
+     * The pointers this copies need no write barrier. The barrier is not
+     * about where a pointer is stored but about which object holds it: it
+     * puts the object on the list of old objects that may refer to young
+     * ones, and a collection finds the pointers of such an object through
+     * its REPR, which follows body->replaced. The copy gives the object no
+     * pointer it did not hold, so if it is old and holds a young one, it is
+     * on that list already. What a body grows by is zeroes.
+     *
+     * The copy moves what a flattened attribute owns outside the body (the
+     * mp_int of a P6bigint, the strings and arrays of a NativeCall body),
+     * where the REPR's copy_to would make a second one. That is why the old
+     * block is freed as bytes, with no gc_cleanup of its attributes. It
+     * needs the new body to be no shorter than what the old one holds: a
+     * copy that is cut leaves what lay past the cut owned by nothing.
+     * change_type refuses a type that lays a class of the object's type out
+     * differently, so it does not come here with a shorter one, and
+     * deserialize passes the object's own type. */
     memcpy(new, old, old_size < new_size ? old_size : new_size);
 
     /* Pointer switch, taking care of existing body issues. */

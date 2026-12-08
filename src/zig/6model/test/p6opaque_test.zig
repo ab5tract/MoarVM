@@ -1478,3 +1478,56 @@ test "change_type initializes the flattened attributes the new type adds" {
     try result.expectHas("$!added: 0\n");
     try result.expectHas("$!held: 2^40 + 0\n");
 }
+
+test "change_type copies no more of an object than the object holds" {
+    // The read bound of `allocate_replaced_body` (Task 2 of the other
+    // known bugs, review finding M3): an object says a type that is
+    // larger than the object was allocated for. The copy into the body of
+    // a still larger type took as many bytes as that type has, which are
+    // the bytes of whatever lies behind the object. Here a second object
+    // lies behind it in the nursery, its attributes all bits set.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+
+    const types = Types.make(tc);
+    const shared_key = newOpaqueType(tc, "Shared");
+    const extra_key = newOpaqueType(tc, "Extra");
+    const added_key = newOpaqueType(tc, "Added");
+    const shared_class: Class = .{ .key = shared_key, .attributes = &.{.{ .name = "$!a", .kind = .int64 }} };
+    const extra_class: Class = .{ .key = extra_key, .attributes = &.{ .{ .name = "$!b", .kind = .int64 }, .{ .name = "$!c", .kind = .int64 }, .{ .name = "$!d", .kind = .int64 } } };
+    const small_type = newOpaqueType(tc, "Small");
+    c.MVM_repr_compose(tc, small_type, composeProtocol(tc, &types, &.{shared_class}));
+    const large_type = newOpaqueType(tc, "Large");
+    c.MVM_repr_compose(tc, large_type, composeProtocol(tc, &types, &.{ extra_class, shared_class }));
+    const mixin_type = newMixinType(tc, "Mixin");
+    c.MVM_repr_compose(tc, mixin_type, composeProtocol(tc, &types, &.{ .{ .key = added_key, .attributes = &.{.{ .name = "$!added", .kind = .int64 }} }, extra_class, shared_class }));
+    const large_st: *c.MVMSTable = large_type.st;
+
+    // The two objects, one behind the other in the nursery.
+    c.MVM_gc_allocate_gen2_default_clear(tc);
+    const object: *Object = c.MVM_repr_alloc_init(tc, small_type);
+    const neighbour: *Object = c.MVM_repr_alloc_init(tc, large_type);
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    try expectEqual(@intFromPtr(object) + object.header.size, @intFromPtr(neighbour));
+    const small_st: *c.MVMSTable = small_type.st;
+    small_st.REPR.*.attr_funcs.bind_attribute.?(tc, small_st, object, bodyOf(object), shared_key, vmString(tc, "$!a"), c.MVM_NO_HINT, .{ .i64 = 0x1111111111111111 }, c.MVM_reg_int64);
+    for ([_][*:0]const u8{ "$!b", "$!c", "$!d" }) |name|
+        large_st.REPR.*.attr_funcs.bind_attribute.?(tc, large_st, neighbour, bodyOf(neighbour), extra_key, vmString(tc, name), c.MVM_NO_HINT, .{ .i64 = -1 }, c.MVM_reg_int64);
+    large_st.REPR.*.attr_funcs.bind_attribute.?(tc, large_st, neighbour, bodyOf(neighbour), shared_key, vmString(tc, "$!a"), c.MVM_NO_HINT, .{ .i64 = -1 }, c.MVM_reg_int64);
+
+    // The object says the large type and holds the small one's body.
+    object.st = large_st;
+    large_st.REPR.*.change_type.?(tc, object, mixin_type);
+    // The collector frees the new body with the object.
+    const body: *const c.MVMP6opaqueBody = @ptrCast(@alignCast(bodyOf(object)));
+    const new_body: [*]const u8 = @ptrCast(body.replaced.?);
+    const new_body_size = mixin_type.st.*.size - @sizeOf(c.MVMObject);
+    try expectEqual(@as(usize, 48), new_body_size);
+    // The pointer to a replaced body, then `$!a`, then zeroes.
+    var expected_body: [48]u8 = @splat(0);
+    @memset(expected_body[8..16], 0x11);
+    try std.testing.expectEqualSlices(u8, &expected_body, new_body[0..new_body_size]);
+}
