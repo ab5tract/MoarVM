@@ -2699,9 +2699,21 @@ static MVMint32 repossessed_layout_differs(MVMThreadContext *tc, MVMSTable *st, 
  * (MVM_6model_stable_gc_free), at a time when nothing reads it any more.
  *
  * Nothing in here allocates, so no collection of this thread runs between the
- * stores and the collector never sees the STable with half of each. Another
- * thread that reads the type check cache without a lock can still pair one
- * cache's length with the other's array, as it can around settypecache. */
+ * stores and the collector never sees the STable with half of each.
+ *
+ * Another thread reads the type check cache without a lock, the length and
+ * then the array (MVM_6model_try_cache_type_check), and can pair one cache's
+ * length with the other's array, as it can around settypecache. The two are
+ * therefore stored in the order that keeps the shorter length with the
+ * longer array for a reader that comes between the two stores: the length
+ * first when the cache does not grow, the array first when it grows. Three
+ * things remain. A reader that loaded the length of a longer cache before
+ * both stores and loads the array after both reads past the shorter array;
+ * no order of two stores helps it. The stores and the reader's loads are
+ * plain ones, which the C memory model lets a compiler reorder; only atomics
+ * on both sides close that. And a reader with a torn pair can miss a type
+ * that both caches hold, a false negative that the next check does not
+ * repeat. */
 static void exchange_with_read_aside_stable(MVMThreadContext *tc, MVMSTable *st, MVMSTable *read_aside_st) {
     void                 *held_REPR_data               = st->REPR_data;
     MVMObject           **held_type_check_cache        = st->type_check_cache;
@@ -2710,8 +2722,14 @@ static void exchange_with_read_aside_stable(MVMThreadContext *tc, MVMSTable *st,
     char                 *held_debug_name              = st->debug_name;
 
     st->REPR_data               = read_aside_st->REPR_data;
-    st->type_check_cache        = read_aside_st->type_check_cache;
-    st->type_check_cache_length = read_aside_st->type_check_cache_length;
+    if (read_aside_st->type_check_cache_length <= held_type_check_cache_length) {
+        st->type_check_cache_length = read_aside_st->type_check_cache_length;
+        st->type_check_cache        = read_aside_st->type_check_cache;
+    }
+    else {
+        st->type_check_cache        = read_aside_st->type_check_cache;
+        st->type_check_cache_length = read_aside_st->type_check_cache_length;
+    }
     st->boolification_spec      = read_aside_st->boolification_spec;
     st->debug_name              = read_aside_st->debug_name;
 
