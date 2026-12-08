@@ -2697,38 +2697,57 @@ static MVMint32 repossessed_layout_differs(MVMThreadContext *tc, MVMSTable *st, 
  * the repossessed one held, and the collector frees it with that STable
  * (MVM_6model_stable_gc_free), at a time when nothing reads it any more.
  *
- * Nothing in here allocates, so no collection of this thread runs between the
- * stores and the collector never sees the STable with half of each.
+ * Nothing in here allocates from the collector's heap, so no collection of
+ * this thread runs between the stores and the collector never sees the STable
+ * with half of each.
  *
  * Another thread reads the type check cache without a lock, the length and
- * then the array (MVM_6model_try_cache_type_check), and can pair one cache's
- * length with the other's array, as it can around settypecache. The two are
- * therefore stored in the order that keeps the shorter length with the
- * longer array for a reader that comes between the two stores: the length
- * first when the cache does not grow, the array first when it grows. Three
- * things remain. A reader that loaded the length of a longer cache before
- * both stores and loads the array after both reads past the shorter array;
- * no order of two stores helps it. The stores and the reader's loads are
- * plain ones, which the C memory model lets a compiler reorder; only atomics
- * on both sides close that. And a reader with a torn pair can miss a type
- * that both caches hold, a false negative that the next check does not
- * repeat. */
+ * then the array, and compares each entry with a type as a pointer
+ * (MVM_6model_try_cache_type_check, which the interpreter, the JIT and the
+ * specialiser all go through). It can pair one cache's length with the
+ * other's array, as it can around settypecache. Here every such pair stays
+ * inside an array. A cache that the row makes shorter, and not empty, gets
+ * an array of as many elements as the old one, the row's entries and then
+ * nulls, and keeps the row's length; and the array is stored before the
+ * length. A reader with the old length and the new array then reads to the
+ * end of the old length at most: the row's entries and nulls when the cache
+ * got shorter, some of the row's entries when it got longer. No reader has
+ * the new length with the old array, because the array is stored first. An
+ * empty cache has no array, and the reader tests for one. The collector,
+ * the serializer and the heap snapshot go by the length and never see the
+ * nulls; nothing else looks at the array's size.
+ *
+ * What remains. The stores and the reader's loads are plain ones, which the
+ * C memory model lets a compiler reorder; only atomics on both sides close
+ * that. While a load is in flight a reader can get a wrong answer, once: with
+ * the old length and a longer new array it misses a type that the row put
+ * behind the old length, and a type that is a C null (the reader does not
+ * test for one) equals a null of the tail. The array is sized from the
+ * length the STable holds at this exchange: a reader whose length is older
+ * than that (a settypecache or another exchange came in between) is not
+ * covered. And the old array lives until the second STable is collected. */
 static void exchange_with_read_aside_stable(MVMThreadContext *tc, MVMSTable *st, MVMSTable *read_aside_st) {
     void                 *held_REPR_data               = st->REPR_data;
     MVMObject           **held_type_check_cache        = st->type_check_cache;
     MVMuint16             held_type_check_cache_length = st->type_check_cache_length;
     MVMBoolificationSpec *held_boolification_spec      = st->boolification_spec;
     char                 *held_debug_name              = st->debug_name;
+    MVMuint16             read_type_check_cache_length = read_aside_st->type_check_cache_length;
+
+    /* The longer array for a cache that gets shorter, before the first store
+     * of the exchange: the second STable owns the block whatever follows, and
+     * its length is the row's still. */
+    if (read_aside_st->type_check_cache && read_type_check_cache_length < held_type_check_cache_length) {
+        MVMuint16 tail_index;
+        read_aside_st->type_check_cache = (MVMObject **)MVM_realloc(read_aside_st->type_check_cache,
+            held_type_check_cache_length * sizeof(MVMObject *));
+        for (tail_index = read_type_check_cache_length; tail_index < held_type_check_cache_length; tail_index++)
+            read_aside_st->type_check_cache[tail_index] = NULL;
+    }
 
     st->REPR_data               = read_aside_st->REPR_data;
-    if (read_aside_st->type_check_cache_length <= held_type_check_cache_length) {
-        st->type_check_cache_length = read_aside_st->type_check_cache_length;
-        st->type_check_cache        = read_aside_st->type_check_cache;
-    }
-    else {
-        st->type_check_cache        = read_aside_st->type_check_cache;
-        st->type_check_cache_length = read_aside_st->type_check_cache_length;
-    }
+    st->type_check_cache        = read_aside_st->type_check_cache;
+    st->type_check_cache_length = read_type_check_cache_length;
     st->boolification_spec      = read_aside_st->boolification_spec;
     st->debug_name              = read_aside_st->debug_name;
 
