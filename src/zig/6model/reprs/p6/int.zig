@@ -441,8 +441,10 @@ pub fn TypeHooks(comptime Source: type) type {
         /// made. An STable that was stubbed has REPR data already, read
         /// from these same bytes by `deserializeStableSize`, and it is
         /// filled in place: no second block. An STable without REPR data
-        /// gets a new block; that is a repossessed STable, whose old data
-        /// serialization.c has freed through `gcFreeReprData`. Both reads
+        /// gets a new block; that is the second STable that
+        /// serialization.c reads the row of a repossessed STable into
+        /// (`deserialize_stable`), which gives the block to the
+        /// repossessed STable when the whole row has been read. Both reads
         /// throw when the data ends early and the check throws for a width
         /// no type can have; either leaves the STable as it was and no
         /// block behind (OB36: the block used to be allocated first). Any

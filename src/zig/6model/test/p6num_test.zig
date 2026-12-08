@@ -409,8 +409,8 @@ test "get_storage_spec: a composed type's own spec, and the default for no REPR 
 
     // An STable without REPR data: the default. (A stub read from
     // serialized data has its REPR data from the moment it is stubbed; a
-    // repossessed STable has none between serialization.c's free and
-    // `deserialize_repr_data`.)
+    // repossessed STable keeps its data while serialization.c reads its
+    // row into a second STable.)
     var stub_st = std.mem.zeroes(c.MVMSTable);
     try expectEqual(@intFromPtr(default_spec), @intFromPtr(num.getStorageSpec(tc, &stub_st)));
 }
@@ -829,10 +829,10 @@ test "REPR data is allocated and freed through the REPR's allocator" {
     TestData.destroy(repr_data);
 
     // gc_free_repr_data frees what the STable holds and clears the pointer:
-    // serialization.c calls it on an STable that is being repossessed and
-    // goes on with the STable, and `deserialize_repr_data` fills the block
-    // an STable has (OB44's fix; the pointer left in place was OB38's
-    // window for this REPR).
+    // `deserialize_repr_data` fills the block an STable has, so a pointer
+    // left in place would be filled after the free (OB44's fix). Only the
+    // collector calls it since serialization.c reads the row of a
+    // repossessed STable into a second STable.
     var st = std.mem.zeroes(c.MVMSTable);
     st.REPR_data = TestData.create();
     test_table.gc_free_repr_data.?(no_tc, &st);
@@ -928,10 +928,10 @@ test "deserialize_stable_size reads the type's REPR data, and deserialize_repr_d
         try expectEqual(@intFromPtr(stub_block), @intFromPtr(stub_st.REPR_data));
         try expectSameReprData(reprDataOf(other_twin), stub_block);
 
-        // A repossession: serialization.c frees the REPR data of the STable
-        // it reads over, and goes on with the STable. The pointer is
-        // cleared, the STable answers the default meanwhile, and
-        // `deserialize_repr_data` allocates.
+        // An STable without REPR data, as the second STable is that
+        // serialization.c reads the row of a repossessed STable into: after
+        // the free the pointer is cleared, the STable answers the default,
+        // and `deserialize_repr_data` allocates.
         repr_ops.*.gc_free_repr_data.?(tc, &stub_st);
         try expect(stub_st.REPR_data == null);
         try expectSameSpec(&num.default_storage_spec, repr_ops.*.get_storage_spec.?(tc, &stub_st));

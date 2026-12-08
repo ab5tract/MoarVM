@@ -259,13 +259,14 @@ pub fn ReprDataStore(comptime Source: type, comptime Data: type) type {
         }
 
         /// `gc_free_repr_data` (P6int.c, P6num.c): frees the STable's REPR
-        /// data and clears the pointer, the C's `MVM_free_null`.
-        /// serialization.c calls this on an STable that is being
-        /// repossessed and then goes on with the STable
-        /// (`deserialize_stable`); `deserialize_repr_data` fills the block
-        /// an STable has, so the pointer must not outlive the block. An
-        /// STable that has no REPR data (a stub whose serialized REPR data
-        /// was refused) is left alone.
+        /// data and clears the pointer, the C's `MVM_free_null`. The
+        /// collector calls this when it frees the STable
+        /// (`MVM_6model_stable_gc_free`). A repossessed STable's REPR data
+        /// is freed the same way: serialization.c moves it into a second
+        /// STable (`deserialize_stable`) and leaves that one to the
+        /// collector, so no STable that is in use goes on without its
+        /// data. An STable that has no REPR data (a stub whose serialized
+        /// REPR data was refused) is left alone.
         pub fn gcFreeReprData(tc: Tc, st: St) callconv(.c) void {
             _ = tc;
             const repr_data: ?*Data = @ptrCast(@alignCast(st.*.REPR_data));
@@ -283,10 +284,10 @@ pub fn ReprDataStore(comptime Source: type, comptime Data: type) type {
 /// data, or `default_spec` when the STable has no REPR data. An STable
 /// stubbed from serialized data is not one: it has its REPR data, and so
 /// its own width, from the moment it is stubbed (the REPR's
-/// `TypeHooks.deserializeStableSize`). The ones that are left are an
-/// STable that is being repossessed, from the free of its old REPR data
-/// until `deserialize_repr_data` has run, and a stub whose serialized REPR
-/// data was refused. `default_spec` is the address of the REPR's
+/// `TypeHooks.deserializeStableSize`). The one that is left is a stub
+/// whose serialized REPR data was refused; a repossessed STable keeps its
+/// data while the row is read (`deserialize_stable` in serialization.c).
+/// `default_spec` is the address of the REPR's
 /// own constant, the C's static `default_storage_spec`. REPR data always
 /// holds a width that was checked (the new type's 64, or what `compose` or
 /// the deserializer accepted) and the spec made from it, so there is no
