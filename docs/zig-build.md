@@ -19,7 +19,7 @@ Options (`zig build --help` lists them):
 | `-Dcpu=` | `x86_64_v3` on x86_64, else `baseline` | the AVX2 class (Haswell, Zen and later); `-Dcpu=baseline` for a generic x86-64 build (gcc's default), `-Dcpu=native` for the host CPU. The Perl build's `--march` (default `x86-64-v3` with `--cc=zig`) is the same knob |
 | `-Djit=` | `true` on x86_64 | build the x86-64 JIT (DynASM via the zig-built minilua, tables from the Zig generators) |
 | `-Dstatic=` | `false` | build `libmoar.a` instead of `libmoar.so` |
-| `-Dmimalloc=` | `true` | use the bundled mimalloc |
+| `-Dmimalloc=` | `true`; `false` under `-Dasan` | use the bundled mimalloc |
 | `-Dzstd=` | `true` | link the system libzstd for heap snapshot format 3 |
 | `-Dnqp-stage0=` | `../src/vm/moar/stage0` | where `zig build test` finds nqp's stage0 bytecode |
 | `-Dnqp-prefix=` | unset | prefix of an installed MoarVM and nqp (`<P>/bin/nqp-m`) for `zig build strategy-test`; when given, `zig build test` runs that step too |
@@ -32,6 +32,8 @@ Options (`zig build --help` lists them):
 | `-Dzig-impl=` | `true` | compile the Zig implementations from the `[zig]` section of `build/sources.list` instead of the C files they replace |
 | `-Dzig-gc=` | `true` | also compile the Zig garbage collector from the `[zig-gc]` section; `false` keeps `src/gc` in C while the other Zig implementations stay Zig (the control of every GC comparison); needs `-Dzig-impl=true`, and giving it with `-Dzig-impl=false` is a configure error (see "Garbage collector") |
 | `-Dzig-reprs=` | `true` with the Zig collector | which Zig REPRs of the `[zig-reprs]` section of `build/sources.list` to compile instead of the C files they replace. Three forms: `true`, every line of the section; `false`, none, so those REPRs stay C while the collector and the other Zig implementations stay Zig; or REPR names separated by commas (`-Dzig-reprs=VMArray,P6int`), which builds the named REPRs in Zig and leaves the others C. It defaults to `false` when `-Dzig-impl` or `-Dzig-gc` is `false`, and anything but `false` with either of them off is a configure error: the Zig REPRs call the Zig collector directly. The section holds `VMArray`, `P6int`, `P6num` and `P6str`; see "REPRs" below for the names, the errors and the controls of a comparison |
+| `-Dasan=` | `false` | AddressSanitizer build: every C file is compiled with `-fsanitize=address -fno-omit-frame-pointer -g` and libmoar, `moar` and the test binaries link the shared runtime of `-Dasan-runtime`; turns mimalloc off (`-Dmimalloc=true` with it is a configure error), forces `-Dstrip=false`, keeps frame pointers; the Zig code is not instrumented; refused with `-Dstatic=true` (see "Memory checkers") |
+| `-Dasan-runtime=` | the system clang's `libclang_rt.asan.so` | absolute path of the shared AddressSanitizer runtime for `-Dasan`: zig ships none. The default is what `clang -print-file-name=libclang_rt.asan.so` prints (then `libclang_rt.asan-<arch>.so`); giving it without `-Dasan` is a configure error |
 | `-Dconfig-h=` | unset | path to an existing `gen/config.h` (the Perl build's `src/gen/config.h`) to build the Zig implementations against; only `zig build zig-objects` is supported with it |
 
 Always pass an absolute `--prefix`: it is baked into the binary's RUNPATH,
@@ -1355,7 +1357,115 @@ In order:
    fifth REPR exists), same commit, `tools/bench/repr/diff.sh`, the unit
    tests in both selections and under `-Doptimize=safe -Dstrip=false`.
 
+## Memory checkers
+
+### AddressSanitizer: `-Dasan`
+
+    zig build install --prefix /abs/path/to/prefix -Dasan=true
+    ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 /abs/path/to/prefix/bin/moar ...
+
+**What it builds.** Every C file of libmoar, of the bundled libraries (libuv, libtommath, dyncall,
+sha1, cmp) and of `moar` is compiled with `-fsanitize=address -fno-omit-frame-pointer -g`
+(`thirdparty.asan_cflags`), on top of the flags and the optimisation mode of the build asked for
+(`-O3` by default, the only mode it was run in). mimalloc is left out, because
+AddressSanitizer has to own `malloc`: `-Dmimalloc=true` with `-Dasan` is a configure error. Symbols
+and frame pointers are kept in the C objects and in the Zig object (`-Dstrip` is forced to `false`),
+so a report names function, file and line, and the runtime's unwinder can walk through Zig frames.
+Link-time optimisation stays as `-Dlto` says. `-Dasan` with `-Dstatic=true` is refused: it was not
+tried.
+
+**Where the runtime comes from.** Zig 0.17.1 instruments C (its clang is 22.1.8) but ships no
+AddressSanitizer runtime (`lib/zig` has `libtsan` and `ubsan_rt.zig` only): `zig cc
+-fsanitize=address` compiles, and its link ends with `undefined symbol: __asan_init` and the other
+`__asan_*` names. The build therefore links a shared runtime from outside zig,
+`-Dasan-runtime=<absolute path>`, by default the system clang's: what `clang
+-print-file-name=libclang_rt.asan.so` prints, then `libclang_rt.asan-<arch>.so` (the older layout).
+The instrumented objects check the runtime's interface version when they start
+(`__asan_version_mismatch_check_v8`); clang 23.1.5's runtime, the one this was run with, exports
+that name. gcc 16's `libasan.so.8` exports it too and a `moar` linked with it starts, but six unit
+tests of the collector that start a thread die inside that runtime (`AddressSanitizer failed to
+deallocate 0x40000 (262144) bytes`), so use a clang's.
+
+The runtime must be the first library an executable names, or it refuses to start (`ASan runtime
+does not come first in initial library list`). `moar` and the libmoar-linked test and benchmark
+binaries link it before libmoar. Its directory is the last entry of their RUNPATH, behind
+`$ORIGIN/../lib` and `<prefix>/lib`, so that a runtime in a system directory does not bring that
+directory's `libmoar.so` in ahead of the build's.
+
+**What it watches, and what it does not.**
+
+- Watched: every load and store of the instrumented C (MoarVM's own C files, the bundled
+  libraries, `main.c`) against the heap blocks of `malloc`, `calloc`, `realloc` and `free`, which
+  the runtime replaces for the whole process, the C stack frames and the C globals; `memcpy`,
+  `memmove` and `memset` called from that C (the compiler turns them into `__asan_memcpy` and its
+  siblings); the C library's string functions that libmoar imports (`strcmp`, `strcpy`, `strncpy`,
+  `strchr`, `strdup`, `memchr`, `memmem` and others), which the runtime intercepts. A segmentation
+  fault anywhere in the process is reported with its stack.
+- Heap blocks the Zig code allocates come from the same `malloc`, so they have red zones and
+  stay in quarantine after `free`: the C is caught when it touches one wrongly.
+- Not watched: **the Zig code's own loads and stores.** The Zig object (the hash engine, the
+  collector, the Zig REPRs, the shims) is compiled by zig without instrumentation, and its
+  `memcpy`, `memmove`, `memset` and `strlen` are the copies zig links into libmoar (local symbols
+  there), not the runtime's. With the default REPRs an overrun inside `VMArray`, `P6int`,
+  `P6num` or `P6str` is seen only if it ends in a segmentation fault or if C later touches the
+  damage; `-Dzig-reprs=false` puts those REPRs back in C, where they are watched. `strlen`
+  called from C is zig's copy too, so an overread by `strlen` itself is not reported.
+- Not watched: memory MoarVM hands out from blocks of its own. The nursery is one large block
+  and each generation-2 size class is carved from pages, so an overrun from one object into its
+  neighbour stays inside a valid block and is not reported; neither is a read of a dead object
+  whose page is still mapped. The C has no poisoning hooks for these (`src/memdebug.h` holds
+  valgrind macros nothing uses). An overrun past the end of such a block, or of anything
+  allocated on its own with `MVM_malloc` (REPR data, a VMArray's slots, a P6opaque's replaced
+  body, strings' storage), is reported.
+- Not watched: machine code the JIT emits, and the assembly of dyncall.
+
+**Options at run time.** The runtime reads `ASAN_OPTIONS`. The ones the port's runs used:
+
+| Option | Why |
+|---|---|
+| `detect_leaks=0` | leak detection is on by default and reports at exit; the unit tests keep blocks of their own, and the suites have not been triaged under it |
+| `allocator_may_return_null=1` | by default the runtime aborts on an allocation it cannot serve; with this `malloc` returns NULL and MoarVM's own "Memory allocation failed" is what the caller sees (tests of refused sizes expect it) |
+| `exitcode=66` | a process the runtime stops exits with 1 by default, which is also what an uncaught nqp exception gives |
+| `log_path=<dir>/report` | each report goes to `<dir>/report.<pid>` instead of standard error, which a test may capture or close |
+
+`zig build test -Dasan=true` builds and runs the unit tests against the instrumented libmoar; with
+the first two options in the environment its result is that of the default build, without them
+three of the four libmoar-linked roots fail: on leak reports for blocks the tests themselves keep
+(among them four tests that fork a child and check its exit status), and on one test that expects
+MoarVM's message for a refused allocation. Zig keeps a passing test run in its cache and does not
+look at `ASAN_OPTIONS`: after a pass, the same step with other options prints the cached result.
+
+**nqp and Rakudo.** Both compile their runners with the `cflags` of `nqp::backendconfig` and link
+them with `zig cc` and its `ldflags`. Under `-Dasan` `cflags` has the three flags, `ldflags` starts
+with the runtime's path and `ldrpath` ends with the runtime's directory, so configuring nqp with
+`--with-moar=<prefix>/bin/moar --prefix=<prefix>` and Rakudo with `--with-nqp=<prefix>/bin/nqp
+--prefix=<prefix>` gives runners that are instrumented and start. A runner built against another
+prefix cannot map an AddressSanitizer libmoar through `LD_LIBRARY_PATH`: it is not linked with the
+runtime, and the runtime refuses to start. A runner built against one AddressSanitizer prefix
+can map the libmoar of another one that way.
+
+### valgrind
+
+Valgrind watches the whole process, the Zig code included, so it is the instrument for the Zig
+side. It needs a build whose `malloc` is the C library's:
+
+    zig build install --prefix /abs/path/to/prefix -Dmimalloc=false -Dstrip=false
+    valgrind --smc-check=all-non-file --error-exitcode=99 \
+        /abs/path/to/prefix/bin/moar --libpath=<nqp prefix>/share/nqp/lib <nqp prefix>/share/nqp/lib/nqp.moarvm program.nqp
+
+(`--smc-check=all-non-file` because the JIT writes code into anonymous memory; `MVM_JIT_DISABLE=1`
+and `MVM_SPESH_DISABLE=1` take the JIT and the specialiser out when a report is to be narrowed
+down.) **This recipe was written down and not run.** On the machine the port is developed on
+valgrind 3.25.1 stops before the program starts, for any program, because the C library's dynamic
+linker is stripped and its debug symbols cannot be had: `A must-be-redirected function whose name
+matches the pattern: memcmp in an object with soname matching: ld-linux-x86-64.so.2 was not found
+[...] Possible fixes: (1, short term): install glibc's debuginfo package on this machine.` The
+distribution's debuginfod server answers 404 for the build ids of that glibc. Until the debug
+package of the installed glibc is on the machine, or a debuginfod server that has it is
+configured, nothing of the port has been run under valgrind.
+
 ## Not yet supported
 
 Any OS other than linux, any CPU other than x86_64, system libuv/libtommath/libffi, MSVC, coverage
-and sanitizer builds, `--relocatable`.
+builds, sanitizers other than AddressSanitizer (`-Dasan`), an AddressSanitizer build of the static
+library, `--relocatable`.
