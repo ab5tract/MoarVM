@@ -205,3 +205,30 @@ test "a second delegate of one kind is refused with the slots of the two" {
         }
     }
 }
+
+test "a second box target of one kind is refused with the slots of the two" {
+    // OB66: the second number printed was the attribute's index within its
+    // class where the first is a slot. The two are one number only for a
+    // class whose parents have no attributes.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const inherited: Attribute = .{ .name = "$!inherited" };
+    const Row = struct { kind: Kind, message: []const u8 };
+    const rows = [_]Row{
+        .{ .kind = .int64, .message = "While composing Composed: Duplicate box_target for native int: attributes 1 and 2" },
+        .{ .kind = .num64, .message = "While composing Composed: Duplicate box_target for native num: attributes 1 and 2" },
+        .{ .kind = .str, .message = "While composing Composed: Duplicate box_target for native str: attributes 1 and 2" },
+    };
+    for (rows, 0..) |row, row_index| {
+        errdefer std.debug.print("row {d}\n", .{row_index});
+        const first: Attribute = .{ .name = "$!first", .kind = row.kind, .box_target = true };
+        const second: Attribute = .{ .name = "$!second", .kind = row.kind, .box_target = true };
+        // The child class first, as a class HOW lists them: the parent's
+        // attribute gets slot 0.
+        const result = try childRun(composeInChild, .{ tc, @as([]const []const Attribute, &.{ &.{ first, second }, &.{inherited} }) });
+        try result.expectThrew(row.message);
+        try result.expectHas("state: no REPR data\n");
+    }
+}

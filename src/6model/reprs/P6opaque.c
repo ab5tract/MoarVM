@@ -908,7 +908,7 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                                     MVMint16 unbox_int_slot = repr_data->unbox_int_slot;
                                     free_repr_data(repr_data);
                                     MVM_exception_throw_adhoc(tc,
-                                        "While composing %s: Duplicate box_target for native int: attributes %d and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), unbox_int_slot, i);
+                                        "While composing %s: Duplicate box_target for native int: attributes %d and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), unbox_int_slot, cur_slot);
                                 }
                                 repr_data->unbox_int_slot = cur_slot;
                                 break;
@@ -921,7 +921,7 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                                     MVMint16 unbox_uint_slot = repr_data->unbox_uint_slot;
                                     free_repr_data(repr_data);
                                     MVM_exception_throw_adhoc(tc,
-                                        "While composing %s: Duplicate box_target for native uint: attributes %d and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), unbox_uint_slot, i);
+                                        "While composing %s: Duplicate box_target for native uint: attributes %d and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), unbox_uint_slot, cur_slot);
                                 }
                                 repr_data->unbox_uint_slot = cur_slot;
                                 break;
@@ -934,7 +934,7 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                                     MVMint16 unbox_num_slot = repr_data->unbox_num_slot;
                                     free_repr_data(repr_data);
                                     MVM_exception_throw_adhoc(tc,
-                                        "While composing %s: Duplicate box_target for native num: attributes %d and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), unbox_num_slot, i);
+                                        "While composing %s: Duplicate box_target for native num: attributes %d and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), unbox_num_slot, cur_slot);
                                 }
                                 repr_data->unbox_num_slot = cur_slot;
                                 break;
@@ -947,7 +947,7 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                                     MVMint16 unbox_str_slot = repr_data->unbox_str_slot;
                                     free_repr_data(repr_data);
                                     MVM_exception_throw_adhoc(tc,
-                                        "While composing %s: Duplicate box_target for native str: attributes %d and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), unbox_str_slot, i);
+                                        "While composing %s: Duplicate box_target for native str: attributes %d and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), unbox_str_slot, cur_slot);
                                 }
                                 repr_data->unbox_str_slot = cur_slot;
                                 break;
