@@ -310,3 +310,77 @@ test "a slice of an object with a positional delegate is refused" {
     const plain = try childRun(sliceInChild, .{ tc, false });
     try plain.expectThrew("This type (Sliced) does not support positional operations");
 }
+
+// ---- the offset of an attribute ----------------------------------------------------
+
+/// What `attributeOffsetInChild` asks for an offset.
+const OffsetQuestion = enum {
+    /// An attribute the class has.
+    known_name,
+    /// A name the class does not have.
+    missing_name,
+    /// A P6opaque type that is not composed.
+    not_composed,
+    /// A type of another REPR (BOOTArray).
+    not_p6opaque,
+};
+
+/// In a child: `MVM_p6opaque_attr_offset`, or its sibling that also gives
+/// the argument kind, for `question` on a class `Holder` with one integer
+/// attribute `$!value`.
+fn attributeOffsetInChild(tc: *c.MVMThreadContext, question: OffsetQuestion, with_arg_type: bool) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const types = Types.make(tc);
+    const key = newOpaqueType(tc, "Key");
+    const holder = newOpaqueType(tc, "Holder");
+    c.MVM_repr_compose(tc, holder, composeProtocol(tc, &types, &.{.{ .key = key, .attributes = &.{.{ .name = "$!value", .kind = .int64 }} }}));
+    const asked_type: *Object = switch (question) {
+        .known_name, .missing_name => holder,
+        .not_composed => newOpaqueType(tc, "NotComposed"),
+        .not_p6opaque => tc.instance.*.boot_types.BOOTArray,
+    };
+    const name = vmString(tc, if (question == .missing_name) "$!no_such" else "$!value");
+    var offset: usize = 0;
+    if (with_arg_type) {
+        var arg_type: c.MVMCallsiteFlags = 0;
+        c.MVM_p6opaque_attr_offset_and_arg_type(tc, asked_type, key, name, &offset, &arg_type);
+        childPrint("offset {d}, argument kind {d}\n", .{ offset, arg_type });
+    } else {
+        offset = c.MVM_p6opaque_attr_offset(tc, asked_type, key, name);
+        childPrint("offset {d}\n", .{offset});
+    }
+}
+
+test "the offset of an attribute is refused for what has none" {
+    // OB62 and row 3 of the P6opaque table: `MVM_p6opaque_attr_offset`
+    // read the REPR data of any type as a composed P6opaque's (a NULL for
+    // a type not composed, another REPR's data for a type of another
+    // REPR) and indexed the offsets with the -1 of a name the class does
+    // not have. Its caller is the container spec `value_desc_cont`, with
+    // the type and the names that `setcontspec` was given. The sibling
+    // checked the name and not the type.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const not_composed = "P6opaque: must compose NotComposed before asking for the offset of an attribute";
+    const not_p6opaque = "P6opaque: cannot get the offset of an attribute of BOOTArray, a type of the representation VMArray";
+    const Row = struct { question: OffsetQuestion, with_arg_type: bool = false, message: ?[]const u8, printed: []const u8 = "" };
+    const rows = [_]Row{
+        .{ .question = .known_name, .message = null, .printed = "offset 8\n" },
+        .{ .question = .missing_name, .message = "P6opaque: no such attribute '$!no_such' on type Key in a Holder when trying to get the offset of" },
+        .{ .question = .not_composed, .message = not_composed },
+        .{ .question = .not_p6opaque, .message = not_p6opaque },
+        // 2 is MVM_CALLSITE_ARG_INT.
+        .{ .question = .known_name, .with_arg_type = true, .message = null, .printed = "offset 8, argument kind 2\n" },
+        .{ .question = .missing_name, .with_arg_type = true, .message = "P6opaque: no such attribute '$!no_such' on type Key in a Holder when trying to get a value" },
+        .{ .question = .not_composed, .with_arg_type = true, .message = not_composed },
+        .{ .question = .not_p6opaque, .with_arg_type = true, .message = not_p6opaque },
+    };
+    for (rows, 0..) |row, row_index| {
+        errdefer std.debug.print("row {d}\n", .{row_index});
+        const result = try childRun(attributeOffsetInChild, .{ tc, row.question, row.with_arg_type });
+        if (row.message) |message| try result.expectThrew(message) else try result.expectReturned();
+        try result.expectHas(row.printed);
+    }
+}

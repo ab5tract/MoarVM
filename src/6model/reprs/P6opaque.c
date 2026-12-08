@@ -2346,12 +2346,31 @@ static const MVMREPROps P6opaque_this_repr = {
     NULL, /* describe_refs */
 };
 
+/* The REPR data of a type that is asked for the offset of an attribute. The
+ * type is whatever the caller was given (the configurer of a container spec
+ * asks for the type that setcontspec names), so it may be of another
+ * representation, whose REPR data is not P6opaque's, or not composed yet. */
+static MVMP6opaqueREPRData * repr_data_for_attr_offset(MVMThreadContext *tc, MVMObject *type) {
+    MVMSTable *st = STABLE(type);
+    if (st->REPR->ID != MVM_REPR_ID_P6opaque)
+        MVM_exception_throw_adhoc(tc,
+            "P6opaque: cannot get the offset of an attribute of %s, a type of the representation %s",
+            MVM_6model_get_stable_debug_name(tc, st), st->REPR->name);
+    if (!st->REPR_data)
+        MVM_exception_throw_adhoc(tc,
+            "P6opaque: must compose %s before asking for the offset of an attribute",
+            MVM_6model_get_stable_debug_name(tc, st));
+    return (MVMP6opaqueREPRData *)st->REPR_data;
+}
+
 /* Get the pointer offset of an attribute. Used for optimizing access to it on
  * precisely known types. */
 size_t MVM_p6opaque_attr_offset(MVMThreadContext *tc, MVMObject *type,
                                 MVMObject *class_handle, MVMString *name) {
-    MVMP6opaqueREPRData *repr_data = (MVMP6opaqueREPRData *)type->st->REPR_data;
-    size_t slot = try_get_slot(tc, repr_data, class_handle, name);
+    MVMP6opaqueREPRData *repr_data = repr_data_for_attr_offset(tc, type);
+    MVMint64 slot = try_get_slot(tc, repr_data, class_handle, name);
+    if (slot < 0)
+        no_such_attribute(tc, "get the offset of", class_handle, name, type->st);
     return repr_data->attribute_offsets[slot];
 }
 
@@ -2359,7 +2378,7 @@ size_t MVM_p6opaque_attr_offset(MVMThreadContext *tc, MVMObject *type,
  * is. Only valid on attribute types that can be passed as arguments. */
 void MVM_p6opaque_attr_offset_and_arg_type(MVMThreadContext *tc, MVMObject *type,
         MVMObject *class_handle, MVMString *name, size_t *offset_out, MVMCallsiteFlags *type_out) {
-    MVMP6opaqueREPRData *repr_data = (MVMP6opaqueREPRData *)type->st->REPR_data;
+    MVMP6opaqueREPRData *repr_data = repr_data_for_attr_offset(tc, type);
     MVMint64 slot = try_get_slot(tc, repr_data, class_handle, name);
     if (slot < 0)
         no_such_attribute(tc, "get a value", class_handle, name, type->st);
