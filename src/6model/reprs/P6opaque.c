@@ -42,6 +42,19 @@ MVM_STATIC_INLINE MVMuint32 attribute_storage_bytes(MVMuint32 bits) {
     return (bits + 7) / 8;
 }
 
+/* The limits of a type. They follow from the widths of what holds a layout.
+ * An object's size is the 16 bits of its header, and a size is a multiple of
+ * 8 bytes, so 65,528 is the largest; with the size bounded, every offset fits
+ * the 16 bits of attribute_offsets and of the interpreter's operands. The
+ * lists of slots (initialize_slots, gc_mark_slots, gc_cleanup_slots, the
+ * box and delegate slots) are signed 16 bits with -1 for "none", so a slot
+ * number is 32,767 at most. The entries of the name map are counted in 16
+ * bits when a type is serialized. compose and the reader refuse a type
+ * beyond these. */
+#define MVM_P6OPAQUE_MAX_OBJECT_SIZE 65528
+#define MVM_P6OPAQUE_MAX_ATTRIBUTES  32768
+#define MVM_P6OPAQUE_MAX_CLASSES     65535
+
 /* Helper for finding a slot number. */
 static MVMint64 try_get_slot(MVMThreadContext *tc, MVMP6opaqueREPRData *repr_data, MVMObject *class_key, MVMString *name) {
     if (repr_data->name_to_index_mapping) {
@@ -722,7 +735,7 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
     MVMint64   unbox_int_slot, unbox_uint_slot, unbox_num_slot, unbox_str_slot,
                pos_del_slot, ass_del_slot;
     MVMuint16  mi;
-    MVMuint64  cur_alloc_addr;
+    MVMuint64  cur_alloc_addr, object_size;
     MVMObject *info;
     MVMP6opaqueREPRData *repr_data;
 
@@ -750,11 +763,16 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
      * called, throws before there is REPR data that the throw would leave
      * behind. On the way it looks for multiple inheritance, counts the
      * attributes and finds the slots to box and to delegate to; -1 says that
-     * a type has none. */
+     * a type has none. It also lays the object out, for its size. */
     mro_count       = REPR(info)->elems(tc, STABLE(info), info, OBJECT_BODY(info));
+    if (mro_count > MVM_P6OPAQUE_MAX_CLASSES)
+        MVM_exception_throw_adhoc(tc,
+            "While composing %s: Too many classes (%"PRId64"); a type can have %d at most",
+            MVM_6model_get_stable_debug_name(tc, st), mro_count, MVM_P6OPAQUE_MAX_CLASSES);
     mro_pos         = mro_count;
     mi              = 0;
     cur_slot        = 0;
+    cur_alloc_addr  = sizeof(MVMP6opaqueBody);
     unbox_int_slot  = -1;
     unbox_uint_slot = -1;
     unbox_num_slot  = -1;
@@ -792,6 +810,8 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
             MVMint64 is_box_target = REPR(attr_info)->ass_funcs.exists_key(tc,
                 STABLE(attr_info), attr_info, OBJECT_BODY(attr_info), (MVMObject *)str_box_target);
             MVMint8 inlined = 0;
+            MVMuint32 bits = sizeof(MVMObject *) * 8;
+            MVMuint32 align = ALIGNOF(void *);
 
             /* Ensure we have a name, and one that a string can be had of. */
             if (MVM_is_null(tc, name_obj))
@@ -805,6 +825,8 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                 const MVMStorageSpec *spec = REPR(type)->get_storage_spec(tc, STABLE(type));
                 if (spec->inlineable == MVM_STORAGE_SPEC_INLINED) {
                     unboxed_type = spec->boxed_primitive;
+                    bits = spec->bits;
+                    align = spec->align;
                     inlined = 1;
 
                     /* A type has one target at most for each primitive it
@@ -843,6 +865,11 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                 }
             }
 
+            /* The attribute's place in the object, as the second pass
+             * gives it. */
+            align_to(&cur_alloc_addr, align);
+            cur_alloc_addr += attribute_storage_bytes(bits);
+
             /* An object attribute may have a value to auto-viv it with. */
             if (!inlined && MVM_repr_exists_key(tc, attr_info, str_avc))
                 MVM_repr_at_key_o(tc, attr_info, str_avc);
@@ -874,6 +901,20 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
         }
     }
     total_attrs = cur_slot;
+
+    /* A type beyond the limits is refused. Until this was checked, a type of
+     * more than 65,528 bytes was composed with offsets cut to 16 bits, and
+     * its objects were allocated with a size cut to 16 bits. */
+    if (total_attrs > MVM_P6OPAQUE_MAX_ATTRIBUTES)
+        MVM_exception_throw_adhoc(tc,
+            "While composing %s: Too many attributes (%"PRId64"); a type can have %d at most",
+            MVM_6model_get_stable_debug_name(tc, st), total_attrs, MVM_P6OPAQUE_MAX_ATTRIBUTES);
+    align_to(&cur_alloc_addr, ALIGNOF(void *));
+    object_size = sizeof(MVMP6opaque) + (cur_alloc_addr - sizeof(MVMP6opaqueBody));
+    if (object_size > MVM_P6OPAQUE_MAX_OBJECT_SIZE)
+        MVM_exception_throw_adhoc(tc,
+            "While composing %s: Object too large (%"PRIu64" bytes); an object can have %d at most",
+            MVM_6model_get_stable_debug_name(tc, st), object_size, MVM_P6OPAQUE_MAX_OBJECT_SIZE);
 
     /* Allocate the representation data and what the counts size. */
     repr_data = (MVMP6opaqueREPRData *)MVM_calloc(1, sizeof(MVMP6opaqueREPRData));
@@ -1060,11 +1101,16 @@ static void deserialize_stable_size(MVMThreadContext *tc, MVMSTable *st, MVMSeri
     MVMint64  num_attributes = MVM_serialization_read_int(tc, reader);
     MVMuint64 cur_offset = sizeof(MVMP6opaque);
     MVMint64  i;
+    if (num_attributes < 0 || num_attributes > MVM_P6OPAQUE_MAX_ATTRIBUTES)
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: P6opaque's number of attributes out of range (%"PRId64").", num_attributes);
     for (i = 0; i < num_attributes; i++) {
         if (MVM_serialization_read_int(tc, reader)) {
             MVMSTable *st = MVM_serialization_read_stable_ref(tc, reader);
             const MVMStorageSpec *ss = st->REPR->get_storage_spec(tc, st);
             if (ss->inlineable) {
+                if (ss->align == 0)
+                    MVM_exception_throw_adhoc(tc, "Serialization error: Storage Spec of P6opaque must not have align set to 0.");
                 /* A width below a byte takes one byte, here as in compose
                  * and in deserialize_repr_data (attribute_storage_bytes). */
                 align_to(&cur_offset, (MVMuint32)ss->align);
@@ -1082,6 +1128,9 @@ static void deserialize_stable_size(MVMThreadContext *tc, MVMSTable *st, MVMSeri
     }
 
     align_to(&cur_offset, ALIGNOF(void *));
+    if (cur_offset > MVM_P6OPAQUE_MAX_OBJECT_SIZE)
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: P6opaque's object size out of range (%"PRIu64" bytes).", cur_offset);
     st->size = cur_offset;
     MVM_ASSERT_ALIGNED(st->size, ALIGNOF(void *));
 }
@@ -1172,27 +1221,44 @@ static void serialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializ
  * throws while the block belongs to nothing that would free it. */
 static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {
     const MVMint32 row_start = *(reader->cur_read_offset);
-    MVMuint16 i, num_attributes, num_classes;
+    MVMint64 row_num_attributes, row_num_classes, row_index;
+    MVMuint16 i, num_classes;
     MVMuint32 j, num_rooted_values;
     MVMuint64 cur_offset;
     MVMint16 cur_initialize_slot, cur_gc_mark_slot, cur_gc_cleanup_slot;
     MVMP6opaqueREPRData *repr_data;
 
-    /* First pass. */
-    num_attributes = (MVMuint16)MVM_serialization_read_int(tc, reader);
-    for (i = 0; i < num_attributes; i++) {
+    /* First pass. Every number is compared as the 64-bit value that was
+     * read, before the second pass stores it into a narrower field. */
+    row_num_attributes = MVM_serialization_read_int(tc, reader);
+    if (row_num_attributes < 0 || row_num_attributes > MVM_P6OPAQUE_MAX_ATTRIBUTES)
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: P6opaque's number of attributes out of range (%"PRId64").", row_num_attributes);
+    cur_offset = sizeof(MVMP6opaqueBody);
+    for (row_index = 0; row_index < row_num_attributes; row_index++) {
         if (MVM_serialization_read_int(tc, reader)) {
             MVMSTable *flattened_st = MVM_serialization_read_stable_ref(tc, reader);
             const MVMStorageSpec *spec = flattened_st->REPR->get_storage_spec(tc, flattened_st);
             if (spec->align == 0)
                 MVM_exception_throw_adhoc(tc, "Serialization error: Storage Spec of P6opaque must not have align set to 0.");
+            align_to(&cur_offset, spec->align);
+            cur_offset += attribute_storage_bytes(spec->bits);
+        }
+        else {
+            align_to(&cur_offset, ALIGNOF(MVMObject *));
+            cur_offset += sizeof(MVMObject *);
         }
     }
+    align_to(&cur_offset, ALIGNOF(void *));
+    cur_offset += sizeof(MVMP6opaque) - sizeof(MVMP6opaqueBody);
+    if (cur_offset > MVM_P6OPAQUE_MAX_OBJECT_SIZE)
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: P6opaque's object size out of range (%"PRIu64" bytes).", cur_offset);
 
     MVM_serialization_read_int(tc, reader); /* mi */
 
     if (MVM_serialization_read_int(tc, reader))
-        for (i = 0; i < num_attributes; i++)
+        for (row_index = 0; row_index < row_num_attributes; row_index++)
             MVM_serialization_read_ref(tc, reader);
 
     MVM_serialization_read_int(tc, reader); /* unbox_int_slot */
@@ -1202,22 +1268,29 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
     MVM_serialization_read_int(tc, reader); /* unbox_str_slot */
 
     if (MVM_serialization_read_int(tc, reader)) {
-        for (i = 0; i < num_attributes; i++) {
+        for (row_index = 0; row_index < row_num_attributes; row_index++) {
             MVMuint16 repr_id = MVM_serialization_read_int(tc, reader);
             MVMuint16 slot = MVM_serialization_read_int(tc, reader);
-            if (slot > num_attributes)
-                MVM_exception_throw_adhoc(tc, "Serialization error: P6opaque's unbox slot out of range (slot %d > %d attributes).", slot, num_attributes);
+            if (slot > row_num_attributes)
+                MVM_exception_throw_adhoc(tc, "Serialization error: P6opaque's unbox slot out of range (slot %d > %d attributes).", slot, (int)row_num_attributes);
             if (repr_id >= MVM_REPR_MAX_COUNT)
                 MVM_exception_throw_adhoc(tc, "Serialization error: P6opaque's unbox slot repr id out of range (repr id %d >= %d).", repr_id, MVM_REPR_MAX_COUNT);
         }
     }
 
-    num_classes = (MVMuint16)MVM_serialization_read_int(tc, reader);
-    for (i = 0; i < num_classes; i++) {
-        MVMuint32 num_attrs;
+    row_num_classes = MVM_serialization_read_int(tc, reader);
+    if (row_num_classes < 0 || row_num_classes > MVM_P6OPAQUE_MAX_CLASSES)
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: P6opaque's number of classes out of range (%"PRId64").", row_num_classes);
+    for (row_index = 0; row_index < row_num_classes; row_index++) {
+        MVMint64 class_num_attributes, name_index;
         MVM_serialization_read_ref(tc, reader); /* class_key */
-        num_attrs = MVM_serialization_read_int(tc, reader);
-        for (j = 0; j < num_attrs; j++) {
+        /* A class has no more attributes than the type. */
+        class_num_attributes = MVM_serialization_read_int(tc, reader);
+        if (class_num_attributes < 0 || class_num_attributes > row_num_attributes)
+            MVM_exception_throw_adhoc(tc,
+                "Serialization error: P6opaque's number of attributes out of range (%"PRId64").", class_num_attributes);
+        for (name_index = 0; name_index < class_num_attributes; name_index++) {
             MVM_serialization_read_str(tc, reader); /* name */
             MVM_serialization_read_int(tc, reader); /* slot */
         }

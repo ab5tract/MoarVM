@@ -967,3 +967,151 @@ test "a row that ends before its last number leaves no block behind" {
     if (liveAllocatedBytes() == null) return error.SkipZigTest;
     try result.expectHas("blocks left: about 0 KiB");
 }
+
+// ---- the limits of a type ----------------------------------------------------------
+
+/// What a child composes for a test of the limits.
+const LimitProtocol = struct {
+    /// Attributes of the one class with attributes.
+    reference_attributes: usize = 0,
+    byte_attributes: usize = 0,
+    /// Classes without attributes after it.
+    empty_classes: usize = 0,
+};
+
+/// In a child: a type `Composed` composed from `protocol`. The exit report
+/// prints what the type holds.
+fn composeLimitInChild(tc: *c.MVMThreadContext, protocol: LimitProtocol) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const page_allocator = std.heap.page_allocator;
+    const types = Types.make(tc);
+    const key = newOpaqueType(tc, "Key");
+    const attributes = page_allocator.alloc(Attribute, protocol.reference_attributes + protocol.byte_attributes) catch unreachable;
+    for (attributes, 0..) |*attribute, attribute_index| {
+        attribute.* = .{ .name = "$!attribute", .kind = if (attribute_index < protocol.reference_attributes) .object else .int8 };
+    }
+    const classes = page_allocator.alloc(Class, 1 + protocol.empty_classes) catch unreachable;
+    classes[0] = .{ .key = key, .attributes = attributes };
+    for (classes[1..]) |*class| class.* = .{ .key = key, .attributes = &.{} };
+    const composed_type = newOpaqueType(tc, "Composed");
+    watched_st = composed_type.st;
+    int_test.child_exit_report = &reportWatchedType;
+    c.MVM_repr_compose(tc, composed_type, composeProtocol(tc, &types, classes));
+}
+
+test "compose refuses a type beyond the limits of a layout" {
+    // Row 10 of the P6opaque table and OB65: nothing checked a type
+    // against the 16 bits its offsets, its objects' size and its slot
+    // numbers are held in. A type of 8,188 reference attributes was
+    // composed with a size of 65,536, which an object's header holds as 0.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const Limit = struct { protocol: LimitProtocol, message: ?[]const u8, state: []const u8 = "state: no REPR data\n" };
+    const limits = [_]Limit{
+        // 24 bytes of header, 8 for a replaced body, 8,187 pointers.
+        .{ .protocol = .{ .reference_attributes = 8187 }, .message = null, .state = "state: 8187 attributes, size 65528\n" },
+        .{ .protocol = .{ .reference_attributes = 8187, .byte_attributes = 1 }, .message = "While composing Composed: Object too large (65536 bytes); an object can have 65528 at most" },
+        .{ .protocol = .{ .reference_attributes = 8188 }, .message = "While composing Composed: Object too large (65536 bytes); an object can have 65528 at most" },
+        .{ .protocol = .{ .byte_attributes = 32768 }, .message = null, .state = "state: 32768 attributes, size 32800\n" },
+        .{ .protocol = .{ .byte_attributes = 32769 }, .message = "While composing Composed: Too many attributes (32769); a type can have 32768 at most" },
+        // Too many attributes is said before too large.
+        .{ .protocol = .{ .reference_attributes = 32769 }, .message = "While composing Composed: Too many attributes (32769); a type can have 32768 at most" },
+        .{ .protocol = .{ .reference_attributes = 1, .empty_classes = 65534 }, .message = null, .state = "state: 1 attributes, size 40\n" },
+        .{ .protocol = .{ .reference_attributes = 1, .empty_classes = 65535 }, .message = "While composing Composed: Too many classes (65536); a type can have 65535 at most" },
+    };
+    for (limits, 0..) |limit, limit_index| {
+        errdefer std.debug.print("limit {d}\n", .{limit_index});
+        const result = try childRun(composeLimitInChild, .{ tc, limit.protocol });
+        if (limit.message) |message| try result.expectThrew(message) else try result.expectReturned();
+        try result.expectHas(limit.state);
+    }
+}
+
+/// Which of the two functions that read a row of REPR data a child calls.
+const ReadSlot = enum { repr_data, stable_size };
+
+/// In a child: `row` written and then read into an STable of `held_size`
+/// bytes without REPR data, by `deserialize_repr_data` or by
+/// `deserialize_stable_size`. Prints `read, size N` when the read returns;
+/// the exit report prints what the STable holds and what was left
+/// allocated.
+fn readRowInChild(tc: *c.MVMThreadContext, row: ReprDataRow, read_slot: ReadSlot, held_size: u32) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    var row_writer: RowWriter = undefined;
+    row_writer.init(tc);
+    writeRow(tc, &row_writer, row);
+    var row_reader: RowReader = undefined;
+    row_reader.init(&row_writer, row_writer.written());
+    child_read_st = unreadStable(tc, held_size);
+    watched_st = &child_read_st;
+    int_test.child_exit_report = &reportTypeAndLiveBytes;
+    live_bytes_before_call = liveAllocatedBytes();
+    switch (read_slot) {
+        .repr_data => opaqueOps(tc).deserialize_repr_data.?(tc, &child_read_st, row_reader.reader),
+        .stable_size => opaqueOps(tc).deserialize_stable_size.?(tc, &child_read_st, row_reader.reader),
+    }
+    childPrint("read, size {d}\n", .{child_read_st.size});
+}
+
+/// `count` reference attributes, for a row.
+fn referenceAttributes(count: usize) []const RowAttribute {
+    const attributes = std.heap.page_allocator.alloc(RowAttribute, count) catch unreachable;
+    for (attributes) |*attribute| attribute.* = .{};
+    return attributes;
+}
+
+test "the reader refuses a row beyond the limits of a layout" {
+    // OB65 and OB55's "sized from an unchecked count": the reader cut the
+    // number of attributes and the number of classes to 16 bits without a
+    // look, so a row that says 65,539 was read as one of 3, and checked
+    // no size.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const key = newOpaqueType(tc, "Key");
+    const three = referenceAttributes(3);
+    const three_names: []const RowName = &.{ .{ .slot = 0 }, .{ .slot = 1 }, .{ .slot = 2 } };
+    const one_class: []const RowClass = &.{.{ .key = key, .names = three_names }};
+    const too_large = "Serialization error: P6opaque's object size out of range (65536 bytes).";
+    const Limit = struct { row: ReprDataRow, read_slot: ReadSlot = .repr_data, held_size: u32 = 56, message: ?[]const u8, printed: []const u8 = "state: no REPR data\n" };
+    const limits = [_]Limit{
+        .{ .row = .{ .attributes = three, .classes = one_class }, .message = null, .printed = "state: 3 attributes, size 56\n" },
+        .{ .row = .{ .attributes = three, .classes = one_class }, .read_slot = .stable_size, .held_size = 0, .message = null, .printed = "read, size 56\n" },
+        // The number of attributes.
+        .{ .row = .{ .written_attribute_count = -1 }, .message = "Serialization error: P6opaque's number of attributes out of range (-1)." },
+        .{ .row = .{ .written_attribute_count = -1 }, .read_slot = .stable_size, .message = "Serialization error: P6opaque's number of attributes out of range (-1)." },
+        .{ .row = .{ .written_attribute_count = 32769 }, .message = "Serialization error: P6opaque's number of attributes out of range (32769)." },
+        .{ .row = .{ .written_attribute_count = 32769 }, .read_slot = .stable_size, .message = "Serialization error: P6opaque's number of attributes out of range (32769)." },
+        // 65,536 + 3, which 16 bits hold as 3, with the row of 3.
+        .{ .row = .{ .written_attribute_count = 65539, .attributes = three, .classes = one_class }, .message = "Serialization error: P6opaque's number of attributes out of range (65539)." },
+        .{ .row = .{ .written_attribute_count = 65539, .attributes = three, .classes = one_class }, .read_slot = .stable_size, .message = "Serialization error: P6opaque's number of attributes out of range (65539)." },
+        // The size: 8,187 pointers are the most.
+        .{ .row = .{ .attributes = referenceAttributes(8187) }, .held_size = 65528, .message = null, .printed = "state: 8187 attributes, size 65528\n" },
+        .{ .row = .{ .attributes = referenceAttributes(8187) }, .read_slot = .stable_size, .held_size = 0, .message = null, .printed = "read, size 65528\n" },
+        .{ .row = .{ .attributes = referenceAttributes(8188) }, .held_size = 65528, .message = too_large },
+        .{ .row = .{ .attributes = referenceAttributes(8188) }, .read_slot = .stable_size, .held_size = 0, .message = too_large },
+        // The number of classes.
+        .{ .row = .{ .attributes = three, .written_class_count = -1 }, .message = "Serialization error: P6opaque's number of classes out of range (-1)." },
+        .{ .row = .{ .attributes = three, .written_class_count = 65536 }, .message = "Serialization error: P6opaque's number of classes out of range (65536)." },
+        // 65,536 + 1, which 16 bits hold as 1, with the row of 1.
+        .{ .row = .{ .attributes = three, .written_class_count = 65537, .classes = one_class }, .message = "Serialization error: P6opaque's number of classes out of range (65537)." },
+        // The number of a class's names: no more than the type has
+        // attributes.
+        .{ .row = .{ .attributes = three, .classes = &.{.{ .key = key, .written_name_count = -1 }} }, .message = "Serialization error: P6opaque's number of attributes out of range (-1)." },
+        .{ .row = .{ .attributes = three, .classes = &.{.{ .key = key, .written_name_count = 4, .names = three_names }} }, .message = "Serialization error: P6opaque's number of attributes out of range (4)." },
+        // 2^32 + 3, which 32 bits hold as 3, with the names of 3.
+        .{ .row = .{ .attributes = three, .classes = &.{.{ .key = key, .written_name_count = 4294967299, .names = three_names }} }, .message = "Serialization error: P6opaque's number of attributes out of range (4294967299)." },
+    };
+    for (limits, 0..) |limit, limit_index| {
+        errdefer std.debug.print("limit {d}\n", .{limit_index});
+        const result = try childRun(readRowInChild, .{ tc, limit.row, limit.read_slot, limit.held_size });
+        if (limit.message) |message| try result.expectThrew(message) else try result.expectReturned();
+        try result.expectHas(limit.printed);
+        if (liveAllocatedBytes() != null and limit.message != null) try result.expectHas("blocks left: about 0 KiB");
+    }
+}
