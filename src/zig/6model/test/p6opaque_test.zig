@@ -1318,6 +1318,96 @@ fn reportChangedObject() void {
     });
 }
 
+/// In a child: an object of a type `Base` whose one class `Shared` has
+/// `base_attributes`, each bound (a reference to the type `Base`, an
+/// integer to 2^40 + its position), is changed to a mixin type `Mixin`
+/// of the classes `Added` (one reference attribute `$!added`) and
+/// `Shared` with `mixin_attributes`. Prints what the attributes of
+/// `Shared` read as through the new type when the change returns.
+fn changeTypeInChild(tc: *c.MVMThreadContext, base_attributes: []const Attribute, mixin_attributes: []const Attribute) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const types = Types.make(tc);
+    const shared_key = newOpaqueType(tc, "Shared");
+    const added_key = newOpaqueType(tc, "Added");
+    const base_type = newOpaqueType(tc, "Base");
+    c.MVM_repr_compose(tc, base_type, composeProtocol(tc, &types, &.{.{ .key = shared_key, .attributes = base_attributes }}));
+    const mixin_type = newMixinType(tc, "Mixin");
+    c.MVM_repr_compose(tc, mixin_type, composeProtocol(tc, &types, &.{
+        .{ .key = added_key, .attributes = &.{.{ .name = "$!added" }} },
+        .{ .key = shared_key, .attributes = mixin_attributes },
+    }));
+    const object: *Object = c.MVM_repr_alloc_init(tc, base_type);
+    const base_st: *c.MVMSTable = base_type.st;
+    for (base_attributes, 0..) |attribute, position| {
+        const name = vmString(tc, attribute.name);
+        switch (attribute.kind) {
+            .object => base_st.REPR.*.attr_funcs.bind_attribute.?(tc, base_st, object, bodyOf(object), shared_key, name, c.MVM_NO_HINT, .{ .o = base_type }, c.MVM_reg_obj),
+            else => base_st.REPR.*.attr_funcs.bind_attribute.?(tc, base_st, object, bodyOf(object), shared_key, name, c.MVM_NO_HINT, .{ .i64 = (1 << 40) + @as(i64, @intCast(position)) }, c.MVM_reg_int64),
+        }
+    }
+    noteObjectBeforeChange(object);
+    int_test.child_exit_report = &reportChangedObject;
+    base_st.REPR.*.change_type.?(tc, object, mixin_type);
+
+    const mixin_st: *c.MVMSTable = object.st;
+    for (base_attributes) |attribute| {
+        const name = vmString(tc, attribute.name);
+        var value: c.MVMRegister = undefined;
+        switch (attribute.kind) {
+            .object => {
+                mixin_st.REPR.*.attr_funcs.get_attribute.?(tc, mixin_st, object, bodyOf(object), shared_key, name, c.MVM_NO_HINT, &value, c.MVM_reg_obj);
+                childPrint("{s}: {s}\n", .{ attribute.name, if (value.o == base_type) "the object bound" else "another object" });
+            },
+            else => {
+                mixin_st.REPR.*.attr_funcs.get_attribute.?(tc, mixin_st, object, bodyOf(object), shared_key, name, c.MVM_NO_HINT, &value, c.MVM_reg_int64);
+                childPrint("{s}: 2^40 + {d}\n", .{ attribute.name, value.i64 - (1 << 40) });
+            },
+        }
+    }
+}
+
+test "change_type refuses another layout of a shared class and leaves the object" {
+    // `change_type` compared the class keys of the two types and nothing
+    // of the classes: an object was given a type whose shared class had
+    // other attributes, or the same in other places, and its bytes were
+    // read as what they are not (a pointer as an integer, an integer as
+    // a pointer: a segmentation fault).
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const a_object: Attribute = .{ .name = "$!a" };
+    const a_int: Attribute = .{ .name = "$!a", .kind = .int64 };
+    const b_object: Attribute = .{ .name = "$!b" };
+    const pad_int: Attribute = .{ .name = "$!pad", .kind = .int64 };
+    const refusal = "Incompatible attribute layouts in P6opaque rebless for types Base and Mixin ";
+    const Case = struct { base: []const Attribute, mixin: []const Attribute, message: ?[]const u8, printed: []const u8 = "" };
+    const cases = [_]Case{
+        // The same layout, from two protocols with name strings of their own.
+        .{ .base = &.{ a_object, pad_int }, .mixin = &.{ a_object, pad_int }, .message = null, .printed = "$!a: the object bound\n$!pad: 2^40 + 1\n" },
+        .{ .base = &.{a_object}, .mixin = &.{a_int}, .message = refusal ++ "(class Shared, attribute 0: $!a and $!a)" },
+        .{ .base = &.{a_int}, .mixin = &.{a_object}, .message = refusal ++ "(class Shared, attribute 0: $!a and $!a)" },
+        .{ .base = &.{ a_object, b_object, .{ .name = "$!c" }, .{ .name = "$!d" } }, .mixin = &.{a_object}, .message = refusal ++ "(class Shared has 4 and 1 attributes)" },
+        .{ .base = &.{ a_object, b_object }, .mixin = &.{ b_object, a_object }, .message = refusal ++ "(class Shared, attribute 0: $!a and $!b)" },
+        .{ .base = &.{ pad_int, a_object }, .mixin = &.{ a_object, pad_int }, .message = refusal ++ "(class Shared, attribute 0: $!pad and $!a)" },
+        // A later attribute, and another width of the same REPR.
+        .{ .base = &.{ a_object, b_object }, .mixin = &.{ a_object, .{ .name = "$!other" } }, .message = refusal ++ "(class Shared, attribute 1: $!b and $!other)" },
+        .{ .base = &.{ a_object, pad_int }, .mixin = &.{ a_object, .{ .name = "$!pad", .kind = .int8 } }, .message = refusal ++ "(class Shared, attribute 1: $!pad and $!pad)" },
+    };
+    for (cases, 0..) |case, case_index| {
+        errdefer std.debug.print("case {d}\n", .{case_index});
+        const result = try childRun(changeTypeInChild, .{ tc, case.base, case.mixin });
+        if (case.message) |message| {
+            try result.expectThrew(message);
+            try result.expectHas("object: type as before, body as before\n");
+        } else {
+            try result.expectReturned();
+            try result.expectHas(case.printed);
+            try result.expectHas("object: type changed, body changed\n");
+        }
+    }
+}
+
 /// In a child: an object of a composed type is changed to a mixin type
 /// that was never composed.
 fn changeToUncomposedTypeInChild(tc: *c.MVMThreadContext) void {

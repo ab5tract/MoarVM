@@ -1589,6 +1589,47 @@ static void serialize(MVMThreadContext *tc, MVMSTable *st, void *data, MVMSerial
     }
 }
 
+/* Throws unless a class that the type of an object and the type it is to
+ * change to both have is laid out in the new type as it is in the object's:
+ * as many attributes, and each with the same slot, name, offset in the body
+ * and flattened type. The types that nqp's and Rakudo's meta-objects make for
+ * a mixin are composed from the attributes of the type they are mixed into,
+ * and pass. A type composed by hand need not, and the object's bytes would
+ * then be read as something they are not. */
+static void check_shared_class_layout(MVMThreadContext *tc, MVMObject *obj, MVMObject *new_type,
+        MVMP6opaqueNameMap *cur_map_entry, MVMP6opaqueNameMap *new_map_entry) {
+    MVMP6opaqueREPRData *cur_repr_data = (MVMP6opaqueREPRData *)STABLE(obj)->REPR_data;
+    MVMP6opaqueREPRData *new_repr_data = (MVMP6opaqueREPRData *)STABLE(new_type)->REPR_data;
+    MVMuint32 attr_index;
+
+    if (cur_map_entry->num_attrs != new_map_entry->num_attrs)
+        MVM_exception_throw_adhoc(tc,
+            "Incompatible attribute layouts in P6opaque rebless for types %s and %s (class %s has %u and %u attributes)",
+            MVM_6model_get_debug_name(tc, obj), MVM_6model_get_debug_name(tc, new_type),
+            MVM_6model_get_debug_name(tc, cur_map_entry->class_key),
+            cur_map_entry->num_attrs, new_map_entry->num_attrs);
+
+    for (attr_index = 0; attr_index < cur_map_entry->num_attrs; attr_index++) {
+        MVMuint16  cur_slot = cur_map_entry->slots[attr_index];
+        MVMuint16  new_slot = new_map_entry->slots[attr_index];
+        MVMString *cur_name = cur_map_entry->names[attr_index];
+        MVMString *new_name = new_map_entry->names[attr_index];
+        if (cur_slot != new_slot
+                || (cur_name != new_name && !MVM_string_equal(tc, cur_name, new_name))
+                || cur_repr_data->attribute_offsets[cur_slot] != new_repr_data->attribute_offsets[new_slot]
+                || cur_repr_data->flattened_stables[cur_slot] != new_repr_data->flattened_stables[new_slot]) {
+            char *c_cur_name = MVM_string_utf8_encode_C_string(tc, cur_name);
+            char *c_new_name = MVM_string_utf8_encode_C_string(tc, new_name);
+            char *waste[] = { c_cur_name, c_new_name, NULL };
+            MVM_exception_throw_adhoc_free(tc, waste,
+                "Incompatible attribute layouts in P6opaque rebless for types %s and %s (class %s, attribute %d: %s and %s)",
+                MVM_6model_get_debug_name(tc, obj), MVM_6model_get_debug_name(tc, new_type),
+                MVM_6model_get_debug_name(tc, cur_map_entry->class_key),
+                (int)attr_index, c_cur_name, c_new_name);
+        }
+    }
+}
+
 /* Performs a change of type, where possible. */
 static void change_type(MVMThreadContext *tc, MVMObject *obj, MVMObject *new_type) {
     MVMP6opaqueREPRData *cur_repr_data = (MVMP6opaqueREPRData *)STABLE(obj)->REPR_data;
@@ -1621,7 +1662,8 @@ static void change_type(MVMThreadContext *tc, MVMObject *obj, MVMObject *new_typ
         MVM_exception_throw_adhoc(tc,
             "P6opaque: must compose %s before using change_type", MVM_6model_get_debug_name(tc, new_type));
 
-    /* Ensure the MRO prefixes match up. */
+    /* Ensure the MRO prefixes match up, and that the classes the two types
+     * share have one layout. */
     cur_map_entry = cur_repr_data->name_to_index_mapping;
     new_map_entry = new_repr_data->name_to_index_mapping;
     while (cur_map_entry->class_key != NULL && cur_map_entry->num_attrs == 0)
@@ -1632,6 +1674,7 @@ static void change_type(MVMThreadContext *tc, MVMObject *obj, MVMObject *new_typ
         if (new_map_entry->class_key == NULL || new_map_entry->class_key != cur_map_entry->class_key)
             MVM_exception_throw_adhoc(tc,
                 "Incompatible MROs in P6opaque rebless for types %s and %s", MVM_6model_get_debug_name(tc, obj), MVM_6model_get_debug_name(tc, new_type));
+        check_shared_class_layout(tc, obj, new_type, cur_map_entry, new_map_entry);
         cur_map_entry++;
         new_map_entry++;
     }
