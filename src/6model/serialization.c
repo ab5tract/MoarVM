@@ -2698,10 +2698,11 @@ static MVMint32 repossessed_layout_differs(MVMThreadContext *tc, MVMSTable *st, 
     }
 }
 
-/* Gives a repossessed STable what its row held: the REPR data, the type check
- * cache with its length, the boolification spec, the debug name and, when the
- * row has one, the container spec with its data, that deserialize_stable read
- * into a second STable. The second STable gets what the repossessed one held,
+/* Gives a repossessed STable what its row held: the REPR data (with the size
+ * of an object, for a type that had no REPR data), the type check cache with
+ * its length, the boolification spec, the debug name and, when the row has
+ * one, the container spec with its data, that deserialize_stable read into a
+ * second STable. The second STable gets what the repossessed one held,
  * and the collector frees it with that STable (MVM_6model_stable_gc_free), at
  * a time when nothing reads it any more.
  *
@@ -2758,6 +2759,17 @@ static void exchange_with_read_aside_stable(MVMThreadContext *tc, MVMSTable *st,
         for (tail_index = read_type_check_cache_length; tail_index < held_type_check_cache_length; tail_index++)
             read_aside_st->type_check_cache[tail_index] = NULL;
     }
+
+    /* A type that had no REPR data gets its first layout from the row, and
+     * with it the size of an object of that layout, when the REPR gave the
+     * second STable one while it read the row. (Where it gave none, an
+     * object of the REPR has the one size the STable was made with.) The
+     * size is stored first: code that finds the row's REPR data in the
+     * STable finds the row's size. A type that had REPR data keeps its
+     * size: its objects have it, and the row's layout is the one they
+     * have. */
+    if (!held_REPR_data && read_aside_st->size)
+        st->size = read_aside_st->size;
 
     st->REPR_data               = read_aside_st->REPR_data;
     st->type_check_cache        = read_aside_st->type_check_cache;
@@ -2823,7 +2835,13 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
      * repossessed STable holds what it held of these, whole; after a throw it
      * still does, and the collector frees what was read with the second
      * STable. Any other STable is read in place, as is the rest of a
-     * repossessed STable's row. */
+     * repossessed STable's row.
+     *
+     * The second STable has no size: it is 0, where stub_stable has sized
+     * every other STable that is read. A REPR whose REPR data decides the
+     * size of an object can give an STable without a size the one the row's
+     * layout comes to; it has no other size to compare the layout with, and
+     * the comparison with the type in use is the one made below. */
     MVMSTable *read_aside_st = NULL;
     MVMSTable *read_into_st  = st;
 
@@ -2839,7 +2857,6 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
         MVM_gc_allocate_gen2_default_set(tc);
         read_aside_st = MVM_gc_allocate_stable(tc, st->REPR, NULL);
         MVM_gc_allocate_gen2_default_clear(tc);
-        read_aside_st->size = st->size;
         MVM_gc_root_temp_push(tc, (MVMCollectable **)&read_aside_st);
         read_into_st = read_aside_st;
         st->being_repossessed = 0;
