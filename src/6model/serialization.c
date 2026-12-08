@@ -3335,6 +3335,7 @@ static void repossess(MVMThreadContext *tc, MVMSerializationReader *reader, MVMi
         /* Get STable to repossess. */
         MVMSerializationContext *orig_sc = locate_sc(tc, reader, read_int32(table_row, 8));
         MVMSTable *orig_st = MVM_sc_get_stable(tc, orig_sc, read_int32(table_row, 12));
+        MVMString *row_repr_name = NULL;
 
         /* Make sure we don't have a reposession conflict. */
         if (MVM_sc_get_stable_sc(tc, orig_st) != orig_sc)
@@ -3344,11 +3345,16 @@ static void repossess(MVMThreadContext *tc, MVMSerializationReader *reader, MVMi
 
         /* The slot must be a row of this unit's STables table, and the row
          * must be of the REPR the STable has: the row is read by the STable's
-         * REPR, which takes it for its own. */
+         * REPR, which takes it for its own. The name in the row is compared
+         * with the name the STable's REPR is registered under, and not looked
+         * up: MVM_repr_get_by_name throws an exception of its own for a name
+         * that is no REPR's and for a row that has no name. */
         slot = read_int32(table_row, 4);
-        if (slot >= (MVMuint32)reader->root.num_stables
-                || MVM_repr_get_by_name(tc, read_string_from_heap(tc, reader,
-                    read_int32(reader->root.stables_table + slot * STABLES_TABLE_ENTRY_SIZE, 0))) != orig_st->REPR)
+        if (slot < (MVMuint32)reader->root.num_stables)
+            row_repr_name = read_string_from_heap(tc, reader,
+                read_int32(reader->root.stables_table + slot * STABLES_TABLE_ENTRY_SIZE, 0));
+        if (!row_repr_name
+                || !MVM_string_equal(tc, row_repr_name, tc->instance->repr_names[orig_st->REPR->ID]))
             fail_deserialize(tc, NULL, reader,
                 "STable conflict detected during deserialization.\n"
                 "(Probable attempt to load a mutated module or modules that cannot be loaded together).");
