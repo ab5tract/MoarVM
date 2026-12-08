@@ -1616,6 +1616,11 @@ static void change_type(MVMThreadContext *tc, MVMObject *obj, MVMObject *new_typ
             MVM_6model_get_debug_name(tc, new_type),
             MVM_6model_get_debug_name(tc, obj));
 
+    /* Ensure the target type has a layout. */
+    if (!new_repr_data)
+        MVM_exception_throw_adhoc(tc,
+            "P6opaque: must compose %s before using change_type", MVM_6model_get_debug_name(tc, new_type));
+
     /* Ensure the MRO prefixes match up. */
     cur_map_entry = cur_repr_data->name_to_index_mapping;
     new_map_entry = new_repr_data->name_to_index_mapping;

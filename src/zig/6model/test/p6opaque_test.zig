@@ -1282,3 +1282,63 @@ test "a refusal that needs the tables frees what the row was read into" {
         try result.expectHas("blocks left: about 0 KiB");
     }
 }
+
+// ---- change_type -------------------------------------------------------------------
+
+/// A P6opaque type that `change_type` takes as its target, not composed.
+fn newMixinType(tc: *c.MVMThreadContext, debug_name: [*:0]const u8) *Object {
+    const mixin_type = newOpaqueType(tc, debug_name);
+    mixin_type.st.*.is_mixin_type = 1;
+    return mixin_type;
+}
+
+/// The object a child changes the type of, its type and a copy of its
+/// body from before the call.
+var changed_object: *Object = undefined;
+var type_before_change: *c.MVMSTable = undefined;
+var body_before_change: [256]u8 = undefined;
+var body_size_before_change: usize = 0;
+
+fn noteObjectBeforeChange(object: *Object) void {
+    changed_object = object;
+    type_before_change = object.st;
+    body_size_before_change = object.header.size - @sizeOf(c.MVMObject);
+    const body: [*]const u8 = @ptrCast(bodyOf(object));
+    @memcpy(body_before_change[0..body_size_before_change], body[0..body_size_before_change]);
+}
+
+/// `object: type T, body B`, where T is `as before` or `changed` and B
+/// `as before` or `changed` (a body that was replaced is changed).
+fn reportChangedObject() void {
+    const body: [*]const u8 = @ptrCast(bodyOf(changed_object));
+    const same_body = std.mem.eql(u8, body_before_change[0..body_size_before_change], body[0..body_size_before_change]);
+    childPrint("object: type {s}, body {s}\n", .{
+        if (changed_object.st == type_before_change) "as before" else "changed",
+        if (same_body) "as before" else "changed",
+    });
+}
+
+/// In a child: an object of a composed type is changed to a mixin type
+/// that was never composed.
+fn changeToUncomposedTypeInChild(tc: *c.MVMThreadContext) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const types = Types.make(tc);
+    const base_type = newOpaqueType(tc, "Base");
+    c.MVM_repr_compose(tc, base_type, composeProtocol(tc, &types, &.{.{ .key = newOpaqueType(tc, "Shared"), .attributes = &.{.{ .name = "$!a" }} }}));
+    const object: *Object = c.MVM_repr_alloc_init(tc, base_type);
+    noteObjectBeforeChange(object);
+    int_test.child_exit_report = &reportChangedObject;
+    base_type.st.*.REPR.*.change_type.?(tc, object, newMixinType(tc, "Mixin"));
+}
+
+test "change_type refuses a type that is not composed" {
+    // OB70: the new type's REPR data was read without asking whether
+    // there is any: a segmentation fault.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const result = try childRun(changeToUncomposedTypeInChild, .{tc});
+    try result.expectThrew("P6opaque: must compose Mixin before using change_type");
+    try result.expectHas("object: type as before, body as before\n");
+}
