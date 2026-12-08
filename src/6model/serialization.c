@@ -2508,6 +2508,190 @@ static MVMObject *read_param_intern(MVMThreadContext *tc, MVMSerializationReader
     return params;
 }
 
+/* Whether the REPR data read from the row of a repossessed STable describes
+ * another layout than the REPR data the STable holds. Objects of the type
+ * exist in the process with the layout held; a row with another one comes
+ * from a unit that was compiled against another build of the type's unit.
+ *
+ * Compared is what decides the size of an object's body or how its bytes are
+ * read. A reference to an STable or an object (a flattened STable, a member
+ * type, an element type, a class key) is compared by identity: the row holds
+ * the reference only, and the reader has resolved it to what the process has.
+ * Not compared is what loads of sound files show differing (P6opaque's
+ * auto-vivification values) and what follows from the compared fields. */
+
+/* Whether two name maps of a class of a C struct REPR (attribute name to slot)
+ * differ. The map is an object, a hash of the language's own type. A row
+ * refers to it when it is an object of a serialization context, and the two
+ * are then one object. A VM hash has no serialization context: it is written
+ * into every row that refers to it, and is compared by its names and slots.
+ * A slot is compared as an integer when it is a VM integer, which is in the
+ * row as well; any other slot object by identity, because it may be an object
+ * that has not been read yet. Nothing in here allocates. */
+static MVMint32 struct_name_map_differs(MVMThreadContext *tc, MVMObject *held_name_map, MVMObject *read_name_map) {
+    MVMStrHashTable    *held_hashtable;
+    MVMStrHashTable    *read_hashtable;
+    MVMStrHashIterator  iterator;
+    MVMSTable          *vm_int_st = STABLE(tc->instance->boot_types.BOOTInt);
+    if (held_name_map == read_name_map)
+        return 0;
+    if (!held_name_map || !read_name_map || !IS_CONCRETE(held_name_map) || !IS_CONCRETE(read_name_map)
+            || REPR(held_name_map)->ID != MVM_REPR_ID_MVMHash || REPR(read_name_map)->ID != MVM_REPR_ID_MVMHash)
+        return 1;
+    held_hashtable = &(((MVMHash *)held_name_map)->body.hashtable);
+    read_hashtable = &(((MVMHash *)read_name_map)->body.hashtable);
+    if (MVM_str_hash_count(tc, held_hashtable) != MVM_str_hash_count(tc, read_hashtable))
+        return 1;
+    iterator = MVM_str_hash_first(tc, held_hashtable);
+    while (!MVM_str_hash_at_end(tc, held_hashtable, iterator)) {
+        MVMHashEntry *held_entry = MVM_str_hash_current_nocheck(tc, held_hashtable, iterator);
+        MVMHashEntry *read_entry = MVM_str_hash_fetch(tc, read_hashtable, held_entry->hash_handle.key);
+        if (!read_entry)
+            return 1;
+        if (held_entry->value != read_entry->value) {
+            MVMObject *held_slot = held_entry->value;
+            MVMObject *read_slot = read_entry->value;
+            if (!held_slot || !read_slot || !IS_CONCRETE(held_slot) || !IS_CONCRETE(read_slot)
+                    || STABLE(held_slot) != vm_int_st || STABLE(read_slot) != vm_int_st
+                    || MVM_repr_get_int(tc, held_slot) != MVM_repr_get_int(tc, read_slot))
+                return 1;
+        }
+        iterator = MVM_str_hash_next_nocheck(tc, held_hashtable, iterator);
+    }
+    return 0;
+}
+
+/* The three C struct REPRs have REPR data of the same fields under three
+ * names; one macro makes a function for each. */
+#define STRUCT_LAYOUT_DIFFERS(function_name, repr_data_type, name_map_type) \
+static MVMint32 function_name(MVMThreadContext *tc, repr_data_type *held, repr_data_type *read) { \
+    name_map_type *held_map_entry = held->name_to_index_mapping; \
+    name_map_type *read_map_entry = read->name_to_index_mapping; \
+    MVMint32 attribute_index; \
+    if (held->struct_size != read->struct_size || held->struct_align != read->struct_align \
+            || held->num_attributes != read->num_attributes \
+            || held->num_child_objs != read->num_child_objs) \
+        return 1; \
+    for (attribute_index = 0; attribute_index < held->num_attributes; attribute_index++) { \
+        if (held->attribute_locations[attribute_index] != read->attribute_locations[attribute_index] \
+                || held->struct_offsets[attribute_index] != read->struct_offsets[attribute_index] \
+                || held->flattened_stables[attribute_index] != read->flattened_stables[attribute_index] \
+                || held->member_types[attribute_index] != read->member_types[attribute_index]) \
+            return 1; \
+    } \
+    while (held_map_entry && held_map_entry->class_key && read_map_entry && read_map_entry->class_key) { \
+        if (held_map_entry->class_key != read_map_entry->class_key \
+                || struct_name_map_differs(tc, held_map_entry->name_map, read_map_entry->name_map)) \
+            return 1; \
+        held_map_entry++; \
+        read_map_entry++; \
+    } \
+    return (held_map_entry && held_map_entry->class_key) || (read_map_entry && read_map_entry->class_key) ? 1 : 0; \
+}
+STRUCT_LAYOUT_DIFFERS(cstruct_layout_differs, MVMCStructREPRData, MVMCStructNameMap)
+STRUCT_LAYOUT_DIFFERS(cppstruct_layout_differs, MVMCPPStructREPRData, MVMCPPStructNameMap)
+STRUCT_LAYOUT_DIFFERS(cunion_layout_differs, MVMCUnionREPRData, MVMCUnionNameMap)
+#undef STRUCT_LAYOUT_DIFFERS
+
+static MVMint32 p6opaque_layout_differs(MVMThreadContext *tc, MVMP6opaqueREPRData *held, MVMP6opaqueREPRData *read) {
+    MVMP6opaqueNameMap *held_map_entry = held->name_to_index_mapping;
+    MVMP6opaqueNameMap *read_map_entry = read->name_to_index_mapping;
+    MVMuint16 attribute_index;
+    if (held->num_attributes != read->num_attributes)
+        return 1;
+    for (attribute_index = 0; attribute_index < held->num_attributes; attribute_index++) {
+        if (held->attribute_offsets[attribute_index] != read->attribute_offsets[attribute_index]
+                || held->flattened_stables[attribute_index] != read->flattened_stables[attribute_index])
+            return 1;
+    }
+    while (held_map_entry && held_map_entry->class_key && read_map_entry && read_map_entry->class_key) {
+        MVMuint32 name_index;
+        if (held_map_entry->class_key != read_map_entry->class_key
+                || held_map_entry->num_attrs != read_map_entry->num_attrs)
+            return 1;
+        for (name_index = 0; name_index < held_map_entry->num_attrs; name_index++) {
+            MVMString *held_name = held_map_entry->names[name_index];
+            MVMString *read_name = read_map_entry->names[name_index];
+            if (held_map_entry->slots[name_index] != read_map_entry->slots[name_index])
+                return 1;
+            if (held_name != read_name && (!held_name || !read_name || !MVM_string_equal(tc, held_name, read_name)))
+                return 1;
+        }
+        held_map_entry++;
+        read_map_entry++;
+    }
+    return (held_map_entry && held_map_entry->class_key) || (read_map_entry && read_map_entry->class_key) ? 1 : 0;
+}
+
+static MVMint32 repossessed_layout_differs(MVMThreadContext *tc, MVMSTable *st, MVMSTable *read_aside_st) {
+    void *held_REPR_data = st->REPR_data;
+    void *read_REPR_data = read_aside_st->REPR_data;
+
+    /* A type that has no REPR data yet has no layout to differ from; the row
+     * gives it its first. */
+    if (!held_REPR_data)
+        return 0;
+    /* The type has a layout and the row holds none. */
+    if (!read_REPR_data)
+        return 1;
+
+    switch (st->REPR->ID) {
+        case MVM_REPR_ID_P6int: {
+            MVMP6intREPRData *held = (MVMP6intREPRData *)held_REPR_data;
+            MVMP6intREPRData *read = (MVMP6intREPRData *)read_REPR_data;
+            return held->bits != read->bits || held->is_unsigned != read->is_unsigned;
+        }
+        case MVM_REPR_ID_P6num: {
+            MVMP6numREPRData *held = (MVMP6numREPRData *)held_REPR_data;
+            MVMP6numREPRData *read = (MVMP6numREPRData *)read_REPR_data;
+            return held->bits != read->bits;
+        }
+        case MVM_REPR_ID_VMArray: {
+            /* The slot type and the element size say how a slot is read; the
+             * element type they were taken from is not asked again. */
+            MVMArrayREPRData *held = (MVMArrayREPRData *)held_REPR_data;
+            MVMArrayREPRData *read = (MVMArrayREPRData *)read_REPR_data;
+            return held->slot_type != read->slot_type || held->elem_size != read->elem_size;
+        }
+        case MVM_REPR_ID_MultiDimArray: {
+            MVMMultiDimArrayREPRData *held = (MVMMultiDimArrayREPRData *)held_REPR_data;
+            MVMMultiDimArrayREPRData *read = (MVMMultiDimArrayREPRData *)read_REPR_data;
+            return held->num_dimensions != read->num_dimensions
+                || held->slot_type != read->slot_type || held->elem_size != read->elem_size;
+        }
+        case MVM_REPR_ID_P6opaque:
+            return p6opaque_layout_differs(tc, (MVMP6opaqueREPRData *)held_REPR_data,
+                (MVMP6opaqueREPRData *)read_REPR_data);
+        case MVM_REPR_ID_NativeRef: {
+            MVMNativeRefREPRData *held = (MVMNativeRefREPRData *)held_REPR_data;
+            MVMNativeRefREPRData *read = (MVMNativeRefREPRData *)read_REPR_data;
+            return held->primitive_type != read->primitive_type || held->ref_kind != read->ref_kind
+                || held->is_unsigned != read->is_unsigned;
+        }
+        case MVM_REPR_ID_MVMCArray: {
+            /* The element's bytes are read through the element type's own
+             * functions: the kind and the size do not tell a signed integer
+             * from an unsigned one or from a num of the same size. */
+            MVMCArrayREPRData *held = (MVMCArrayREPRData *)held_REPR_data;
+            MVMCArrayREPRData *read = (MVMCArrayREPRData *)read_REPR_data;
+            return held->elem_kind != read->elem_kind || held->elem_size != read->elem_size
+                || held->elem_type != read->elem_type;
+        }
+        case MVM_REPR_ID_MVMCStruct:
+            return cstruct_layout_differs(tc, (MVMCStructREPRData *)held_REPR_data,
+                (MVMCStructREPRData *)read_REPR_data);
+        case MVM_REPR_ID_MVMCPPStruct:
+            return cppstruct_layout_differs(tc, (MVMCPPStructREPRData *)held_REPR_data,
+                (MVMCPPStructREPRData *)read_REPR_data);
+        case MVM_REPR_ID_MVMCUnion:
+            return cunion_layout_differs(tc, (MVMCUnionREPRData *)held_REPR_data,
+                (MVMCUnionREPRData *)read_REPR_data);
+        default:
+            /* No other REPR reads REPR data from a row. */
+            return 0;
+    }
+}
+
 /* Gives a repossessed STable what its row held: the REPR data, the type check
  * cache with its length, the boolification spec and the debug name that
  * deserialize_stable read into a second STable. The second STable gets what
@@ -2719,8 +2903,17 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
     if (st->REPR->deserialize_repr_data)
         st->REPR->deserialize_repr_data(tc, read_into_st, reader);
 
-    /* Everything a repossessed STable's row holds has been read. */
+    /* Everything a repossessed STable's row holds has been read. A row with
+     * another layout than the STable has is refused; the STable keeps what
+     * it held. */
     if (read_aside_st) {
+        if (repossessed_layout_differs(tc, st, read_aside_st)) {
+            const char *debug_name = MVM_6model_get_stable_debug_name(tc, st);
+            fail_deserialize(tc, NULL, reader,
+                "STable layout conflict detected during deserialization of type %s (%s).\n"
+                "(Probable attempt to load a module that was compiled against another build of a module it depends on).",
+                *debug_name ? debug_name : "<anon>", st->REPR->name);
+        }
         exchange_with_read_aside_stable(tc, st, read_aside_st);
         MVM_gc_root_temp_pop(tc);
     }
