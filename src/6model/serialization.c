@@ -2762,11 +2762,11 @@ static void exchange_with_read_aside_stable(MVMThreadContext *tc, MVMSTable *st,
 
     /* A type that had no REPR data gets its first layout from the row, and
      * with it the size of an object of that layout, when the REPR gave the
-     * second STable one while it read the row. (Where it gave none, an
-     * object of the REPR has the one size the STable was made with.) The
-     * size is stored first: code that finds the row's REPR data in the
-     * STable finds the row's size. A type that had REPR data keeps its
-     * size: its objects have it, and the row's layout is the one they
+     * second STable one while it read the row (P6opaque). (Where it gave
+     * none, an object of the REPR has the one size the STable was made
+     * with.) The size is stored first: code that finds the row's REPR data
+     * in the STable finds the row's size. A type that had REPR data keeps
+     * its size: its objects have it, and the row's layout is the one they
      * have. */
     if (!held_REPR_data && read_aside_st->size)
         st->size = read_aside_st->size;
@@ -2839,9 +2839,9 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
      *
      * The second STable has no size: it is 0, where stub_stable has sized
      * every other STable that is read. A REPR whose REPR data decides the
-     * size of an object can give an STable without a size the one the row's
-     * layout comes to; it has no other size to compare the layout with, and
-     * the comparison with the type in use is the one made below. */
+     * size of an object (P6opaque) gives an STable without a size the one
+     * the row's layout comes to; it has no other size to compare the layout
+     * with, and the comparison with the type in use is the one made below. */
     MVMSTable *read_aside_st = NULL;
     MVMSTable *read_into_st  = st;
 

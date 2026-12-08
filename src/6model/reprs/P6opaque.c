@@ -1242,6 +1242,7 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
     MVMuint16 i, num_classes;
     MVMuint32 j, num_rooted_values;
     MVMuint64 cur_offset;
+    MVMuint32 row_object_size;
     MVMint16 cur_initialize_slot, cur_gc_mark_slot, cur_gc_cleanup_slot;
     MVMP6opaqueREPRData *repr_data;
 
@@ -1271,6 +1272,18 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
     if (cur_offset > MVM_P6OPAQUE_MAX_OBJECT_SIZE)
         MVM_exception_throw_adhoc(tc,
             "Serialization error: P6opaque's object size out of range (%"PRIu64" bytes).", cur_offset);
+    /* The STable has the size deserialize_stable_size computed from this
+     * row, and the two functions must agree: a layout that needs more is
+     * written past the end of every object, one that needs less says that
+     * one of the two read the row wrongly. An STable without a size takes
+     * the row's below: that is the second STable the row of a repossessed
+     * STable is read into, whose layout serialization.c compares with the
+     * one the type has. */
+    if (st->size && cur_offset != st->size)
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: P6opaque's layout needs an object of %"PRIu64" bytes and the type's size is %u.",
+            cur_offset, st->size);
+    row_object_size = (MVMuint32)cur_offset;
 
     MVM_serialization_read_int(tc, reader); /* mi */
 
@@ -1505,13 +1518,14 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
             cur_offset += attribute_storage_bytes(spec->bits);
         }
     }
-    assert(cur_offset <= st->size + sizeof(MVMP6opaqueBody) - sizeof(MVMP6opaque));
     repr_data->initialize_slots[cur_initialize_slot] = -1;
     repr_data->gc_mark_slots[cur_gc_mark_slot] = -1;
     repr_data->gc_cleanup_slots[cur_gc_cleanup_slot] = -1;
 
     mk_storage_spec(tc, repr_data, &repr_data->storage_spec);
 
+    if (!st->size)
+        st->size = row_object_size;
     st->REPR_data = repr_data;
 }
 

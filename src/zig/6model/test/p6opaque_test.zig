@@ -1133,6 +1133,35 @@ test "the reader refuses a row beyond the limits of a layout" {
     }
 }
 
+test "the reader compares the size a row's layout comes to with the size of the STable" {
+    // Row 11 of the P6opaque table: an assert was the only comparison, so a
+    // build without asserts read a layout into an STable of any size. An
+    // STable without a size takes the size of the row.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const key = newOpaqueType(tc, "Key");
+    const three_names: []const RowName = &.{ .{ .slot = 0 }, .{ .slot = 1 }, .{ .slot = 2 } };
+    const row: ReprDataRow = .{ .attributes = referenceAttributes(3), .classes = &.{.{ .key = key, .names = three_names }} };
+    const Case = struct { held_size: u32, message: ?[]const u8, printed: []const u8 = "state: no REPR data\n" };
+    const cases = [_]Case{
+        .{ .held_size = 56, .message = null, .printed = "state: 3 attributes, size 56\n" },
+        .{ .held_size = 64, .message = "Serialization error: P6opaque's layout needs an object of 56 bytes and the type's size is 64." },
+        .{ .held_size = 48, .message = "Serialization error: P6opaque's layout needs an object of 56 bytes and the type's size is 48." },
+        .{ .held_size = 0, .message = null, .printed = "state: 3 attributes, size 56\n" },
+    };
+    for (cases, 0..) |case, case_index| {
+        errdefer std.debug.print("case {d}\n", .{case_index});
+        const result = try childRun(readRowInChild, .{ tc, row, .repr_data, case.held_size });
+        if (case.message) |message| try result.expectThrew(message) else try result.expectReturned();
+        try result.expectHas(case.printed);
+        if (liveAllocatedBytes() != null and case.message != null) try result.expectHas("blocks left: about 0 KiB");
+    }
+}
+
 // ---- the slot numbers of a row -----------------------------------------------------
 
 test "the reader takes an unbox pair for what it names and checks every slot number" {
