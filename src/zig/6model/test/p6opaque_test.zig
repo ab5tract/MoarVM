@@ -1195,6 +1195,51 @@ test "the reader compares the size a row's layout comes to with the size of the 
     }
 }
 
+/// A storage spec that no REPR of the VM reports: flattened, 64 bits wide,
+/// with an alignment of 0.
+var spec_without_alignment: c.MVMStorageSpec = undefined;
+
+fn specWithoutAlignment(_: [*c]c.MVMThreadContext, _: [*c]c.MVMSTable) callconv(.c) [*c]const c.MVMStorageSpec {
+    return &spec_without_alignment;
+}
+
+/// P6int's functions with `specWithoutAlignment` for the storage spec.
+var repr_without_alignment: c.MVMREPROps = undefined;
+
+test "the reader refuses a flattened type whose storage spec has an alignment of 0" {
+    // Both functions that lay a row out divide by the alignment.
+    // `deserialize_repr_data` refused 0; `deserialize_stable_size`, which
+    // reads the row first, got the refusal with the limits. No REPR
+    // reports such a spec, so the type here is one of P6int whose STable
+    // is given a table with another `get_storage_spec`.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const integer_ops = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int);
+    spec_without_alignment = std.mem.zeroes(c.MVMStorageSpec);
+    spec_without_alignment.inlineable = c.MVM_STORAGE_SPEC_INLINED;
+    spec_without_alignment.bits = 64;
+    spec_without_alignment.@"align" = 0;
+    spec_without_alignment.boxed_primitive = c.MVM_STORAGE_SPEC_BP_INT;
+    repr_without_alignment = integer_ops.*;
+    repr_without_alignment.get_storage_spec = &specWithoutAlignment;
+    const odd_type: *Object = integer_ops.*.type_object_for.?(tc, null);
+    odd_type.st.*.REPR = &repr_without_alignment;
+    // The collector frees the STable through the table it has.
+    defer odd_type.st.*.REPR = integer_ops;
+
+    const row: ReprDataRow = .{ .attributes = &.{.{ .flattened = odd_type }}, .classes = &.{.{ .key = newOpaqueType(tc, "Key"), .names = &.{.{ .slot = 0 }} }} };
+    for ([_]ReadSlot{ .stable_size, .repr_data }) |read_slot| {
+        errdefer std.debug.print("read: {s}\n", .{@tagName(read_slot)});
+        const result = try childRun(readRowInChild, .{ tc, row, read_slot, 0 });
+        try result.expectThrew("Serialization error: Storage Spec of P6opaque must not have align set to 0.");
+        try result.expectHas("state: no REPR data\n");
+    }
+}
+
 // ---- the slot numbers of a row -----------------------------------------------------
 
 test "the reader takes an unbox pair for what it names and checks every slot number" {
@@ -1539,6 +1584,156 @@ test "change_type initializes the flattened attributes the new type adds" {
     try result.expectReturned();
     try result.expectHas("$!added: 0\n");
     try result.expectHas("$!held: 2^40 + 0\n");
+}
+
+/// Reads the integer attribute `name` of the class `key` through the type
+/// the object has now.
+fn integerAttribute(tc: *c.MVMThreadContext, object: *Object, key: *Object, name: [*:0]const u8) i64 {
+    const st: *c.MVMSTable = object.st;
+    var value: c.MVMRegister = undefined;
+    st.REPR.*.attr_funcs.get_attribute.?(tc, st, object, bodyOf(object), key, vmString(tc, name), c.MVM_NO_HINT, &value, c.MVM_reg_int64);
+    return value.i64;
+}
+
+/// Binds the integer attribute `name` of the class `key` through the type
+/// the object has now.
+fn bindIntegerAttribute(tc: *c.MVMThreadContext, object: *Object, key: *Object, name: [*:0]const u8, value: i64) void {
+    const st: *c.MVMSTable = object.st;
+    st.REPR.*.attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), key, vmString(tc, name), c.MVM_NO_HINT, .{ .i64 = value }, c.MVM_reg_int64);
+}
+
+/// What the first of two changes of type does to the object, before the
+/// second adds a class with a big integer attribute `$!big`.
+const FirstChange = enum {
+    /// It adds a reference attribute: the body is replaced.
+    replaces_the_body,
+    /// It adds a big integer attribute `$!extra`, which is bound to 2^40:
+    /// the body is replaced and holds an initialized attribute.
+    adds_a_big_integer,
+    /// The class has an 8-bit attribute `$!shared` and the change adds an
+    /// 8-bit attribute `$!extra`, which fits the rounding of the size: no
+    /// new body.
+    keeps_the_size,
+};
+
+/// In a child: an object of a type `Base` (one class `Shared`) is changed
+/// to a mixin type `First` (`Extra`, `Shared`) and then to a mixin type
+/// `Second` (`More`, `Extra`, `Shared`), where `More` has a big integer
+/// attribute `$!big`. Prints whether the first change replaced the body
+/// and what the attributes read as after the second.
+fn changeTypeTwiceInChild(tc: *c.MVMThreadContext, first_change: FirstChange) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const types = Types.make(tc);
+    const shared_key = newOpaqueType(tc, "Shared");
+    const extra_key = newOpaqueType(tc, "Extra");
+    const more_key = newOpaqueType(tc, "More");
+    const shared_class: Class = .{ .key = shared_key, .attributes = &.{.{ .name = "$!shared", .kind = if (first_change == .keeps_the_size) .int8 else .int64 }} };
+    const extra_class: Class = .{ .key = extra_key, .attributes = &.{.{ .name = "$!extra", .kind = switch (first_change) {
+        .replaces_the_body => .object,
+        .adds_a_big_integer => .bigint,
+        .keeps_the_size => .int8,
+    } }} };
+    const more_class: Class = .{ .key = more_key, .attributes = &.{.{ .name = "$!big", .kind = .bigint }} };
+    const base_type = newOpaqueType(tc, "Base");
+    c.MVM_repr_compose(tc, base_type, composeProtocol(tc, &types, &.{shared_class}));
+    const first_type = newMixinType(tc, "First");
+    c.MVM_repr_compose(tc, first_type, composeProtocol(tc, &types, &.{ extra_class, shared_class }));
+    const second_type = newMixinType(tc, "Second");
+    c.MVM_repr_compose(tc, second_type, composeProtocol(tc, &types, &.{ more_class, extra_class, shared_class }));
+
+    const object: *Object = c.MVM_repr_alloc_init(tc, base_type);
+    const body: *const c.MVMP6opaqueBody = @ptrCast(@alignCast(bodyOf(object)));
+    bindIntegerAttribute(tc, object, shared_key, "$!shared", 7);
+    object.st.*.REPR.*.change_type.?(tc, object, first_type);
+    childPrint("the first change: {s}\n", .{if (body.replaced != null) "a new body" else "no new body"});
+    switch (first_change) {
+        .replaces_the_body => {},
+        .adds_a_big_integer => {
+            childPrint("$!extra after the first change: {d}\n", .{integerAttribute(tc, object, extra_key, "$!extra")});
+            bindIntegerAttribute(tc, object, extra_key, "$!extra", 1 << 40);
+        },
+        .keeps_the_size => bindIntegerAttribute(tc, object, extra_key, "$!extra", 9),
+    }
+    object.st.*.REPR.*.change_type.?(tc, object, second_type);
+    childPrint("$!shared: {d}\n", .{integerAttribute(tc, object, shared_key, "$!shared")});
+    switch (first_change) {
+        .replaces_the_body => {},
+        .adds_a_big_integer => childPrint("$!extra: 2^40 + {d}\n", .{integerAttribute(tc, object, extra_key, "$!extra") - (1 << 40)}),
+        .keeps_the_size => childPrint("$!extra: {d}\n", .{integerAttribute(tc, object, extra_key, "$!extra")}),
+    }
+    childPrint("$!big: {d}\n", .{integerAttribute(tc, object, more_key, "$!big")});
+    bindIntegerAttribute(tc, object, more_key, "$!big", (1 << 40) + 1);
+    childPrint("$!big after a bind: 2^40 + {d}\n", .{integerAttribute(tc, object, more_key, "$!big") - (1 << 40)});
+}
+
+test "change_type initializes what a second change adds, whatever the first did to the body" {
+    // The initialize of OB69's fix on a body that an earlier change of
+    // type replaced, on one that holds an attribute the earlier change
+    // initialized and the program bound since (which must keep its value:
+    // a second initialize would make it 0 and lose its digits), and on an
+    // object whose earlier change found room for its attribute in the
+    // body the object was created with.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const Case = struct { first_change: FirstChange, printed: []const []const u8 };
+    const cases = [_]Case{
+        .{ .first_change = .replaces_the_body, .printed = &.{ "the first change: a new body\n", "$!shared: 7\n", "$!big: 0\n", "$!big after a bind: 2^40 + 1\n" } },
+        .{ .first_change = .adds_a_big_integer, .printed = &.{ "the first change: a new body\n", "$!extra after the first change: 0\n", "$!shared: 7\n", "$!extra: 2^40 + 0\n", "$!big: 0\n", "$!big after a bind: 2^40 + 1\n" } },
+        .{ .first_change = .keeps_the_size, .printed = &.{ "the first change: no new body\n", "$!shared: 7\n", "$!extra: 9\n", "$!big: 0\n", "$!big after a bind: 2^40 + 1\n" } },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("the first change: {s}\n", .{@tagName(case.first_change)});
+        const result = try childRun(changeTypeTwiceInChild, .{ tc, case.first_change });
+        try result.expectReturned();
+        for (case.printed) |line| try result.expectHas(line);
+    }
+}
+
+/// In a child: an object that was allocated for a type `Small` (one class
+/// `Shared` with an integer attribute) says a type `Large` that has a
+/// class `Extra` with a big integer attribute `$!big` as well, as an
+/// object does whose type a repossession made larger. It is changed to a
+/// mixin type of `Added`, `Extra` and `Shared`. Prints what `$!big` reads
+/// as: the attribute is one of a class the two types share, and lies past
+/// what the object holds.
+fn changeTypeOfShortObjectInChild(tc: *c.MVMThreadContext) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const types = Types.make(tc);
+    const shared_key = newOpaqueType(tc, "Shared");
+    const extra_key = newOpaqueType(tc, "Extra");
+    const shared_class: Class = .{ .key = shared_key, .attributes = &.{.{ .name = "$!shared", .kind = .int64 }} };
+    const extra_class: Class = .{ .key = extra_key, .attributes = &.{.{ .name = "$!big", .kind = .bigint }} };
+    const small_type = newOpaqueType(tc, "Small");
+    c.MVM_repr_compose(tc, small_type, composeProtocol(tc, &types, &.{shared_class}));
+    const large_type = newOpaqueType(tc, "Large");
+    c.MVM_repr_compose(tc, large_type, composeProtocol(tc, &types, &.{ extra_class, shared_class }));
+    const mixin_type = newMixinType(tc, "Mixin");
+    c.MVM_repr_compose(tc, mixin_type, composeProtocol(tc, &types, &.{ .{ .key = newOpaqueType(tc, "Added"), .attributes = &.{.{ .name = "$!added" }} }, extra_class, shared_class }));
+
+    const object: *Object = c.MVM_repr_alloc_init(tc, small_type);
+    bindIntegerAttribute(tc, object, shared_key, "$!shared", 7);
+    object.st = large_type.st;
+    object.st.*.REPR.*.change_type.?(tc, object, mixin_type);
+    childPrint("$!shared: {d}\n", .{integerAttribute(tc, object, shared_key, "$!shared")});
+    childPrint("$!big: {d}\n", .{integerAttribute(tc, object, extra_key, "$!big")});
+}
+
+test "change_type initializes an attribute of a shared class that lies past what the object holds" {
+    // An object can hold less than its type says (its type grew in a
+    // repossession and nothing read the object since). The body it gets
+    // in a change of type is zeroes from where the object ended, for the
+    // attributes of the shared classes too, and a big integer there needs
+    // its initialize as one of an added class does.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const result = try childRun(changeTypeOfShortObjectInChild, .{tc});
+    try result.expectReturned();
+    try result.expectHas("$!shared: 7\n");
+    try result.expectHas("$!big: 0\n");
 }
 
 test "change_type copies no more of an object than the object holds" {
