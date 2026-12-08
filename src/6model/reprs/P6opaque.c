@@ -1011,10 +1011,10 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                         MVM_free_null(name_map->names);
                         MVM_free_null(name_map->slots);
                     }
-                    MVMint16 pos_del_slot = repr_data->pos_del_slot;
+                    MVMint16 ass_del_slot = repr_data->ass_del_slot;
                     free_repr_data(repr_data);
                     MVM_exception_throw_adhoc(tc,
-                        "While composing %s: Duplicate associative delegate attributes: %d and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), pos_del_slot, cur_slot);
+                        "While composing %s: Duplicate associative delegate attributes: %d and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), ass_del_slot, cur_slot);
                 }
                 if (unboxed_type == MVM_STORAGE_SPEC_BP_NONE)
                     repr_data->ass_del_slot = cur_slot;

@@ -1,8 +1,9 @@
 //! The libmoar-linked test root of the REPR mechanism (`zig build
 //! unit-test`, binary `repr-test`): the tests under `test/`, which reach the
-//! C default functions and, for the array table and the tests of the three
-//! native box REPRs (P6int, P6num, P6str), boot a real VM. It runs with any
-//! `-Dzig-reprs` selection. The root sits in this directory because a
+//! C default functions and, for the array table, the tests of the three
+//! native box REPRs (P6int, P6num, P6str) and those of P6opaque (which is C
+//! in every selection), boot a real VM. It runs with any `-Dzig-reprs`
+//! selection. The root sits in this directory because a
 //! module's files must lie under its root file's directory.
 test {
     _ = @import("test/repr_ops_test.zig");
@@ -12,6 +13,7 @@ test {
     _ = @import("test/p6int_test.zig");
     _ = @import("test/p6num_test.zig");
     _ = @import("test/p6str_test.zig");
+    _ = @import("test/p6opaque_test.zig");
     // Not a REPR's: the serialization reader's unwinder, which needs the
     // linked library and a booted VM as these do.
     _ = @import("test/serialization_unwind_test.zig");

@@ -1,0 +1,207 @@
+//! Tests of P6opaque (src/6model/reprs/P6opaque.c) on a booted VM. P6opaque
+//! is C in every `-Dzig-reprs` selection, so these call the linked
+//! library's table and nothing of Zig's; what varies with the selection is
+//! the REPR of the types flattened into the classes made here (P6int,
+//! P6num, P6str).
+//!
+//! The classes are made by hand, as `nqp::composetype` is given them: a
+//! list of classes, most derived first, each a list of the class key, its
+//! attributes (hashes) and its parents. What throws runs in a forked child
+//! (`childRun` of p6int_test.zig), which prints the message and what the
+//! throw left behind.
+//!
+//! The programs of traces llm/bench/ob-repro/KB3-p6opaque show the same
+//! defects on whole programs; the record is traces
+//! llm/bench/kb-p6opaque.md.
+const std = @import("std");
+const moar = @import("moar");
+const c = moar.c;
+const int_test = @import("p6int_test.zig");
+
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+
+const Object = c.MVMObject;
+const ReprData = c.MVMP6opaqueREPRData;
+
+const childRun = int_test.childRun;
+const childPrint = int_test.childPrint;
+
+fn opaqueOps(tc: *c.MVMThreadContext) *const c.MVMREPROps {
+    return c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6opaque);
+}
+
+fn vmString(tc: *c.MVMThreadContext, text: [*:0]const u8) *c.MVMString {
+    return c.MVM_string_ascii_decode_nt(tc, tc.instance.*.VMString, text);
+}
+
+fn reprDataOf(st: *const c.MVMSTable) ?*const ReprData {
+    return @ptrCast(@alignCast(st.REPR_data));
+}
+
+// ---- hand-made classes -----------------------------------------------------------
+
+/// What an attribute of a hand-made class holds: a reference, or a value of
+/// a type that P6opaque flattens into the object.
+const Kind = enum { object, int8, int64, num64, str, bigint, native_call };
+
+/// The types of the flattened kinds. One set per test, so that two classes
+/// of a test flatten the same STables.
+const Types = struct {
+    int8: *Object,
+    bigint: *Object,
+    native_call: *Object,
+
+    fn make(tc: *c.MVMThreadContext) Types {
+        const str_consts = &tc.instance.*.str_consts;
+        const boot_types = &tc.instance.*.boot_types;
+        const int8: *Object = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int).*.type_object_for.?(tc, null);
+        const integer_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+        c.MVM_repr_bind_key_o(tc, integer_info, str_consts.bits, c.MVM_repr_box_int(tc, boot_types.BOOTInt, 8));
+        const info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+        c.MVM_repr_bind_key_o(tc, info, str_consts.integer, integer_info);
+        c.MVM_repr_compose(tc, int8, info);
+        return .{
+            .int8 = int8,
+            .bigint = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6bigint).*.type_object_for.?(tc, null),
+            .native_call = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_MVMNativeCall).*.type_object_for.?(tc, null),
+        };
+    }
+
+    /// The type an attribute of `kind` is declared with; none for a
+    /// reference.
+    fn of(types: *const Types, tc: *c.MVMThreadContext, kind: Kind) ?*Object {
+        const boot_types = &tc.instance.*.boot_types;
+        return switch (kind) {
+            .object => null,
+            .int8 => types.int8,
+            .int64 => boot_types.BOOTInt,
+            .num64 => boot_types.BOOTNum,
+            .str => boot_types.BOOTStr,
+            .bigint => types.bigint,
+            .native_call => types.native_call,
+        };
+    }
+};
+
+/// One attribute of a hand-made class.
+const Attribute = struct {
+    name: [*:0]const u8,
+    kind: Kind = .object,
+    box_target: bool = false,
+    positional_delegate: bool = false,
+    associative_delegate: bool = false,
+};
+
+/// One class of a compose protocol: its key, its own attributes and how
+/// many parents it names (two or more make the type one of multiple
+/// inheritance).
+const Class = struct {
+    key: *Object,
+    attributes: []const Attribute,
+    parent_count: usize = 0,
+};
+
+/// A new P6opaque type object, not composed, with a debug name. It serves
+/// as a type to compose and as a class key.
+fn newOpaqueType(tc: *c.MVMThreadContext, debug_name: [*:0]const u8) *Object {
+    const opaque_type: *Object = opaqueOps(tc).type_object_for.?(tc, null);
+    c.MVM_6model_set_debug_name(tc, opaque_type, vmString(tc, debug_name));
+    return opaque_type;
+}
+
+/// The hash of one attribute, as a class HOW passes it to the compose.
+fn attributeInfo(tc: *c.MVMThreadContext, types: *const Types, attribute: Attribute) *Object {
+    const str_consts = &tc.instance.*.str_consts;
+    const boot_types = &tc.instance.*.boot_types;
+    const attribute_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.name, @ptrCast(vmString(tc, attribute.name)));
+    if (types.of(tc, attribute.kind)) |attribute_type| c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.type, attribute_type);
+    const flag = c.MVM_repr_box_int(tc, boot_types.BOOTInt, 1);
+    if (attribute.box_target) c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.box_target, flag);
+    if (attribute.positional_delegate) c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.positional_delegate, flag);
+    if (attribute.associative_delegate) c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.associative_delegate, flag);
+    return attribute_info;
+}
+
+/// The hash `{ attribute => [ [key, [attributes], [parents]], ... ] }` for
+/// `classes`, most derived first. The caller has set the gen2 default.
+fn composeProtocol(tc: *c.MVMThreadContext, types: *const Types, classes: []const Class) *Object {
+    const boot_types = &tc.instance.*.boot_types;
+    const class_list = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    for (classes) |class| {
+        const attribute_list = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+        for (class.attributes) |attribute| c.MVM_repr_push_o(tc, attribute_list, attributeInfo(tc, types, attribute));
+        const parent_list = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+        for (0..class.parent_count) |_| c.MVM_repr_push_o(tc, parent_list, class.key);
+        const class_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+        c.MVM_repr_push_o(tc, class_info, class.key);
+        c.MVM_repr_push_o(tc, class_info, attribute_list);
+        c.MVM_repr_push_o(tc, class_info, parent_list);
+        c.MVM_repr_push_o(tc, class_list, class_info);
+    }
+    const info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    c.MVM_repr_bind_key_o(tc, info, tc.instance.*.str_consts.attribute, class_list);
+    return info;
+}
+
+/// The STable a child reports when it exits.
+var watched_st: ?*c.MVMSTable = null;
+
+/// `state: no REPR data`, or `state: N attributes, size S`.
+fn reportWatchedType() void {
+    const st = watched_st orelse return;
+    const repr_data = reprDataOf(st) orelse return childPrint("state: no REPR data\n", .{});
+    childPrint("state: {d} attributes, size {d}\n", .{ repr_data.num_attributes, st.size });
+}
+
+/// In a child: a new type `Composed` composed from one class per element
+/// of `attribute_lists`, most derived first, each with a key of its own.
+/// The exit report prints what the type holds.
+fn composeInChild(tc: *c.MVMThreadContext, attribute_lists: []const []const Attribute) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const types = Types.make(tc);
+    var classes: [8]Class = undefined;
+    for (attribute_lists, 0..) |attributes, class_index|
+        classes[class_index] = .{ .key = newOpaqueType(tc, "Key"), .attributes = attributes };
+    const composed_type = newOpaqueType(tc, "Composed");
+    const info = composeProtocol(tc, &types, classes[0..attribute_lists.len]);
+    watched_st = composed_type.st;
+    int_test.child_exit_report = &reportWatchedType;
+    c.MVM_repr_compose(tc, composed_type, info);
+}
+
+// ---- compose: what it refuses, and with what words --------------------------------
+
+test "a second delegate of one kind is refused with the slots of the two" {
+    // OB43 (traces llm/bench/cfix-open-bugs.md): for a second associative
+    // delegate the message printed the positional delegate's slot (-1
+    // when the class has none) in place of the first associative
+    // delegate's.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const ordinary: Attribute = .{ .name = "$!ordinary" };
+    const positional: Attribute = .{ .name = "$!positional", .positional_delegate = true };
+    const associative: Attribute = .{ .name = "$!associative", .associative_delegate = true };
+    const Row = struct { attributes: []const Attribute, message: ?[]const u8 };
+    const rows = [_]Row{
+        .{ .attributes = &.{ associative, associative }, .message = "While composing Composed: Duplicate associative delegate attributes: 0 and 1" },
+        .{ .attributes = &.{ positional, associative, associative }, .message = "While composing Composed: Duplicate associative delegate attributes: 1 and 2" },
+        .{ .attributes = &.{ ordinary, associative, associative }, .message = "While composing Composed: Duplicate associative delegate attributes: 1 and 2" },
+        .{ .attributes = &.{ positional, positional }, .message = "While composing Composed: Duplicate positional delegate attributes: 0 and 1" },
+        .{ .attributes = &.{ ordinary, positional, associative }, .message = null },
+    };
+    for (rows, 0..) |row, row_index| {
+        errdefer std.debug.print("row {d}\n", .{row_index});
+        const result = try childRun(composeInChild, .{ tc, @as([]const []const Attribute, &.{row.attributes}) });
+        if (row.message) |message| {
+            try result.expectThrew(message);
+            try result.expectHas("state: no REPR data\n");
+        } else {
+            try result.expectReturned();
+            try result.expectHas("state: 3 attributes, size 56\n");
+        }
+    }
+}
