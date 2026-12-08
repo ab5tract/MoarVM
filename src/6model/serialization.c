@@ -1514,6 +1514,8 @@ MVM_NO_RETURN static void fail_deserialize(MVMThreadContext *tc, char **waste, M
         reader->root.sc->body->sr = NULL;
     if (reader->root.dependent_scs)
         MVM_free(reader->root.dependent_scs);
+    MVM_free(reader->wl_objects.indexes);
+    MVM_free(reader->wl_stables.indexes);
     MVM_free(reader);
     va_start(args, messageFormat);
     MVM_exception_throw_adhoc_free_va(tc, waste, messageFormat, args);
