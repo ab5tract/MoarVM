@@ -2508,18 +2508,6 @@ static MVMObject *read_param_intern(MVMThreadContext *tc, MVMSerializationReader
     return params;
 }
 
-/* Whether the REPR data read from the row of a repossessed STable describes
- * another layout than the REPR data the STable holds. Objects of the type
- * exist in the process with the layout held; a row with another one comes
- * from a unit that was compiled against another build of the type's unit.
- *
- * Compared is what decides the size of an object's body or how its bytes are
- * read. A reference to an STable or an object (a flattened STable, a member
- * type, an element type, a class key) is compared by identity: the row holds
- * the reference only, and the reader has resolved it to what the process has.
- * Not compared is what loads of sound files show differing (P6opaque's
- * auto-vivification values) and what follows from the compared fields. */
-
 /* Whether two name maps of a class of a C struct REPR (attribute name to slot)
  * differ. The map is an object, a hash of the language's own type. A row
  * refers to it when it is an object of a serialization context, and the two
@@ -2623,6 +2611,17 @@ static MVMint32 p6opaque_layout_differs(MVMThreadContext *tc, MVMP6opaqueREPRDat
     return (held_map_entry && held_map_entry->class_key) || (read_map_entry && read_map_entry->class_key) ? 1 : 0;
 }
 
+/* Whether the REPR data read from the row of a repossessed STable describes
+ * another layout than the REPR data the STable holds. Objects of the type
+ * exist in the process with the layout held; a row with another one comes
+ * from a unit that was compiled against another build of the type's unit.
+ *
+ * Compared is what decides the size of an object's body or how its bytes are
+ * read. A reference to an STable or an object (a flattened STable, a member
+ * type, an element type, a class key) is compared by identity: the row holds
+ * the reference only, and the reader has resolved it to what the process has.
+ * Not compared is what loads of sound files show differing (P6opaque's
+ * auto-vivification values) and what follows from the compared fields. */
 static MVMint32 repossessed_layout_differs(MVMThreadContext *tc, MVMSTable *st, MVMSTable *read_aside_st) {
     void *held_REPR_data = st->REPR_data;
     void *read_REPR_data = read_aside_st->REPR_data;
@@ -2773,9 +2772,10 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
      * can run code and collections, and can throw. Its REPR data, type check
      * cache, boolification spec and debug name are therefore read into a
      * second STable of the same REPR, and the two exchange them when all of
-     * them are there. Until then the repossessed STable holds what it held,
-     * whole; after a throw it still does, and the collector frees what was
-     * read with the second STable. Any other STable is read in place. */
+     * them are there. Until then the repossessed STable holds the four it
+     * held, whole; after a throw it still does, and the collector frees what
+     * was read with the second STable. Any other STable is read in place, as
+     * is the rest of a repossessed STable's row. */
     MVMSTable *read_aside_st = NULL;
     MVMSTable *read_into_st  = st;
 
@@ -2922,8 +2922,8 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
         st->REPR->deserialize_repr_data(tc, read_into_st, reader);
 
     /* Everything a repossessed STable's row holds has been read. A row with
-     * another layout than the STable has is refused; the STable keeps what
-     * it held. */
+     * another layout than the STable has is refused; the STable keeps its
+     * REPR data, type check cache, boolification spec and debug name. */
     if (read_aside_st) {
         if (repossessed_layout_differs(tc, st, read_aside_st)) {
             const char *debug_name = MVM_6model_get_stable_debug_name(tc, st);
