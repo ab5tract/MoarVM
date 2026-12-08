@@ -44,6 +44,39 @@ fn bodyOf(object: *Object) *anyopaque {
     return @ptrCast(@as([*]u8, @ptrCast(object)) + @sizeOf(c.MVMObject));
 }
 
+/// The bytes of the blocks that are allocated from the VM's allocator
+/// and not freed, or null when the library was built without mimalloc
+/// (`-Dmimalloc=false`), whose heap this walks. A test of a throwing path
+/// takes it before the call and when the child exits: a block that the
+/// throw left behind is in the difference.
+fn liveAllocatedBytes() ?usize {
+    if (!@hasDecl(c, "mi_heap_visit_blocks")) return null;
+    var live_bytes: usize = 0;
+    _ = c.mi_heap_visit_blocks(c.mi_heap_main(), false, &addAreaBytes, &live_bytes);
+    return live_bytes;
+}
+
+/// Called once for each area of the heap; `used` is the area's count of
+/// allocated blocks.
+fn addAreaBytes(_: ?*const c.mi_heap_t, area: [*c]const c.mi_heap_area_t, _: ?*anyopaque, _: usize, live_bytes_pointer: ?*anyopaque) callconv(.c) bool {
+    const live_bytes: *usize = @ptrCast(@alignCast(live_bytes_pointer));
+    live_bytes.* += area.*.used * area.*.block_size;
+    return true;
+}
+
+/// What `liveAllocatedBytes` answered before the call a child is about.
+var live_bytes_before_call: ?usize = null;
+
+/// `blocks left: about N KiB`, the growth since `live_bytes_before_call`
+/// in whole units of 16 KiB (the exception itself and the collector's
+/// pages are well below one), or `blocks left: not measured`.
+fn reportLiveBytesGrowth() void {
+    const before = live_bytes_before_call orelse return childPrint("blocks left: not measured\n", .{});
+    const now = liveAllocatedBytes().?;
+    const grown = if (now > before) now - before else 0;
+    childPrint("blocks left: about {d} KiB ({d} bytes)\n", .{ (grown / (16 * 1024)) * 16, grown });
+}
+
 // ---- hand-made classes -----------------------------------------------------------
 
 /// What an attribute of a hand-made class holds: a reference, or a value of
@@ -96,6 +129,8 @@ const Attribute = struct {
     box_target: bool = false,
     positional_delegate: bool = false,
     associative_delegate: bool = false,
+    /// An auto-vivification value (a list of the VM's) goes with it.
+    auto_viv: bool = false,
 };
 
 /// One class of a compose protocol: its key, its own attributes and how
@@ -126,6 +161,7 @@ fn attributeInfo(tc: *c.MVMThreadContext, types: *const Types, attribute: Attrib
     if (attribute.box_target) c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.box_target, flag);
     if (attribute.positional_delegate) c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.positional_delegate, flag);
     if (attribute.associative_delegate) c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.associative_delegate, flag);
+    if (attribute.auto_viv) c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.auto_viv_container, c.MVM_repr_alloc_init(tc, boot_types.BOOTArray));
     return attribute_info;
 }
 
@@ -453,4 +489,147 @@ test "is_attribute_initialized: 1 for a flattened attribute, the pointer for a r
     // The refusal for a type that is not composed named another function.
     const uncomposed = try childRun(attributeInitializedOfUncomposedInChild, .{tc});
     try uncomposed.expectThrew("P6opaque: must compose NotComposed before using is_attribute_initialized");
+}
+
+// ---- compose: checks first, then allocates -----------------------------------------
+
+test "compose fills the REPR data of a child class with every kind of attribute" {
+    // What compose leaves for a type of two classes, table by table. It
+    // holds before and after compose was made to check the whole protocol
+    // before it allocates (rows 4 and 5 of the P6opaque table), and is
+    // here to hold that rewrite to what the function did.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const types = Types.make(tc);
+    const parent_key = newOpaqueType(tc, "ParentKey");
+    const child_key = newOpaqueType(tc, "ChildKey");
+    const composed_type = newOpaqueType(tc, "Composed");
+    // Most derived first; the layout starts with the last class.
+    c.MVM_repr_compose(tc, composed_type, composeProtocol(tc, &types, &.{
+        .{ .key = child_key, .parent_count = 2, .attributes = &.{
+            .{ .name = "$!big", .kind = .bigint, .box_target = true },
+            .{ .name = "$!narrow", .kind = .int8 },
+            .{ .name = "$!hash", .associative_delegate = true },
+        } },
+        .{ .key = parent_key, .attributes = &.{
+            .{ .name = "$!list", .positional_delegate = true, .auto_viv = true },
+            .{ .name = "$!text", .kind = .str, .box_target = true },
+            .{ .name = "$!count", .kind = .int64 },
+            .{ .name = "$!ratio", .kind = .num64, .box_target = true },
+        } },
+    }));
+    const st: *c.MVMSTable = composed_type.st;
+    const repr_data = reprDataOf(st).?;
+
+    try expectEqual(@as(u16, 7), repr_data.num_attributes);
+    try expectEqual(@as(u16, 1), repr_data.mi);
+    // The body starts with the pointer to a replaced body; then the
+    // parent's list, str, int and num, then the child's big integer, its
+    // byte and its hash.
+    try std.testing.expectEqualSlices(u16, &.{ 8, 16, 24, 32, 40, 48, 56 }, repr_data.attribute_offsets[0..7]);
+    try expectEqual(@as(u32, @sizeOf(c.MVMObject) + 64), st.size);
+    const boot_types = &tc.instance.*.boot_types;
+    const expected_flattened = [_]?*c.MVMSTable{ null, boot_types.BOOTStr.*.st, boot_types.BOOTInt.*.st, boot_types.BOOTNum.*.st, types.bigint.st, types.int8.st, null };
+    for (expected_flattened, 0..) |expected_st, slot| try expectEqual(@intFromPtr(expected_st), @intFromPtr(repr_data.flattened_stables[slot]));
+    try expectEqual(@as(u16, 2), repr_data.gc_obj_mark_offsets_count);
+    try std.testing.expectEqualSlices(u16, &.{ 8, 56 }, repr_data.gc_obj_mark_offsets[0..2]);
+    try expect(repr_data.auto_viv_values[0] != null);
+    for (1..7) |slot| try expect(repr_data.auto_viv_values[slot] == null);
+
+    // The big integer is the integer box: a type has one.
+    try expectEqual(@as(i16, 4), repr_data.unbox_int_slot);
+    try expectEqual(@as(i16, -1), repr_data.unbox_uint_slot);
+    try expectEqual(@as(i16, 3), repr_data.unbox_num_slot);
+    try expectEqual(@as(i16, 1), repr_data.unbox_str_slot);
+    try expectEqual(@as(i16, 0), repr_data.pos_del_slot);
+    try expectEqual(@as(i16, 6), repr_data.ass_del_slot);
+    // By REPR: the three box targets and no other entry.
+    for (0..c.MVM_REPR_MAX_COUNT) |repr_id| {
+        const expected_slot: u16 = switch (repr_id) {
+            c.MVM_REPR_ID_P6str => 1,
+            c.MVM_REPR_ID_P6num => 3,
+            c.MVM_REPR_ID_P6bigint => 4,
+            else => 0xffff,
+        };
+        try expectEqual(expected_slot, repr_data.unbox_slots[repr_id]);
+    }
+
+    // The name map: the parent's entry, the child's, and the end mark.
+    const name_map = repr_data.name_to_index_mapping;
+    try expectEqual(@intFromPtr(parent_key), @intFromPtr(name_map[0].class_key));
+    try expectEqual(@as(u32, 4), name_map[0].num_attrs);
+    try std.testing.expectEqualSlices(u16, &.{ 0, 1, 2, 3 }, name_map[0].slots[0..4]);
+    try expectEqual(@intFromPtr(child_key), @intFromPtr(name_map[1].class_key));
+    try expectEqual(@as(u32, 3), name_map[1].num_attrs);
+    try std.testing.expectEqualSlices(u16, &.{ 4, 5, 6 }, name_map[1].slots[0..3]);
+    try expect(name_map[2].class_key == null);
+    try expect(c.MVM_string_equal(tc, name_map[0].names[1], vmString(tc, "$!text")) != 0);
+    try expect(c.MVM_string_equal(tc, name_map[1].names[0], vmString(tc, "$!big")) != 0);
+
+    // The slots another REPR initializes, marks and cleans, each list
+    // ended by -1: the big integer is initialized and cleaned, the string
+    // marked.
+    try std.testing.expectEqualSlices(i16, &.{ 4, -1 }, repr_data.initialize_slots[0..2]);
+    try std.testing.expectEqualSlices(i16, &.{ 1, -1 }, repr_data.gc_mark_slots[0..2]);
+    try std.testing.expectEqualSlices(i16, &.{ 4, -1 }, repr_data.gc_cleanup_slots[0..2]);
+    try expectEqual(@as(u16, c.MVM_STORAGE_SPEC_CAN_BOX_INT | c.MVM_STORAGE_SPEC_CAN_BOX_NUM | c.MVM_STORAGE_SPEC_CAN_BOX_STR), repr_data.storage_spec.can_box);
+}
+
+/// In a child: a type composed from one class of `attribute_count`
+/// reference attributes, of which the last has a list for its name. The
+/// exit report prints what the type holds and what the throw left
+/// allocated.
+fn composeWithFaultyLastNameInChild(tc: *c.MVMThreadContext, attribute_count: usize) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const str_consts = &tc.instance.*.str_consts;
+    const boot_types = &tc.instance.*.boot_types;
+    const key = newOpaqueType(tc, "Key");
+    const composed_type = newOpaqueType(tc, "Composed");
+    const name = vmString(tc, "$!attribute");
+    const attribute_list = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    for (0..attribute_count) |attribute_index| {
+        const attribute_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+        const name_object: *Object = if (attribute_index + 1 < attribute_count) @ptrCast(name) else c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+        c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.name, name_object);
+        c.MVM_repr_push_o(tc, attribute_list, attribute_info);
+    }
+    const class_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    c.MVM_repr_push_o(tc, class_info, key);
+    c.MVM_repr_push_o(tc, class_info, attribute_list);
+    c.MVM_repr_push_o(tc, class_info, c.MVM_repr_alloc_init(tc, boot_types.BOOTArray));
+    const class_list = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    c.MVM_repr_push_o(tc, class_list, class_info);
+    const info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    c.MVM_repr_bind_key_o(tc, info, str_consts.attribute, class_list);
+
+    watched_st = composed_type.st;
+    int_test.child_exit_report = &reportTypeAndLiveBytes;
+    live_bytes_before_call = liveAllocatedBytes();
+    c.MVM_repr_compose(tc, composed_type, info);
+}
+
+fn reportTypeAndLiveBytes() void {
+    reportWatchedType();
+    reportLiveBytesGrowth();
+}
+
+test "a compose that something it calls makes throw leaves no block behind" {
+    // Row 5 of the P6opaque table: compose allocated the REPR data and its
+    // tables and then read the protocol, and freed them only where it
+    // threw itself. A throw of a function it calls (here the read of a
+    // name that is no string, in the last of 8,000 attributes) left them
+    // allocated and referenced by nothing: about 290 KiB for this class.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const result = try childRun(composeWithFaultyLastNameInChild, .{ tc, 8000 });
+    try result.expectThrew("This representation (VMArray) cannot unbox to a native string (for type BOOTArray)");
+    try result.expectHas("state: no REPR data\n");
+    if (liveAllocatedBytes() == null) return error.SkipZigTest;
+    try result.expectHas("blocks left: about 0 KiB");
 }

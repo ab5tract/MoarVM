@@ -742,6 +742,9 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                cur_slot, cur_type, cur_obj_attr,
                cur_init_slot, cur_mark_slot, cur_cleanup_slot,
                unboxed_type, i;
+    MVMint64   unbox_int_slot, unbox_uint_slot, unbox_num_slot, unbox_str_slot,
+               pos_del_slot, ass_del_slot;
+    MVMuint16  mi;
     MVMuint64  cur_alloc_addr;
     MVMObject *info;
     MVMP6opaqueREPRData *repr_data;
@@ -764,15 +767,23 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
     if (MVM_is_null(tc, info))
         MVM_exception_throw_adhoc(tc, "P6opaque: missing attribute protocol in compose of %s", MVM_6model_get_stable_debug_name(tc, st));
 
-    /* Allocate the representation data. */
-    repr_data = (MVMP6opaqueREPRData *)MVM_calloc(1, sizeof(MVMP6opaqueREPRData));
-
-    /* In this first pass, we'll loop over the MRO entries, looking for
-     * if there is any multiple inheritance and counting the number of
-     * attributes. */
-    mro_count   = REPR(info)->elems(tc, STABLE(info), info, OBJECT_BODY(info));
-    mro_pos     = mro_count;
-    total_attrs = 0;
+    /* The first pass checks, and allocates nothing: it makes every call into
+     * the objects of the protocol that the second pass makes, in the same
+     * order, and every check. Anything that throws, here or in what is
+     * called, throws before there is REPR data that the throw would leave
+     * behind. On the way it looks for multiple inheritance, counts the
+     * attributes and finds the slots to box and to delegate to; -1 says that
+     * a type has none. */
+    mro_count       = REPR(info)->elems(tc, STABLE(info), info, OBJECT_BODY(info));
+    mro_pos         = mro_count;
+    mi              = 0;
+    cur_slot        = 0;
+    unbox_int_slot  = -1;
+    unbox_uint_slot = -1;
+    unbox_num_slot  = -1;
+    unbox_str_slot  = -1;
+    pos_del_slot    = -1;
+    ass_del_slot    = -1;
     while (mro_pos--) {
         /* Get info for the class at the current position. */
         MVMObject *class_info = MVM_repr_at_pos_o(tc, info, mro_pos);
@@ -786,15 +797,111 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
         num_parents = REPR(parent_list)->elems(tc, STABLE(parent_list),
             parent_list, OBJECT_BODY(parent_list));
         if (num_parents > 1)
-            repr_data->mi = 1;
+            mi = 1;
 
-        /* Add attribute count to the running total. */
-        total_attrs += REPR(attr_list)->elems(tc, STABLE(attr_list),
+        num_attrs = REPR(attr_list)->elems(tc, STABLE(attr_list),
             attr_list, OBJECT_BODY(attr_list));
-    }
 
-    /* Fill out and allocate other things we now can. */
+        /* The class key is read in the second pass. */
+        MVM_repr_at_pos_o(tc, class_info, 0);
+
+        /* Go over the attributes. */
+        for (i = 0; i < num_attrs; i++) {
+            MVMObject *attr_info = MVM_repr_at_pos_o(tc, attr_list, i);
+
+            /* Extract name, type and if it's a box target. */
+            MVMObject *name_obj = MVM_repr_at_key_o(tc, attr_info, str_name);
+            MVMObject *type = MVM_repr_at_key_o(tc, attr_info, str_type);
+            MVMint64 is_box_target = REPR(attr_info)->ass_funcs.exists_key(tc,
+                STABLE(attr_info), attr_info, OBJECT_BODY(attr_info), (MVMObject *)str_box_target);
+            MVMint8 inlined = 0;
+
+            /* Ensure we have a name, and one that a string can be had of. */
+            if (MVM_is_null(tc, name_obj))
+                MVM_exception_throw_adhoc(tc, "P6opaque: %s missing attribute name for attribute %"PRId64, MVM_6model_get_stable_debug_name(tc, st), i);
+            if (REPR(name_obj)->ID != MVM_REPR_ID_MVMString)
+                MVM_repr_get_str(tc, name_obj);
+
+            /* Consider the type. */
+            unboxed_type = MVM_STORAGE_SPEC_BP_NONE;
+            if (!MVM_is_null(tc, type)) {
+                const MVMStorageSpec *spec = REPR(type)->get_storage_spec(tc, STABLE(type));
+                if (spec->inlineable == MVM_STORAGE_SPEC_INLINED) {
+                    unboxed_type = spec->boxed_primitive;
+                    inlined = 1;
+
+                    /* A type has one target at most for each primitive it
+                     * boxes. */
+                    if (is_box_target) {
+                        switch (unboxed_type) {
+                            case MVM_STORAGE_SPEC_BP_INT:
+                                if (unbox_int_slot >= 0)
+                                    MVM_exception_throw_adhoc(tc,
+                                        "While composing %s: Duplicate box_target for native int: attributes %"PRId64" and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), unbox_int_slot, cur_slot);
+                                unbox_int_slot = cur_slot;
+                                break;
+                            case MVM_STORAGE_SPEC_BP_UINT64:
+                                if (unbox_uint_slot >= 0)
+                                    MVM_exception_throw_adhoc(tc,
+                                        "While composing %s: Duplicate box_target for native uint: attributes %"PRId64" and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), unbox_uint_slot, cur_slot);
+                                unbox_uint_slot = cur_slot;
+                                break;
+                            case MVM_STORAGE_SPEC_BP_NUM:
+                                if (unbox_num_slot >= 0)
+                                    MVM_exception_throw_adhoc(tc,
+                                        "While composing %s: Duplicate box_target for native num: attributes %"PRId64" and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), unbox_num_slot, cur_slot);
+                                unbox_num_slot = cur_slot;
+                                break;
+                            case MVM_STORAGE_SPEC_BP_STR:
+                                if (unbox_str_slot >= 0)
+                                    MVM_exception_throw_adhoc(tc,
+                                        "While composing %s: Duplicate box_target for native str: attributes %"PRId64" and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), unbox_str_slot, cur_slot);
+                                unbox_str_slot = cur_slot;
+                                break;
+                            default:
+                                /* nothing, just suppress 'missing default' warning */
+                                break;
+                        }
+                    }
+                }
+            }
+
+            /* An object attribute may have a value to auto-viv it with. */
+            if (!inlined && MVM_repr_exists_key(tc, attr_info, str_avc))
+                MVM_repr_at_key_o(tc, attr_info, str_avc);
+
+            /* Is it a positional or associative delegate? A delegate is an
+             * object the attribute refers to. An attribute that is flattened
+             * has none, whether or not its type boxes a primitive. */
+            if (MVM_repr_exists_key(tc, attr_info, str_pos_del)) {
+                if (pos_del_slot != -1)
+                    MVM_exception_throw_adhoc(tc,
+                        "While composing %s: Duplicate positional delegate attributes: %"PRId64" and %"PRId64"", MVM_6model_get_stable_debug_name(tc, st), pos_del_slot, cur_slot);
+                if (inlined)
+                    MVM_exception_throw_adhoc(tc,
+                        "While composing %s: Positional delegate attribute must be a reference type", MVM_6model_get_stable_debug_name(tc, st));
+                pos_del_slot = cur_slot;
+            }
+            if (MVM_repr_exists_key(tc, attr_info, str_ass_del)) {
+                if (ass_del_slot != -1)
+                    MVM_exception_throw_adhoc(tc,
+                        "While composing %s: Duplicate associative delegate attributes: %"PRId64" and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), ass_del_slot, cur_slot);
+                if (inlined)
+                    MVM_exception_throw_adhoc(tc,
+                        "While composing %s: Associative delegate attribute must be a reference type", MVM_6model_get_stable_debug_name(tc, st));
+                ass_del_slot = cur_slot;
+            }
+
+            /* Increment slot count. */
+            cur_slot++;
+        }
+    }
+    total_attrs = cur_slot;
+
+    /* Allocate the representation data and what the counts size. */
+    repr_data = (MVMP6opaqueREPRData *)MVM_calloc(1, sizeof(MVMP6opaqueREPRData));
     repr_data->num_attributes = total_attrs;
+    repr_data->mi             = mi;
     if (total_attrs) {
         repr_data->attribute_offsets   = MVM_malloc(total_attrs * sizeof(MVMuint16));
         repr_data->flattened_stables   = (MVMSTable **)MVM_calloc(total_attrs, sizeof(MVMSTable *));
@@ -806,15 +913,31 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
     repr_data->gc_mark_slots         = MVM_malloc((total_attrs + 1) * sizeof(MVMuint16));
     repr_data->gc_cleanup_slots      = MVM_malloc((total_attrs + 1) * sizeof(MVMuint16));
 
-    /* -1 indicates no unboxing or delegate possible for a type. */
-    repr_data->unbox_int_slot = -1;
-    repr_data->unbox_uint_slot = -1;
-    repr_data->unbox_num_slot = -1;
-    repr_data->unbox_str_slot = -1;
-    repr_data->pos_del_slot   = -1;
-    repr_data->ass_del_slot   = -1;
+    repr_data->unbox_int_slot  = unbox_int_slot;
+    repr_data->unbox_uint_slot = unbox_uint_slot;
+    repr_data->unbox_num_slot  = unbox_num_slot;
+    repr_data->unbox_str_slot  = unbox_str_slot;
+    repr_data->pos_del_slot    = pos_del_slot;
+    repr_data->ass_del_slot    = ass_del_slot;
 
-    /* Second pass populates the rest of the REPR data. */
+    /* Second pass populates the rest of the REPR data. It makes the calls of
+     * the first pass again and nothing in it throws.
+     *
+     * From its first store to the installation at the end, the REPR data
+     * holds references that the collector does not know of (class keys,
+     * names, flattened STables, auto-viv values), as the locals of this
+     * function do in both passes (info, class_info, type_obj, attr_list,
+     * attr_info, name_obj, type). All of them are reachable from the
+     * protocol, which the caller holds, so they stay alive; but a collection
+     * may move them, and would update neither the block nor the locals. So
+     * nothing that is called in here may allocate from the collector's heap
+     * or block: the elems, at_pos, at_key and exists_key of the protocol's
+     * lists and hashes, the get_str of a name, the get_storage_spec of an
+     * attribute's type. That holds for VMArray lists, MVMHash hashes and
+     * names that are strings or P6str boxes, which is what the meta-objects
+     * of nqp and Rakudo pass. It does not hold for a protocol made of
+     * objects whose REPR allocates in these functions (a CArray of
+     * structures, a context). */
     mro_pos          = mro_count;
     cur_slot         = 0;
     cur_type         = 0;
@@ -853,16 +976,6 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
             MVMuint32 bits;
             MVMuint32 align;
 
-            /* Ensure we have a name. */
-            if (MVM_is_null(tc, name_obj)) {
-                if (num_attrs) {
-                    MVM_free_null(name_map->names);
-                    MVM_free_null(name_map->slots);
-                }
-                free_repr_data(repr_data);
-                MVM_exception_throw_adhoc(tc, "P6opaque: %s missing attribute name for attribute %"PRId64, MVM_6model_get_stable_debug_name(tc, st), i);
-            }
-
             if (REPR(name_obj)->ID == MVM_REPR_ID_MVMString) {
                 MVM_ASSIGN_REF(tc, &(st->header), name_map->names[i], (MVMString *)name_obj);
             }
@@ -872,7 +985,6 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
             name_map->slots[i] = cur_slot;
 
             /* Consider the type. */
-            unboxed_type = MVM_STORAGE_SPEC_BP_NONE;
             bits         = sizeof(MVMObject *) * 8;
             align        = ALIGNOF(void *);
             if (!MVM_is_null(tc, type)) {
@@ -880,7 +992,6 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                 const MVMStorageSpec *spec = REPR(type)->get_storage_spec(tc, STABLE(type));
                 if (spec->inlineable == MVM_STORAGE_SPEC_INLINED) {
                     /* Yes, it's something we'll flatten. */
-                    unboxed_type = spec->boxed_primitive;
                     bits = spec->bits;
                     align = spec->align;
                     MVM_ASSIGN_REF(tc, &(st->header), repr_data->flattened_stables[cur_slot], STABLE(type));
@@ -904,68 +1015,9 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                         cur_cleanup_slot++;
                     }
 
-                    /* Is it a target for box/unbox operations? */
+                    /* A target for box/unbox operations is also listed in
+                     * the by-repr unbox list. */
                     if (is_box_target) {
-                        /* If it boxes a primitive, note that. */
-                        switch (unboxed_type) {
-                            case MVM_STORAGE_SPEC_BP_INT:
-                                if (repr_data->unbox_int_slot >= 0) {
-                                    if (num_attrs) {
-                                        MVM_free_null(name_map->names);
-                                        MVM_free_null(name_map->slots);
-                                    }
-                                    MVMint16 unbox_int_slot = repr_data->unbox_int_slot;
-                                    free_repr_data(repr_data);
-                                    MVM_exception_throw_adhoc(tc,
-                                        "While composing %s: Duplicate box_target for native int: attributes %d and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), unbox_int_slot, cur_slot);
-                                }
-                                repr_data->unbox_int_slot = cur_slot;
-                                break;
-                            case MVM_STORAGE_SPEC_BP_UINT64:
-                                if (repr_data->unbox_uint_slot >= 0) {
-                                    if (num_attrs) {
-                                        MVM_free_null(name_map->names);
-                                        MVM_free_null(name_map->slots);
-                                    }
-                                    MVMint16 unbox_uint_slot = repr_data->unbox_uint_slot;
-                                    free_repr_data(repr_data);
-                                    MVM_exception_throw_adhoc(tc,
-                                        "While composing %s: Duplicate box_target for native uint: attributes %d and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), unbox_uint_slot, cur_slot);
-                                }
-                                repr_data->unbox_uint_slot = cur_slot;
-                                break;
-                            case MVM_STORAGE_SPEC_BP_NUM:
-                                if (repr_data->unbox_num_slot >= 0) {
-                                    if (num_attrs) {
-                                        MVM_free_null(name_map->names);
-                                        MVM_free_null(name_map->slots);
-                                    }
-                                    MVMint16 unbox_num_slot = repr_data->unbox_num_slot;
-                                    free_repr_data(repr_data);
-                                    MVM_exception_throw_adhoc(tc,
-                                        "While composing %s: Duplicate box_target for native num: attributes %d and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), unbox_num_slot, cur_slot);
-                                }
-                                repr_data->unbox_num_slot = cur_slot;
-                                break;
-                            case MVM_STORAGE_SPEC_BP_STR:
-                                if (repr_data->unbox_str_slot >= 0) {
-                                    if (num_attrs) {
-                                        MVM_free_null(name_map->names);
-                                        MVM_free_null(name_map->slots);
-                                    }
-                                    MVMint16 unbox_str_slot = repr_data->unbox_str_slot;
-                                    free_repr_data(repr_data);
-                                    MVM_exception_throw_adhoc(tc,
-                                        "While composing %s: Duplicate box_target for native str: attributes %d and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), unbox_str_slot, cur_slot);
-                                }
-                                repr_data->unbox_str_slot = cur_slot;
-                                break;
-                            default:
-                                /* nothing, just suppress 'missing default' warning */
-                                break;
-                        }
-
-                        /* Also list in the by-repr unbox list. */
                         if (repr_data->unbox_slots == NULL)
                             repr_data->unbox_slots = allocate_unbox_slots();
                         repr_data->unbox_slots[REPR(type)->ID] = cur_slot;
@@ -988,57 +1040,6 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                     MVM_ASSIGN_REF(tc, &(st->header), repr_data->auto_viv_values[cur_slot],
                         MVM_repr_at_key_o(tc, attr_info, str_avc));
                 cur_obj_attr++;
-            }
-
-            /* Is it a positional or associative delegate? */
-            if (MVM_repr_exists_key(tc, attr_info, str_pos_del)) {
-                if (repr_data->pos_del_slot != -1) {
-                    if (num_attrs) {
-                        MVM_free_null(name_map->names);
-                        MVM_free_null(name_map->slots);
-                    }
-                    MVMint16 pos_del_slot = repr_data->pos_del_slot;
-                    free_repr_data(repr_data);
-                    MVM_exception_throw_adhoc(tc,
-                        "While composing %s: Duplicate positional delegate attributes: %d and %"PRId64"", MVM_6model_get_stable_debug_name(tc, st), pos_del_slot, cur_slot);
-                }
-                /* A delegate is an object the attribute refers to. An
-                 * attribute that is flattened has none, whether or not its
-                 * type boxes a primitive. */
-                if (!inlined)
-                    repr_data->pos_del_slot = cur_slot;
-                else {
-                    if (num_attrs) {
-                        MVM_free_null(name_map->names);
-                        MVM_free_null(name_map->slots);
-                    }
-                    free_repr_data(repr_data);
-                    MVM_exception_throw_adhoc(tc,
-                        "While composing %s: Positional delegate attribute must be a reference type", MVM_6model_get_stable_debug_name(tc, st));
-                }
-            }
-            if (MVM_repr_exists_key(tc, attr_info, str_ass_del)) {
-                if (repr_data->ass_del_slot != -1) {
-                    if (num_attrs) {
-                        MVM_free_null(name_map->names);
-                        MVM_free_null(name_map->slots);
-                    }
-                    MVMint16 ass_del_slot = repr_data->ass_del_slot;
-                    free_repr_data(repr_data);
-                    MVM_exception_throw_adhoc(tc,
-                        "While composing %s: Duplicate associative delegate attributes: %d and %"PRId64, MVM_6model_get_stable_debug_name(tc, st), ass_del_slot, cur_slot);
-                }
-                if (!inlined)
-                    repr_data->ass_del_slot = cur_slot;
-                else {
-                    if (num_attrs) {
-                        MVM_free_null(name_map->names);
-                        MVM_free_null(name_map->slots);
-                    }
-                    free_repr_data(repr_data);
-                    MVM_exception_throw_adhoc(tc,
-                        "While composing %s: Associative delegate attribute must be a reference type", MVM_6model_get_stable_debug_name(tc, st));
-                }
             }
 
             /* Add the required space for this type.
