@@ -267,6 +267,9 @@ static void copy_to(MVMThreadContext *tc, MVMSTable *st, void *src, MVMObject *d
     if (src_body->slots.any) {
         size_t dim_size  = repr_data->num_dimensions * sizeof(MVMint64);
         size_t data_size = flat_size(repr_data, src_body->dimensions);
+        /* The destination's initialize gave it a block of dimensions; the
+         * clone is not visible to another thread yet (OB57). */
+        MVM_free(dest_body->dimensions);
         dest_body->dimensions = MVM_malloc(dim_size);
         dest_body->slots.any  = MVM_malloc(data_size);
         memcpy(dest_body->dimensions, src_body->dimensions, dim_size);
@@ -722,6 +725,8 @@ static void set_dimensions(MVMThreadContext *tc, MVMSTable *st, MVMObject *root,
             memcpy(body->dimensions, dimensions, num_dimensions * sizeof(MVMint64));
         }
         else {
+            /* The block was never published (OB57). */
+            MVM_free(storage);
             MVM_exception_throw_adhoc(tc, "MultiDimArray: can only set dimensions once");
         }
     }

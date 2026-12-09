@@ -586,88 +586,136 @@ void MVM_nativecall_setup(MVMThreadContext *tc, MVMNativeCallBody *body, unsigne
     body->lib_handle = lib_handle;
 }
 
-/* Builds up a native call site out of the supplied arguments. */
+/* Frees what a body that was read, or a build whose setup threw, holds: a
+ * body with data and no library handle (P6, Q4). The count goes to 0 first,
+ * so that nothing reads the arrays after they are freed. */
+static void free_unbuilt_body(MVMNativeCallBody *body) {
+    body->num_args = 0;
+    MVM_barrier();
+    MVM_free_null(body->lib_name);
+    MVM_free_null(body->sym_name);
+    MVM_free_null(body->arg_types);
+    MVM_free_null(body->arg_info);
+#ifdef HAVE_LIBFFI
+    MVM_free_null(body->ffi_arg_types);
+#endif
+    body->entry_point = NULL;
+}
+
+/* Builds up a native call site out of the supplied arguments. A body that is
+ * built is never built again (OB57, Q4 (a)); a body with data and no handle
+ * is freed and built. Everything that can throw is done before anything is
+ * allocated or installed: a refused build leaves the body as it was. */
 MVMint8 MVM_nativecall_build(MVMThreadContext *tc, MVMObject *site, MVMString *lib,
         MVMString *sym, MVMString *conv, MVMObject *in_arg_info, MVMObject *ret_info) {
-    char *lib_name = MVM_string_utf8_c8_encode_C_string(tc, lib);
-    char *sym_name = MVM_string_utf8_c8_encode_C_string(tc, sym);
-    MVMint8  keep_sym_name = 0;
-    MVMint16 i;
-
-    unsigned int interval_id = MVM_telemetry_interval_start(tc, "building native call");
-
-    MVMObject *entry_point_o = (MVMObject *)MVM_repr_at_key_o(tc, ret_info,
-        tc->instance->str_consts.entry_point);
-    MVMObject *resolve_lib_name = (MVMObject *)MVM_repr_at_key_o(tc, ret_info,
-        tc->instance->str_consts.resolve_lib_name);
-    MVMObject *resolve_lib_name_arg = (MVMObject *)MVM_repr_at_key_o(tc, ret_info,
-        tc->instance->str_consts.resolve_lib_name_arg);
-    MVMint64 variadic = MVM_repr_exists_key(tc, ret_info,
-        tc->instance->str_consts.variadic);
-
-    /* Initialize the object; grab native call part of its body. */
     MVMNativeCallBody *body = MVM_nativecall_get_nc_body(tc, site);
+    MVMObject *entry_point_o, *resolve_lib_name, *resolve_lib_name_arg;
+    MVMint64   variadic, num_args_requested;
+    MVMint16   num_args, ret_type, i;
+    void      *entry_point = NULL;
+    char      *lib_name, *sym_name;
+    MVMint16  *arg_types;
+    MVMObject **arg_info;
+#ifdef HAVE_LIBFFI
+    ffi_abi    convention;
+    ffi_type **ffi_arg_types;
+#else
+    MVMint16   convention;
+#endif
+    unsigned int interval_id;
 
-    body->lib_name = lib_name;
+    if (body->lib_handle)
+        MVM_exception_throw_adhoc(tc,
+            "Native call site for symbol '%s' is already built and cannot be built again",
+            body->sym_name ? body->sym_name : "");
+
+    entry_point_o = (MVMObject *)MVM_repr_at_key_o(tc, ret_info,
+        tc->instance->str_consts.entry_point);
+    resolve_lib_name = (MVMObject *)MVM_repr_at_key_o(tc, ret_info,
+        tc->instance->str_consts.resolve_lib_name);
+    resolve_lib_name_arg = (MVMObject *)MVM_repr_at_key_o(tc, ret_info,
+        tc->instance->str_consts.resolve_lib_name_arg);
+    variadic = MVM_repr_exists_key(tc, ret_info,
+        tc->instance->str_consts.variadic);
+    if (!MVM_is_null(tc, resolve_lib_name) && !MVM_code_iscode(tc, resolve_lib_name))
+        MVM_exception_throw_adhoc(tc, "resolve_lib_name must be a code handle");
+    if (entry_point_o && !MVM_is_null(tc, entry_point_o))
+        entry_point = MVM_nativecall_unmarshal_cpointer(tc, entry_point_o, MVM_NATIVECALL_UNMARSHAL_KIND_GENERIC);
+
+    convention = MVM_nativecall_get_calling_convention(tc, conv);
+
+    /* The count is held in 16 bits. */
+    num_args_requested = MVM_repr_elems(tc, in_arg_info);
+    if (num_args_requested > 32767)
+        MVM_exception_throw_adhoc(tc,
+            "Native call cannot have more than 32767 arguments (got %"PRIu64")",
+            (MVMuint64)num_args_requested);
+    num_args = (MVMint16)num_args_requested;
+
+    /* The argument and return types are checked before anything is
+     * allocated; the second pass below cannot throw. */
+    for (i = 0; i < num_args; i++) {
+        MVMint16 arg_type = MVM_nativecall_get_arg_type(tc, MVM_repr_at_pos_o(tc, in_arg_info, i), 0);
+#ifdef HAVE_LIBFFI
+        MVM_nativecall_get_ffi_type(tc, arg_type);
+#else
+        (void)arg_type;
+#endif
+    }
+    ret_type = MVM_nativecall_get_arg_type(tc, ret_info, 1);
+#ifdef HAVE_LIBFFI
+    MVM_nativecall_get_ffi_type(tc, ret_type);
+#endif
+
+    lib_name = MVM_string_utf8_c8_encode_C_string(tc, lib);
+    sym_name = MVM_string_utf8_c8_encode_C_string(tc, sym);
+
+    interval_id = MVM_telemetry_interval_start(tc, "building native call");
+    MVM_telemetry_interval_annotate_dynamic((uintptr_t)entry_point, interval_id, sym_name);
+
+    arg_types = MVM_malloc(sizeof(MVMint16) * (num_args ? num_args : 1));
+    arg_info  = MVM_calloc(num_args ? num_args : 1, sizeof(MVMObject *));
+#ifdef HAVE_LIBFFI
+    ffi_arg_types = MVM_malloc(sizeof(ffi_type *) * (num_args ? num_args : 1));
+#endif
+    for (i = 0; i < num_args; i++) {
+        arg_types[i] = MVM_nativecall_get_arg_type(tc, MVM_repr_at_pos_o(tc, in_arg_info, i), 0);
+#ifdef HAVE_LIBFFI
+        ffi_arg_types[i] = MVM_nativecall_get_ffi_type(tc, arg_types[i]);
+#endif
+    }
+
+    /* A body that was read, or whose setup threw, is freed and built. */
+    free_unbuilt_body(body);
+
+    body->lib_name    = lib_name;
+    body->sym_name    = sym_name;
+    body->entry_point = entry_point;
+    body->convention  = convention;
     if (!MVM_is_null(tc, resolve_lib_name)) {
-        if (!MVM_code_iscode(tc, resolve_lib_name))
-            MVM_exception_throw_adhoc(tc, "resolve_lib_name must be a code handle");
         MVM_ASSIGN_REF(tc, &(site->header), body->resolve_lib_name, resolve_lib_name);
         MVM_ASSIGN_REF(tc, &(site->header), body->resolve_lib_name_arg, resolve_lib_name_arg);
     }
-
-    /* Try to locate the symbol. */
-    if (entry_point_o && !MVM_is_null(tc, entry_point_o)) {
-        body->entry_point = MVM_nativecall_unmarshal_cpointer(tc, entry_point_o, MVM_NATIVECALL_UNMARSHAL_KIND_GENERIC);
-        body->sym_name    = sym_name;
-        keep_sym_name     = 1;
-    }
-
-    if (!body->entry_point) {
-        body->sym_name    = sym_name;
-        keep_sym_name     = 1;
-    }
-
-    MVM_telemetry_interval_annotate_dynamic((uintptr_t)body->entry_point, interval_id, body->sym_name);
-
-    if (keep_sym_name == 0) {
-        MVM_free(sym_name);
-    }
-
-    /* Set calling convention, if any. */
-    body->convention = MVM_nativecall_get_calling_convention(tc, conv);
-
-    /* Transform each of the args info structures into a flag. */
-    MVMint16 num_args  = MVM_repr_elems(tc, in_arg_info);
-    MVMint16   *arg_types = MVM_malloc(sizeof(MVMint16) * (num_args ? num_args : 1));
-    MVMObject **arg_info  = MVM_malloc(sizeof(MVMObject *) * (num_args ? num_args : 1));
 #ifdef HAVE_LIBFFI
-    body->ffi_arg_types = MVM_malloc(sizeof(ffi_type *) * (num_args ? num_args : 1));
+    body->ffi_arg_types = ffi_arg_types;
 #endif
+    body->arg_types = arg_types;
+    body->arg_info  = arg_info;
     for (i = 0; i < num_args; i++) {
-        MVMObject *info = MVM_repr_at_pos_o(tc, in_arg_info, i);
-        arg_types[i] = MVM_nativecall_get_arg_type(tc, info, 0);
-#ifdef HAVE_LIBFFI
-        body->ffi_arg_types[i] = MVM_nativecall_get_ffi_type(tc, arg_types[i]);
-#endif
-        if(arg_types[i] == MVM_NATIVECALL_ARG_CALLBACK) {
+        if (arg_types[i] == MVM_NATIVECALL_ARG_CALLBACK) {
+            MVMObject *info = MVM_repr_at_pos_o(tc, in_arg_info, i);
             MVM_ASSIGN_REF(tc, &(site->header), arg_info[i],
                 MVM_repr_at_key_o(tc, info, tc->instance->str_consts.callback_args));
         }
-        else {
-            arg_info[i]  = NULL;
-        }
     }
-    body->arg_types = arg_types;
-    body->arg_info  = arg_info;
     MVM_barrier();
     body->num_args  = num_args; /* ensure we have properly populated arrays before setting num */
-    body->variadic = variadic;
+    body->variadic  = variadic;
 
     /* Transform return argument type info a flag. */
-    body->ret_type     = MVM_nativecall_get_arg_type(tc, ret_info, 1);
+    body->ret_type     = ret_type;
 #ifdef HAVE_LIBFFI
-    body->ffi_ret_type = MVM_nativecall_get_ffi_type(tc, body->ret_type);
+    body->ffi_ret_type = MVM_nativecall_get_ffi_type(tc, ret_type);
 #endif
 
     MVM_nativecall_setup(tc, body, interval_id);
