@@ -2,7 +2,8 @@
 //! a CStruct, CPPStruct or CUnion (`MVM_nativecall_deserialize_struct_repr_data`
 //! in src/core/nativecall.c), the rows of CArray, MultiDimArray and
 //! NativeRef, and the body of a NativeCall site; and the bound of a slot a
-//! struct's name map gives (OB103). These REPRs are C in every
+//! struct's name map gives (OB103); and the cast of `nqp::nativecast` to an
+//! integer box of a width it has no case for (P3). These REPRs are C in every
 //! `-Dzig-reprs` selection, so the tests call the linked library's tables.
 //!
 //! A row is written number by number as the REPR's `serialize_repr_data`
@@ -468,4 +469,66 @@ test "a read or a refusal after the first attribute leaves no block behind" {
     const sound = try childRun(readStructRowInChild, .{ tc, @as(u32, c.MVM_REPR_ID_MVMCStruct), StructRow{ .struct_size = 64000, .attributes = with_array, .num_child_objs = attribute_count, .tail = &.{8} }, RowEnd{} });
     try sound.expectReturned();
     try sound.expectHas("state: 8000 attributes, size 64000\n");
+}
+
+// ---- the cast ----------------------------------------------------------------------
+
+/// An integer storage spec of a width no case of the cast is for (24 bits),
+/// signed or not, which no REPR reports.
+var spec_of_odd_width: c.MVMStorageSpec = undefined;
+
+fn specOfOddWidth(_: [*c]c.MVMThreadContext, _: [*c]c.MVMSTable) callconv(.c) [*c]const c.MVMStorageSpec {
+    return &spec_of_odd_width;
+}
+
+/// P6int's functions with `specOfOddWidth` for the storage spec.
+var repr_of_odd_width: c.MVMREPROps = undefined;
+
+/// In a child: a cast of a CPointer to 8 bytes to a P6opaque type through
+/// the spec of `target_spec`.
+fn castInChild(tc: *c.MVMThreadContext, target_spec: *Object, target_type: *Object) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const bytes = std.heap.page_allocator.alloc(u8, 8) catch unreachable;
+    @memset(bytes, 7);
+    const pointer_type: *Object = opsOf(tc, c.MVM_REPR_ID_MVMCPointer).type_object_for.?(tc, null);
+    const pointer = c.MVM_repr_alloc_init(tc, pointer_type);
+    const pointer_body: *c.MVMCPointerBody = @ptrCast(@alignCast(bodyOf(pointer)));
+    pointer_body.ptr = bytes.ptr;
+    _ = c.MVM_nativecall_cast(tc, target_spec, target_type, pointer);
+    childPrint("cast\n", .{});
+}
+
+test "a cast to an integer box of a width the cast has no case for is an internal error (P3)" {
+    // The review of Task 4, m2: P3 made 64 a case of the integer arms of
+    // the cast to a P6opaque box and the default the existing "Internal
+    // error: unhandled target type". The default read 8 bytes for any
+    // width. No REPR reports another width, so the spec here is one of
+    // P6int whose STable is given a table with another get_storage_spec.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const integer_ops = opsOf(tc, c.MVM_REPR_ID_P6int);
+    repr_of_odd_width = integer_ops.*;
+    repr_of_odd_width.get_storage_spec = &specOfOddWidth;
+    const odd_type: *Object = integer_ops.*.type_object_for.?(tc, null);
+    odd_type.st.*.REPR = &repr_of_odd_width;
+    // The collector frees the STable through the table it has.
+    defer odd_type.st.*.REPR = integer_ops;
+    const box_type: *Object = opsOf(tc, c.MVM_REPR_ID_P6opaque).type_object_for.?(tc, null);
+
+    for ([_]u8{ 0, 1 }) |is_unsigned| {
+        errdefer std.debug.print("unsigned {d}\n", .{is_unsigned});
+        spec_of_odd_width = std.mem.zeroes(c.MVMStorageSpec);
+        spec_of_odd_width.inlineable = c.MVM_STORAGE_SPEC_INLINED;
+        spec_of_odd_width.bits = 24;
+        spec_of_odd_width.@"align" = 4;
+        spec_of_odd_width.boxed_primitive = c.MVM_STORAGE_SPEC_BP_INT;
+        spec_of_odd_width.can_box = c.MVM_STORAGE_SPEC_CAN_BOX_INT;
+        spec_of_odd_width.is_unsigned = is_unsigned;
+        const result = try childRun(castInChild, .{ tc, odd_type, box_type });
+        try result.expectThrew("Internal error: unhandled target type");
+    }
 }
