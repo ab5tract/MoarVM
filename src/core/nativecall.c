@@ -394,12 +394,22 @@ unsigned int MVM_nativecall_unmarshal_uint(MVMThreadContext *tc, MVMObject *valu
     return (unsigned int)MVM_repr_get_int(tc, value);
 }
 
+/* A 64-bit unsigned argument is read with the getter of the box's own
+ * signedness: the signed getter sign-extends an unsigned box narrower than
+ * 64 bits (a uint8 of 255 arrived as 2**64 - 1, OB34). The narrower
+ * functions above need no such care: their cast cuts the extension off. */
+static MVMuint64 unmarshal_unsigned_64(MVMThreadContext *tc, MVMObject *value) {
+    if (IS_CONCRETE(value) && REPR(value)->get_storage_spec(tc, STABLE(value))->is_unsigned)
+        return MVM_repr_get_uint(tc, value);
+    return (MVMuint64)MVM_repr_get_int(tc, value);
+}
+
 unsigned long MVM_nativecall_unmarshal_ulong(MVMThreadContext *tc, MVMObject *value) {
-    return (unsigned long)MVM_repr_get_int(tc, value);
+    return (unsigned long)unmarshal_unsigned_64(tc, value);
 }
 
 unsigned long long MVM_nativecall_unmarshal_ulonglong(MVMThreadContext *tc, MVMObject *value) {
-    return (unsigned long long)MVM_repr_get_int(tc, value);
+    return (unsigned long long)unmarshal_unsigned_64(tc, value);
 }
 
 float MVM_nativecall_unmarshal_float(MVMThreadContext *tc, MVMObject *value) {
