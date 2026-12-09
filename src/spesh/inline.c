@@ -987,14 +987,17 @@ static MVMSpeshBB * merge_graph(MVMThreadContext *tc, MVMSpeshGraph *inliner,
         }
     }
 
-    /* Create/update per-specialization local and lexical type maps. */
+    /* Create/update per-specialization local and lexical type maps. A map
+     * with no entries is left as it is (NULL): it is not reallocated to a
+     * size of 0. */
     if (!inliner->local_types && inliner->num_locals) {
         MVMint32 local_types_size = inliner->num_locals * sizeof(MVMuint16);
         inliner->local_types = MVM_malloc(local_types_size);
         memcpy(inliner->local_types, inliner->sf->body.local_types, local_types_size);
     }
-    inliner->local_types = MVM_realloc(inliner->local_types,
-        (inliner->num_locals + inlinee->num_locals) * sizeof(MVMuint16));
+    if (inliner->num_locals + inlinee->num_locals)
+        inliner->local_types = MVM_realloc(inliner->local_types,
+            (inliner->num_locals + inlinee->num_locals) * sizeof(MVMuint16));
     if (inlinee->num_locals)
         memcpy(inliner->local_types + inliner->num_locals,
             inlinee->local_types ? inlinee->local_types : inlinee->sf->body.local_types,
@@ -1004,8 +1007,9 @@ static MVMSpeshBB * merge_graph(MVMThreadContext *tc, MVMSpeshGraph *inliner,
         inliner->lexical_types = MVM_malloc(lexical_types_size);
         memcpy(inliner->lexical_types, inliner->sf->body.lexical_types, lexical_types_size);
     }
-    inliner->lexical_types = MVM_realloc(inliner->lexical_types,
-        (inliner->num_lexicals + inlinee->num_lexicals) * sizeof(MVMuint16));
+    if (inliner->num_lexicals + inlinee->num_lexicals)
+        inliner->lexical_types = MVM_realloc(inliner->lexical_types,
+            (inliner->num_lexicals + inlinee->num_lexicals) * sizeof(MVMuint16));
     if (inlinee->num_lexicals)
         memcpy(inliner->lexical_types + inliner->num_lexicals,
             inlinee->lexical_types ? inlinee->lexical_types : inlinee->sf->body.lexical_types,
