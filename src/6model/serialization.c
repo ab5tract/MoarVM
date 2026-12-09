@@ -3288,19 +3288,20 @@ void MVM_serialization_unwind_reader_entries(MVMThreadContext *tc) {
  * the program made the context and stored nothing in that slot. The
  * caller has released the context's mutex. slot_kind is "object",
  * "STable" or "code object". A context made by the program may have no
- * description; it is named by its handle then. */
+ * description; it is named <unknown> then, as resolve_dependencies names
+ * one (the owner's ruling E5, 2026-12-09). */
 MVM_NO_RETURN static void throw_empty_slot_without_reader(MVMThreadContext *tc,
         MVMSerializationContext *sc, const char *slot_kind, MVMint64 idx) MVM_NO_RETURN_ATTRIBUTE;
 MVM_NO_RETURN static void throw_empty_slot_without_reader(MVMThreadContext *tc,
         MVMSerializationContext *sc, const char *slot_kind, MVMint64 idx) {
-    MVMString *context_name   = sc->body->description && IS_CONCRETE(sc->body->description)
-        ? sc->body->description
-        : sc->body->handle;
-    char      *c_context_name = MVM_string_utf8_encode_C_string(tc, context_name);
+    MVMString *description    = sc->body->description;
+    char      *c_context_name = description && IS_CONCRETE(description)
+        ? MVM_string_utf8_encode_C_string(tc, description)
+        : NULL;
     char      *waste[]        = { c_context_name, NULL };
     MVM_exception_throw_adhoc_free(tc, waste,
         "No %s at index %"PRId64" of serialization context '%s': the slot is empty and the context has no reader (a load of it failed, or nothing was stored there)",
-        slot_kind, idx, c_context_name);
+        slot_kind, idx, c_context_name ? c_context_name : "<unknown>");
 }
 
 /* Demands that we finish deserializing an object. */

@@ -78,10 +78,12 @@ test "an empty slot of a context without a reader is refused, with the mutex rel
         .{ .slot_kind = .object, .with_description = true, .message = "No object at index 1 of serialization context '" ++ context_description ++ "'" ++ rest },
         .{ .slot_kind = .stable, .with_description = true, .message = "No STable at index 1 of serialization context '" ++ context_description ++ "'" ++ rest },
         .{ .slot_kind = .code, .with_description = true, .message = "No code object at index 1 of serialization context '" ++ context_description ++ "'" ++ rest },
-        // A context the program made has no description: its handle names it.
-        .{ .slot_kind = .object, .with_description = false, .message = "No object at index 1 of serialization context '" ++ context_handle ++ "'" ++ rest },
-        .{ .slot_kind = .stable, .with_description = false, .message = "No STable at index 1 of serialization context '" ++ context_handle ++ "'" ++ rest },
-        .{ .slot_kind = .code, .with_description = false, .message = "No code object at index 1 of serialization context '" ++ context_handle ++ "'" ++ rest },
+        // A context the program made has no description: it is named
+        // <unknown>, as resolve_dependencies names one (the owner's ruling
+        // E5, 2026-12-09), not by its handle.
+        .{ .slot_kind = .object, .with_description = false, .message = "No object at index 1 of serialization context '<unknown>'" ++ rest },
+        .{ .slot_kind = .stable, .with_description = false, .message = "No STable at index 1 of serialization context '<unknown>'" ++ rest },
+        .{ .slot_kind = .code, .with_description = false, .message = "No code object at index 1 of serialization context '<unknown>'" ++ rest },
     };
     for (rows, 0..) |row, row_index| {
         errdefer std.debug.print("row {d}\n", .{row_index});
