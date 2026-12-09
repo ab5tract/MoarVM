@@ -3540,9 +3540,7 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                 cur_op += 2;
                 goto NEXT;
             OP(sleep): {
-                MVM_gc_mark_thread_blocked(tc);
-                MVM_platform_sleep(GET_REG(cur_op, 0).n64);
-                MVM_gc_mark_thread_unblocked(tc);
+                MVM_thread_sleep(tc, GET_REG(cur_op, 0).n64);
                 cur_op += 2;
                 goto NEXT;
             }

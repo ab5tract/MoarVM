@@ -381,7 +381,7 @@ static void * op_to_func(MVMThreadContext *tc, MVMint16 opcode) {
     case MVM_OP_freemem: return MVM_platform_free_memory;
     case MVM_OP_totalmem: return MVM_platform_total_memory;
     case MVM_OP_getsignals: return MVM_io_get_signals;
-    case MVM_OP_sleep: return MVM_platform_sleep;
+    case MVM_OP_sleep: return MVM_thread_sleep;
     case MVM_OP_getlexref_i32: case MVM_OP_getlexref_i16: case MVM_OP_getlexref_i8: case MVM_OP_getlexref_i: return MVM_nativeref_lex_i;
     case MVM_OP_getlexref_u32: case MVM_OP_getlexref_u16: case MVM_OP_getlexref_u8: case MVM_OP_getlexref_u: return MVM_nativeref_lex_u;
     case MVM_OP_getlexref_n32: case MVM_OP_getlexref_n: return MVM_nativeref_lex_n;
@@ -3569,11 +3569,10 @@ static MVMint32 consume_ins(MVMThreadContext *tc, MVMJitGraph *jg,
     }
     case MVM_OP_sleep: {
         MVMint16 time = ins->operands[0].reg.orig;
-        MVMJitCallArg block_args[] = { { MVM_JIT_INTERP_VAR, { MVM_JIT_INTERP_TC } } };
-        MVMJitCallArg sleep_args[] = { { MVM_JIT_REG_VAL_F, { time } } };
-        jg_append_call_c(tc, jg, MVM_gc_mark_thread_blocked, 1, block_args, MVM_JIT_RV_VOID, -1);
-        jg_append_call_c(tc, jg, op_to_func(tc, op), 1, sleep_args, MVM_JIT_RV_VOID, -1);
-        jg_append_call_c(tc, jg, MVM_gc_mark_thread_unblocked, 1, block_args, MVM_JIT_RV_VOID, -1);
+        MVMJitCallArg args[] = { { MVM_JIT_INTERP_VAR, { MVM_JIT_INTERP_TC } },
+                                 { MVM_JIT_REG_VAL_F, { time } } };
+        /* One call: MVM_thread_sleep unblocks before it returns here. */
+        jg_append_call_c(tc, jg, op_to_func(tc, op), 2, args, MVM_JIT_RV_VOID, -1);
         break;
     }
     case MVM_OP_currentthread: {

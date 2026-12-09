@@ -1,4 +1,5 @@
 #include "moar.h"
+#include "platform/time.h"
 
 /* Temporary structure for passing data to thread start. */
 typedef struct {
@@ -251,6 +252,20 @@ MVMint64 MVM_thread_native_id(MVMThreadContext *tc, MVMObject *thread_obj) {
 void MVM_thread_yield(MVMThreadContext *tc) {
     MVM_telemetry_timestamp(tc, "thread yielding");
     MVM_platform_thread_yield();
+}
+
+/* Sleeps for the given number of seconds, marked blocked meanwhile, for
+ * the sleep op of the interpreter and of the JIT. The unblock is done here,
+ * in C, before returning to the caller: global destruction counts a thread
+ * that is blocked with the suspend request set as settled and frees the
+ * code of frames meanwhile, JIT code included, and a thread unblocking with
+ * that request parks inside MVM_gc_mark_thread_unblocked. JIT code that
+ * marked itself blocked around the call instead would return into code that
+ * may be unmapped by then (OB13). */
+void MVM_thread_sleep(MVMThreadContext *tc, MVMnum64 seconds) {
+    MVM_gc_mark_thread_blocked(tc);
+    MVM_platform_sleep(seconds);
+    MVM_gc_mark_thread_unblocked(tc);
 }
 
 /* Gets the object representing the current thread. */
