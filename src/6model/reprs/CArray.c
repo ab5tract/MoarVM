@@ -264,10 +264,17 @@ static MVMObject * make_wrapper(MVMThreadContext *tc, MVMSTable *st, void *data)
             MVM_exception_throw_adhoc(tc, "Unknown element type in CArray");
     }
 }
+/* A managed array has no element below 0 (OB91). The index into memory
+ * that came from C is C's to allow. */
+static void check_index(MVMThreadContext *tc, MVMCArrayBody *body, MVMint64 index) {
+    if (index < 0 && body->managed)
+        MVM_exception_throw_adhoc(tc, "CArray: Index out of bounds");
+}
 static void at_pos(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data, MVMint64 index, MVMRegister *value, MVMuint16 kind) {
     MVMCArrayREPRData *repr_data = (MVMCArrayREPRData *)st->REPR_data;
     MVMCArrayBody     *body      = (MVMCArrayBody *)data;
     void              *ptr       = ((char *)body->storage) + index * repr_data->elem_size;
+    check_index(tc, body, index);
     switch (repr_data->elem_kind) {
         case MVM_CARRAY_ELEM_KIND_NUMERIC:
             if (kind == MVM_reg_int64)
@@ -369,6 +376,7 @@ static void bind_pos(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void 
     MVMCArrayBody     *body      = (MVMCArrayBody *)data;
     void *ptr;
 
+    check_index(tc, body, index);
     if (body->managed && index >= body->allocated)
         expand(tc, repr_data, body, index + 1);
     if (index >= body->elems)
