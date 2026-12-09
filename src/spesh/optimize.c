@@ -2584,10 +2584,52 @@ static void walk_set_looking_for_unbox(MVMThreadContext *tc, MVMSpeshGraph *g, M
         user_entry = user_entry->next;
     }
 }
+/* Whether a box of a native of the register kind into the type that the box
+ * instruction's facts know, unboxed again, gives back every value: only then
+ * may the pair become a set (a box into a narrower type changes the value,
+ * as the interpreter shows; OB29). A string box keeps its string. */
+static MVMint32 box_keeps_value(MVMThreadContext *tc, MVMSpeshGraph *g, MVMSpeshIns *box_ins,
+                                MVMuint16 kind) {
+    MVMSpeshFacts *type_facts;
+    MVMObject *type;
+    if (kind == MVM_reg_str)
+        return 1;
+    type_facts = MVM_spesh_get_facts(tc, g, box_ins->operands[2]);
+    if (type_facts->flags & MVM_SPESH_FACT_KNOWN_TYPE)
+        type = type_facts->type;
+    else if (type_facts->flags & MVM_SPESH_FACT_KNOWN_VALUE)
+        type = type_facts->value.o;
+    else
+        return 0;
+    if (!type)
+        return 0;
+    switch (REPR(type)->ID) {
+        case MVM_REPR_ID_P6bigint:
+            return kind == MVM_reg_int64 || kind == MVM_reg_uint64;
+        case MVM_REPR_ID_P6int: {
+            /* The width must be final too: composed, or used (a compose
+             * with another width is then refused). */
+            MVMP6intREPRData *repr_data = (MVMP6intREPRData *)STABLE(type)->REPR_data;
+            return kind != MVM_reg_num64 && repr_data && repr_data->bits == 64
+                && (repr_data->composed || STABLE(type)->type_has_been_used);
+        }
+        case MVM_REPR_ID_P6num: {
+            MVMP6numREPRData *repr_data = (MVMP6numREPRData *)STABLE(type)->REPR_data;
+            return kind == MVM_reg_num64 && repr_data && repr_data->bits == 64
+                && (repr_data->composed || STABLE(type)->type_has_been_used);
+        }
+        case MVM_REPR_ID_P6opaque:
+            return MVM_p6opaque_box_keeps_value(tc, STABLE(type), kind);
+        default:
+            return 0;
+    }
+}
 static void try_eliminate_box_unbox_pair(MVMThreadContext *tc, MVMSpeshGraph *g, MVMSpeshBB *bb,
                                          MVMSpeshIns *ins, MVMuint16 unbox_op, MVMuint16 decont_op,
-                                         PostInlinePassState *pips) {
-    MVMSpeshUseChainEntry *user_entry = MVM_spesh_get_facts(tc, g, ins->operands[0])->usage.users;
+                                         MVMuint16 kind, PostInlinePassState *pips) {
+    MVMSpeshUseChainEntry *user_entry = box_keeps_value(tc, g, ins, kind)
+        ? MVM_spesh_get_facts(tc, g, ins->operands[0])->usage.users
+        : NULL;
     while (user_entry) {
         MVMSpeshIns *user = user_entry->user;
         if (user->info->opcode == unbox_op || user->info->opcode == decont_op)
@@ -2662,16 +2704,16 @@ static void post_inline_visit_bb(MVMThreadContext *tc, MVMSpeshGraph *g, MVMSpes
                 try_eliminate_set(tc, g, bb, ins);
                 break;
             case MVM_OP_box_i:
-                try_eliminate_box_unbox_pair(tc, g, bb, ins, MVM_OP_unbox_i, MVM_OP_decont_i, pips);
+                try_eliminate_box_unbox_pair(tc, g, bb, ins, MVM_OP_unbox_i, MVM_OP_decont_i, MVM_reg_int64, pips);
                 break;
             case MVM_OP_box_n:
-                try_eliminate_box_unbox_pair(tc, g, bb, ins, MVM_OP_unbox_n, MVM_OP_decont_n, pips);
+                try_eliminate_box_unbox_pair(tc, g, bb, ins, MVM_OP_unbox_n, MVM_OP_decont_n, MVM_reg_num64, pips);
                 break;
             case MVM_OP_box_s:
-                try_eliminate_box_unbox_pair(tc, g, bb, ins, MVM_OP_unbox_s, MVM_OP_decont_s, pips);
+                try_eliminate_box_unbox_pair(tc, g, bb, ins, MVM_OP_unbox_s, MVM_OP_decont_s, MVM_reg_str, pips);
                 break;
             case MVM_OP_box_u:
-                try_eliminate_box_unbox_pair(tc, g, bb, ins, MVM_OP_unbox_u, MVM_OP_decont_u, pips);
+                try_eliminate_box_unbox_pair(tc, g, bb, ins, MVM_OP_unbox_u, MVM_OP_decont_u, MVM_reg_uint64, pips);
                 break;
             case MVM_OP_hllbool:
                 try_eliminate_bool_unbool_pair(tc, g, bb, ins, pips);

@@ -440,6 +440,46 @@ test "the offset of an attribute is refused for what has none" {
     }
 }
 
+// ---- whether a box keeps every value ------------------------------------------------
+
+test "box_keeps_value: a big integer or a 64-bit native box target keeps every value" {
+    // OB29: the specialiser turned a box/unbox pair into a set whatever the
+    // box type kept; it now asks MVM_p6opaque_box_keeps_value for a
+    // P6opaque box type, which answers from the box target of the kind.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    const types = Types.make(tc);
+
+    const Row = struct { target: ?Kind, int: bool, uint: bool, num: bool };
+    const rows = [_]Row{
+        .{ .target = .bigint, .int = true, .uint = true, .num = false },
+        .{ .target = .int64, .int = true, .uint = true, .num = false },
+        .{ .target = .int8, .int = false, .uint = false, .num = false },
+        .{ .target = .num64, .int = false, .uint = false, .num = true },
+        .{ .target = .str, .int = false, .uint = false, .num = false },
+        // No box target at all.
+        .{ .target = null, .int = false, .uint = false, .num = false },
+    };
+    for (rows, 0..) |row, row_index| {
+        errdefer std.debug.print("row {d}\n", .{row_index});
+        const key = newOpaqueType(tc, "Key");
+        const boxer = newOpaqueType(tc, "Boxer");
+        const attributes: []const Attribute = if (row.target) |kind|
+            &.{.{ .name = "$!value", .kind = kind, .box_target = true }}
+        else
+            &.{.{ .name = "$!value" }};
+        c.MVM_repr_compose(tc, boxer, composeProtocol(tc, &types, &.{.{ .key = key, .attributes = attributes }}));
+        try expectEqual(@as(c.MVMint32, @intFromBool(row.int)), c.MVM_p6opaque_box_keeps_value(tc, boxer.st, c.MVM_reg_int64));
+        try expectEqual(@as(c.MVMint32, @intFromBool(row.uint)), c.MVM_p6opaque_box_keeps_value(tc, boxer.st, c.MVM_reg_uint64));
+        try expectEqual(@as(c.MVMint32, @intFromBool(row.num)), c.MVM_p6opaque_box_keeps_value(tc, boxer.st, c.MVM_reg_num64));
+    }
+    // A type that is not composed has no REPR data: no.
+    try expectEqual(@as(c.MVMint32, 0), c.MVM_p6opaque_box_keeps_value(tc, newOpaqueType(tc, "NotComposed").st, c.MVM_reg_int64));
+}
+
 // ---- attrinited ---------------------------------------------------------------------
 
 /// In a child: `is_attribute_initialized` on a type that is not composed.

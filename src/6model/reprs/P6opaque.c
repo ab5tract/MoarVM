@@ -2763,6 +2763,50 @@ void MVM_p6opaque_attr_offset_and_arg_type(MVMThreadContext *tc, MVMObject *type
     }
 }
 
+/* Whether boxing a native of the register kind into an object of this type
+ * and unboxing it again gives back every value: the attribute the box goes
+ * into is a big integer (for an int or a uint) or a native of 64 bits. The
+ * specialiser removes a box/unbox pair only then (OB29). */
+MVMint32 MVM_p6opaque_box_keeps_value(MVMThreadContext *tc, MVMSTable *st, MVMuint16 kind) {
+    MVMP6opaqueREPRData *repr_data = (MVMP6opaqueREPRData *)st->REPR_data;
+    MVMint16 slot;
+    MVMSTable *flattened;
+    if (!repr_data)
+        return 0;
+    switch (kind) {
+        case MVM_reg_int64:
+            slot = repr_data->unbox_int_slot;
+            break;
+        case MVM_reg_uint64:
+            slot = repr_data->unbox_uint_slot >= 0
+                ? repr_data->unbox_uint_slot
+                : repr_data->unbox_int_slot;
+            break;
+        case MVM_reg_num64:
+            slot = repr_data->unbox_num_slot;
+            break;
+        default:
+            return 0;
+    }
+    if (slot < 0)
+        return 0;
+    flattened = repr_data->flattened_stables[slot];
+    if (!flattened)
+        return 0;
+    switch (flattened->REPR->ID) {
+        case MVM_REPR_ID_P6bigint:
+            return kind == MVM_reg_int64 || kind == MVM_reg_uint64;
+        case MVM_REPR_ID_P6int:
+            return kind != MVM_reg_num64
+                && ((MVMP6intREPRData *)flattened->REPR_data)->bits == 64;
+        case MVM_REPR_ID_P6num:
+            return kind == MVM_reg_num64
+                && ((MVMP6numREPRData *)flattened->REPR_data)->bits == 64;
+        default:
+            return 0;
+    }
+}
+
 /* Find the offset into the object of a bigint attribute. */
 MVMuint16 MVM_p6opaque_get_bigint_offset(MVMThreadContext *tc, MVMSTable *st) {
     MVMP6opaqueREPRData *repr_data = (MVMP6opaqueREPRData *)st->REPR_data;
