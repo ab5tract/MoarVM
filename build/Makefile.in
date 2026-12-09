@@ -105,6 +105,7 @@ HEADERS = src/moar.h \
           src/core/interp.h \
           src/core/str_hash_table.h \
           src/core/str_hash_table_funcs.h \
+          src/core/hash_internal_strategies.h \
           src/core/fixkey_hash_table.h \
           src/core/fixkey_hash_table_funcs.h \
           src/core/index_hash_table.h \
