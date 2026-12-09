@@ -131,9 +131,23 @@ static void copy_to(MVMThreadContext *tc, MVMSTable *st, void *src, MVMObject *d
     MVMCArrayBody     *dest_body = (MVMCArrayBody *)dest;
 
     if (src_body->managed) {
-        MVMint32 alsize = src_body->allocated * repr_data->elem_size;
+        size_t alsize = (size_t)src_body->allocated * repr_data->elem_size;
         dest_body->storage = malloc(alsize);
         memcpy(dest_body->storage, src_body->storage, alsize);
+        /* The clone frees its strings when it is collected: it needs its
+         * own copies (OB102). */
+        if (repr_data->elem_kind == MVM_CARRAY_ELEM_KIND_STRING) {
+            char **dest_strings = (char **)dest_body->storage;
+            MVMint32 i;
+            for (i = 0; i < src_body->elems; i++) {
+                if (dest_strings[i]) {
+                    size_t length = strlen(dest_strings[i]) + 1;
+                    char *string_copy = MVM_malloc(length);
+                    memcpy(string_copy, dest_strings[i], length);
+                    dest_strings[i] = string_copy;
+                }
+            }
+        }
     }
     else {
         dest_body->storage = src_body->storage;
@@ -142,6 +156,16 @@ static void copy_to(MVMThreadContext *tc, MVMSTable *st, void *src, MVMObject *d
     dest_body->allocated = src_body->allocated;
     dest_body->elems = src_body->elems;
     dest_body->length_is_known = src_body->length_is_known;
+
+    /* The clone's elements are the objects the original's are: what a
+     * pointer element points at keeps its owner while either array lives. */
+    if (src_body->child_objs) {
+        MVMint32 i;
+        dest_body->child_objs = (MVMObject **)MVM_calloc(
+            src_body->allocated > 0 ? src_body->allocated : 1, sizeof(MVMObject *));
+        for (i = 0; i < src_body->elems && i < src_body->allocated; i++)
+            MVM_ASSIGN_REF(tc, &(dest_root->header), dest_body->child_objs[i], src_body->child_objs[i]);
+    }
 }
 
 /* This is called to do any cleanup of resources when an object gets
