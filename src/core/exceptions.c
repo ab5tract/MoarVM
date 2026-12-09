@@ -888,6 +888,23 @@ MVM_NO_RETURN void MVM_panic_allocation_failed(size_t len) {
     MVM_panic(1, "Memory allocation failed; could not allocate %"MVM_PRSz" bytes", len);
 }
 
+/* The paths of MVM_malloc and MVM_calloc after the allocator gave NULL
+ * (alloc.h, OB25): a request for 0 bytes asks once more, for one byte;
+ * any other request panics. MVM_calloc's tests the count and the size,
+ * never their product, which wraps to 0 for a request no allocator can
+ * meet. */
+void * MVM_malloc_after_null(size_t size) {
+    if (size == 0)
+        return MVM_malloc(1);
+    MVM_panic_allocation_failed(size);
+}
+
+void * MVM_calloc_after_null(size_t num, size_t size) {
+    if (num == 0 || size == 0)
+        return MVM_calloc(1, 1);
+    MVM_panic_allocation_failed(num * size);
+}
+
 /* A kinder MVM_panic() that doesn't assume our memory is corrupted (but does kill the
  * process to indicate that we've made an error */
 MVM_NO_RETURN void MVM_oops(MVMThreadContext *tc, const char *messageFormat, ...) {

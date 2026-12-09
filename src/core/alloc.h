@@ -8,7 +8,21 @@
  * size, never their product, which wraps to 0 for a request no allocator
  * can meet. MVM_realloc and MVM_recalloc ask for at least one byte, so a
  * block shrunk to 0 bytes is a block MVM_free takes, never a block the
- * allocator freed. (OB25.) */
+ * allocator freed. (OB25.)
+ *
+ * What MVM_malloc and MVM_calloc do after a NULL (the retry for 0 bytes,
+ * else the panic) is out of line, in exceptions.c, and cold, so that each
+ * call site of the wrappers holds the allocator's call and one call for
+ * the NULL, not a second allocation and a second panic. noinline keeps
+ * them out of line under link-time optimisation. */
+#if defined(__GNUC__)
+#define MVM_ALLOC_COLD __attribute__((cold, noinline))
+#else
+#define MVM_ALLOC_COLD
+#endif
+MVM_PUBLIC void * MVM_malloc_after_null(size_t size) MVM_ALLOC_COLD;
+MVM_PUBLIC void * MVM_calloc_after_null(size_t num, size_t size) MVM_ALLOC_COLD;
+
 MVM_STATIC_INLINE void * MVM_malloc(size_t size) {
 #ifdef MVM_USE_MIMALLOC
     void *ptr = mi_malloc(size);
@@ -16,11 +30,8 @@ MVM_STATIC_INLINE void * MVM_malloc(size_t size) {
     void *ptr = malloc(size);
 #endif
 
-    if (!ptr) {
-        if (size == 0)
-            return MVM_malloc(1);
-        MVM_panic_allocation_failed(size);
-    }
+    if (!ptr)
+        return MVM_malloc_after_null(size);
 
     return ptr;
 }
@@ -32,11 +43,8 @@ MVM_STATIC_INLINE void * MVM_calloc(size_t num, size_t size) {
     void *ptr = calloc(num, size);
 #endif
 
-    if (!ptr) {
-        if (num == 0 || size == 0)
-            return MVM_calloc(1, 1);
-        MVM_panic_allocation_failed(num * size);
-    }
+    if (!ptr)
+        return MVM_calloc_after_null(num, size);
 
     return ptr;
 }
