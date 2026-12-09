@@ -2717,6 +2717,19 @@ size_t MVM_p6opaque_attr_offset(MVMThreadContext *tc, MVMObject *type,
     return repr_data->attribute_offsets[slot];
 }
 
+/* A dispatcher reads a tracked attribute as 64 bits (the dispatch program's
+ * attribute loads and the specialiser's translation of them), so a native
+ * attribute narrower than that is refused rather than read with the bytes
+ * after it. */
+MVM_NO_RETURN static void narrow_tracked_attribute(MVMThreadContext *tc, MVMString *name, MVMint16 bits) MVM_NO_RETURN_ATTRIBUTE;
+MVM_NO_RETURN static void narrow_tracked_attribute(MVMThreadContext *tc, MVMString *name, MVMint16 bits) {
+    char *c_name = MVM_string_utf8_encode_C_string(tc, name);
+    char *waste[] = { c_name, NULL };
+    MVM_exception_throw_adhoc_free(tc, waste,
+        "Cannot use dispatcher-track-attr on a native attribute narrower than 64 bits (attribute %s is %d bits)",
+        c_name, (int)bits);
+}
+
 /* Get the pointer offset of an attribute along with the kind of arg type it
  * is. Only valid on attribute types that can be passed as arguments. */
 void MVM_p6opaque_attr_offset_and_arg_type(MVMThreadContext *tc, MVMObject *type,
@@ -2731,9 +2744,15 @@ void MVM_p6opaque_attr_offset_and_arg_type(MVMThreadContext *tc, MVMObject *type
         *type_out = MVM_CALLSITE_ARG_OBJ;
     }
     else if (flattened->REPR->ID == MVM_REPR_ID_P6int) {
-        *type_out = ((MVMP6intREPRData *)flattened->REPR_data)->storage_spec.boxed_primitive == MVM_STORAGE_SPEC_BP_INT ? MVM_CALLSITE_ARG_INT : MVM_CALLSITE_ARG_UINT;
+        MVMP6intREPRData *int_repr_data = (MVMP6intREPRData *)flattened->REPR_data;
+        if (int_repr_data->bits != 64)
+            narrow_tracked_attribute(tc, name, int_repr_data->bits);
+        *type_out = int_repr_data->storage_spec.boxed_primitive == MVM_STORAGE_SPEC_BP_INT ? MVM_CALLSITE_ARG_INT : MVM_CALLSITE_ARG_UINT;
     }
     else if (flattened->REPR->ID == MVM_REPR_ID_P6num) {
+        MVMP6numREPRData *num_repr_data = (MVMP6numREPRData *)flattened->REPR_data;
+        if (num_repr_data->bits != 64)
+            narrow_tracked_attribute(tc, name, num_repr_data->bits);
         *type_out = MVM_CALLSITE_ARG_NUM;
     }
     else if (flattened->REPR->ID == MVM_REPR_ID_P6str) {

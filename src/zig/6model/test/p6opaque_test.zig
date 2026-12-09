@@ -372,14 +372,14 @@ const OffsetQuestion = enum {
 };
 
 /// In a child: `MVM_p6opaque_attr_offset`, or its sibling that also gives
-/// the argument kind, for `question` on a class `Holder` with one integer
-/// attribute `$!value`.
-fn attributeOffsetInChild(tc: *c.MVMThreadContext, question: OffsetQuestion, with_arg_type: bool) void {
+/// the argument kind, for `question` on a class `Holder` with one attribute
+/// `$!value` of `attribute_kind`.
+fn attributeOffsetInChild(tc: *c.MVMThreadContext, question: OffsetQuestion, with_arg_type: bool, attribute_kind: Kind) void {
     c.MVM_gc_allocate_gen2_default_set(tc);
     const types = Types.make(tc);
     const key = newOpaqueType(tc, "Key");
     const holder = newOpaqueType(tc, "Holder");
-    c.MVM_repr_compose(tc, holder, composeProtocol(tc, &types, &.{.{ .key = key, .attributes = &.{.{ .name = "$!value", .kind = .int64 }} }}));
+    c.MVM_repr_compose(tc, holder, composeProtocol(tc, &types, &.{.{ .key = key, .attributes = &.{.{ .name = "$!value", .kind = attribute_kind }} }}));
     const asked_type: *Object = switch (question) {
         .known_name, .missing_name => holder,
         .not_composed => newOpaqueType(tc, "NotComposed"),
@@ -411,7 +411,7 @@ test "the offset of an attribute is refused for what has none" {
 
     const not_composed = "P6opaque: must compose NotComposed before asking for the offset of an attribute";
     const not_p6opaque = "P6opaque: cannot get the offset of an attribute of BOOTArray, a type of the representation VMArray";
-    const Row = struct { question: OffsetQuestion, with_arg_type: bool = false, message: ?[]const u8, printed: []const u8 = "" };
+    const Row = struct { question: OffsetQuestion, with_arg_type: bool = false, attribute_kind: Kind = .int64, message: ?[]const u8, printed: []const u8 = "" };
     const rows = [_]Row{
         .{ .question = .known_name, .message = null, .printed = "offset 8\n" },
         .{ .question = .missing_name, .message = "P6opaque: no such attribute '$!no_such' on type Key in a Holder when trying to get the offset of" },
@@ -422,10 +422,19 @@ test "the offset of an attribute is refused for what has none" {
         .{ .question = .missing_name, .with_arg_type = true, .message = "P6opaque: no such attribute '$!no_such' on type Key in a Holder when trying to get a value" },
         .{ .question = .not_composed, .with_arg_type = true, .message = not_composed },
         .{ .question = .not_p6opaque, .with_arg_type = true, .message = not_p6opaque },
+        // OB31: a dispatcher reads a tracked attribute as 64 bits, so the
+        // sibling (dispatcher-track-attr's only helper) refuses a narrower
+        // native; the offset alone is given as before. A 64-bit num (4 is
+        // MVM_CALLSITE_ARG_NUM) and a reference (1, MVM_CALLSITE_ARG_OBJ)
+        // are given their kind.
+        .{ .question = .known_name, .attribute_kind = .int8, .message = null, .printed = "offset 8\n" },
+        .{ .question = .known_name, .with_arg_type = true, .attribute_kind = .int8, .message = "Cannot use dispatcher-track-attr on a native attribute narrower than 64 bits (attribute $!value is 8 bits)" },
+        .{ .question = .known_name, .with_arg_type = true, .attribute_kind = .num64, .message = null, .printed = "offset 8, argument kind 4\n" },
+        .{ .question = .known_name, .with_arg_type = true, .attribute_kind = .object, .message = null, .printed = "offset 8, argument kind 1\n" },
     };
     for (rows, 0..) |row, row_index| {
         errdefer std.debug.print("row {d}\n", .{row_index});
-        const result = try childRun(attributeOffsetInChild, .{ tc, row.question, row.with_arg_type });
+        const result = try childRun(attributeOffsetInChild, .{ tc, row.question, row.with_arg_type, row.attribute_kind });
         if (row.message) |message| try result.expectThrew(message) else try result.expectReturned();
         try result.expectHas(row.printed);
     }
