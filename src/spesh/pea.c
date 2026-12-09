@@ -388,9 +388,11 @@ static MVMSpeshFacts * create_shadow_facts_c(MVMThreadContext *tc, GraphState *g
     return facts;
 }
 
-/* Map an object offset to the register with its scalar replacement. */
+/* Map an object offset to the register with its scalar replacement. The
+ * offset is an unsigned 16-bit operand: an attribute may lie at 32,768
+ * bytes or more (OB110). */
 static MVMuint16 attribute_offset_to_reg(MVMThreadContext *tc, MVMSpeshPEAAllocation *alloc,
-        MVMint16 offset) {
+        MVMuint16 offset) {
     MVMuint32 idx = MVM_p6opaque_offset_to_attr_idx(tc, alloc->type, offset);
     return alloc->hypothetical_attr_reg_idxs[idx];
 }
@@ -605,8 +607,8 @@ static MVMuint32 analyze(MVMThreadContext *tc, MVMSpeshGraph *g, GraphState *gs)
                             opcode == MVM_OP_sp_p6obind_o;
                         MVMuint16 hypothetical_reg = attribute_offset_to_reg(tc, alloc,
                                 is_p6o_op
-                                    ? ins->operands[1].lit_i16
-                                    : ins->operands[1].lit_i16 - (MVMint16)sizeof(MVMObject));
+                                    ? ins->operands[1].lit_ui16
+                                    : ins->operands[1].lit_ui16 - (MVMuint16)sizeof(MVMObject));
                         Transformation *tran = MVM_spesh_alloc(tc, g, sizeof(Transformation));
                         tran->allocation = alloc;
                         tran->transform = TRANSFORM_BINDATTR_TO_SET;
@@ -640,7 +642,7 @@ static MVMuint32 analyze(MVMThreadContext *tc, MVMSpeshGraph *g, GraphState *gs)
                     MVMSpeshPEAAllocation *alloc = target->pea.allocation;
                     if (allocation_tracked(alloc)) {
                         MVMuint16 hypothetical_reg = attribute_offset_to_reg(tc, alloc,
-                                ins->operands[2].lit_i16);
+                                ins->operands[2].lit_ui16);
                         Transformation *tran = MVM_spesh_alloc(tc, g, sizeof(Transformation));
                         tran->allocation = alloc;
                         tran->transform = TRANSFORM_GETATTR_TO_SET;
