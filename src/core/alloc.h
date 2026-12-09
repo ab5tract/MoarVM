@@ -1,3 +1,14 @@
+/* The four wrappers never return NULL: a NULL from the allocator is a panic.
+ * A request for 0 bytes is the exception. The C standard lets malloc(0) and
+ * calloc with a count or a size of 0 return NULL (C17 7.22.3p1), and C23
+ * leaves realloc(p, 0) undefined. mimalloc, glibc and AddressSanitizer's
+ * allocator give a block for malloc(0) and calloc, so MVM_malloc and
+ * MVM_calloc keep their path and ask once more, for one byte, only when
+ * the allocator gives NULL for 0 bytes. MVM_calloc tests the count and the
+ * size, never their product, which wraps to 0 for a request no allocator
+ * can meet. MVM_realloc and MVM_recalloc ask for at least one byte, so a
+ * block shrunk to 0 bytes is a block MVM_free takes, never a block the
+ * allocator freed. (OB25.) */
 MVM_STATIC_INLINE void * MVM_malloc(size_t size) {
 #ifdef MVM_USE_MIMALLOC
     void *ptr = mi_malloc(size);
@@ -5,8 +16,11 @@ MVM_STATIC_INLINE void * MVM_malloc(size_t size) {
     void *ptr = malloc(size);
 #endif
 
-    if (!ptr)
+    if (!ptr) {
+        if (size == 0)
+            return MVM_malloc(1);
         MVM_panic_allocation_failed(size);
+    }
 
     return ptr;
 }
@@ -18,39 +32,42 @@ MVM_STATIC_INLINE void * MVM_calloc(size_t num, size_t size) {
     void *ptr = calloc(num, size);
 #endif
 
-    if (!ptr)
+    if (!ptr) {
+        if (num == 0 || size == 0)
+            return MVM_calloc(1, 1);
         MVM_panic_allocation_failed(num * size);
+    }
 
     return ptr;
 }
 
 MVM_STATIC_INLINE void * MVM_realloc(void *p, size_t size) {
+    size_t request_size = size ? size : 1;
 #ifdef MVM_USE_MIMALLOC
-    void *ptr = mi_realloc(p, size);
+    void *ptr = mi_realloc(p, request_size);
 #else
-    void *ptr = realloc(p, size);
+    void *ptr = realloc(p, request_size);
 #endif
 
-    if (!ptr && size > 0)
-        MVM_panic_allocation_failed(size);
+    if (!ptr)
+        MVM_panic_allocation_failed(request_size);
 
     return ptr;
 }
 
 MVM_STATIC_INLINE void * MVM_recalloc(void *p, size_t old_size, size_t size) {
+    size_t request_size = size ? size : 1;
 #ifdef MVM_USE_MIMALLOC
-    void *ptr = mi_realloc(p, size);
+    void *ptr = mi_realloc(p, request_size);
 #else
-    void *ptr = realloc(p, size);
+    void *ptr = realloc(p, request_size);
 #endif
 
-    if (size > 0) {
-        if (!ptr)
-            MVM_panic_allocation_failed(size);
+    if (!ptr)
+        MVM_panic_allocation_failed(request_size);
 
-        if (size > old_size)
-            memset((char *)ptr + old_size, 0, size - old_size);
-    }
+    if (size > old_size)
+        memset((char *)ptr + old_size, 0, size - old_size);
 
     return ptr;
 }

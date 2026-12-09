@@ -92,3 +92,12 @@ size_t moar_probe_sizeof_p6str_body(void) { return sizeof(MVMP6strBody); }
 size_t moar_probe_sizeof_p6str(void) { return sizeof(MVMP6str); }
 size_t moar_probe_offsetof_p6str_body_value(void) { return offsetof(MVMP6str, body.value); }
 size_t moar_probe_alignof_pointer(void) { return MOAR_PROBE_ALIGNOF(void *); }
+/* The allocation wrappers of alloc.h, compiled as libmoar's C compiles them
+ * (Zig code calls translate-c's translation of the same inline functions):
+ * alloc_wrappers_test.zig checks that none answers a request for 0 bytes
+ * with NULL (OB25). */
+void *moar_probe_malloc(size_t size) { return MVM_malloc(size); }
+void *moar_probe_calloc(size_t num, size_t size) { return MVM_calloc(num, size); }
+void *moar_probe_realloc(void *p, size_t size) { return MVM_realloc(p, size); }
+void *moar_probe_recalloc(void *p, size_t old_size, size_t size) { return MVM_recalloc(p, old_size, size); }
+void moar_probe_free(void *p) { MVM_free(p); }

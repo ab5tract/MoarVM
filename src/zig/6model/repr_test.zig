@@ -19,4 +19,7 @@ test {
     // which need the linked library and a booted VM as these do.
     _ = @import("test/serialization_unwind_test.zig");
     _ = @import("test/serialization_demand_test.zig");
+    // Not a REPR's either: the allocation wrappers of alloc.h, whose
+    // panic is checked in a forked child as the throws above are.
+    _ = @import("test/alloc_wrappers_test.zig");
 }
