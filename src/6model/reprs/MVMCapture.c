@@ -246,7 +246,7 @@ MVMuint64 MVM_capture_arg_pos_u(MVMThreadContext *tc, MVMObject *capture_obj, MV
     MVMCapture *capture = validate_capture(tc, capture_obj);
     if (idx >= capture->body.callsite->num_pos)
         MVM_exception_throw_adhoc(tc, "Capture argument index (%u) out of range (0..^%u) for captureposarg_u", idx, capture->body.callsite->num_pos);
-    if (!(capture->body.callsite->arg_flags[idx] & MVM_CALLSITE_ARG_INT))
+    if (!(capture->body.callsite->arg_flags[idx] & (MVM_CALLSITE_ARG_INT | MVM_CALLSITE_ARG_UINT)))
         MVM_exception_throw_adhoc(tc, "Capture argument is not an integer argument for captureposarg_u");
     return capture->body.args[idx].u64;
 }
