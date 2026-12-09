@@ -885,172 +885,275 @@ MVMint64 MVM_nativecall_sizeof(MVMThreadContext *tc, MVMObject *obj) {
             REPR(obj)->name, MVM_6model_get_debug_name(tc, obj));
 }
 
-/* Write-barriers a dyncall object so that delayed changes to the C-side of
- * objects are propagated to the HLL side. All CArray and CStruct arguments to
- * C functions are write-barriered automatically, so this should be necessary
- * only in the rarest of cases. */
-void MVM_nativecall_refresh(MVMThreadContext *tc, MVMObject *cthingy) {
-    if (!IS_CONCRETE(cthingy))
+/* What the code shared by the three struct REPRs (the refresh, and an
+ * inlined member's get and bind) needs of a CStruct, CPPStruct or CUnion
+ * object: the three REPRs have the same REPR data, member kinds 0
+ * (flattened), 2 (CArray), 3 (CPointer) and 4 (string) and the inlined bit
+ * in common; 1, 5 and 6 are the three struct kinds in an order of each
+ * REPR's own, so the shared code takes a member's kind from the REPR of its
+ * type. CUnion keeps no array dimensions (it inlines no array). */
+typedef struct {
+    MVMint32    struct_size;
+    MVMint32    num_attributes;
+    MVMint32   *attribute_locations;
+    MVMint32   *struct_offsets;
+    MVMObject **member_types;
+    MVMint32   *inlined_array_dimensions;
+    char       *memory;
+    MVMObject **child_objs;
+} NativeStructParts;
+
+static MVMint32 native_struct_parts(MVMSTable *st, void *data, NativeStructParts *parts) {
+    switch (st->REPR->ID) {
+        case MVM_REPR_ID_MVMCStruct: {
+            MVMCStructREPRData *repr_data = (MVMCStructREPRData *)st->REPR_data;
+            MVMCStructBody     *body      = (MVMCStructBody *)data;
+            if (!repr_data) return 0;
+            parts->struct_size              = repr_data->struct_size;
+            parts->num_attributes           = repr_data->num_attributes;
+            parts->attribute_locations      = repr_data->attribute_locations;
+            parts->struct_offsets           = repr_data->struct_offsets;
+            parts->member_types             = repr_data->member_types;
+            parts->inlined_array_dimensions = NULL;
+            parts->memory                   = (char *)body->cstruct;
+            parts->child_objs               = body->child_objs;
+            return 1;
+        }
+        case MVM_REPR_ID_MVMCPPStruct: {
+            MVMCPPStructREPRData *repr_data = (MVMCPPStructREPRData *)st->REPR_data;
+            MVMCPPStructBody     *body      = (MVMCPPStructBody *)data;
+            if (!repr_data) return 0;
+            parts->struct_size              = repr_data->struct_size;
+            parts->num_attributes           = repr_data->num_attributes;
+            parts->attribute_locations      = repr_data->attribute_locations;
+            parts->struct_offsets           = repr_data->struct_offsets;
+            parts->member_types             = repr_data->member_types;
+            parts->inlined_array_dimensions = NULL;
+            parts->memory                   = (char *)body->cppstruct;
+            parts->child_objs               = body->child_objs;
+            return 1;
+        }
+        case MVM_REPR_ID_MVMCUnion: {
+            MVMCUnionREPRData *repr_data = (MVMCUnionREPRData *)st->REPR_data;
+            MVMCUnionBody     *body      = (MVMCUnionBody *)data;
+            if (!repr_data) return 0;
+            parts->struct_size              = repr_data->struct_size;
+            parts->num_attributes           = repr_data->num_attributes;
+            parts->attribute_locations      = repr_data->attribute_locations;
+            parts->struct_offsets           = repr_data->struct_offsets;
+            parts->member_types             = repr_data->member_types;
+            parts->inlined_array_dimensions = NULL;
+            parts->memory                   = (char *)body->cunion;
+            parts->child_objs               = body->child_objs;
+            return 1;
+        }
+        default:
+            return 0;
+    }
+}
+
+/* The C memory a concrete wrapper object stands for; *has_pointer is 0 for
+ * an object that stands for none (a decoded string, an object of another
+ * REPR). */
+static void * refresh_child_pointer(MVMObject *child, MVMint32 *has_pointer) {
+    *has_pointer = 1;
+    switch (REPR(child)->ID) {
+        case MVM_REPR_ID_MVMCArray:     return ((MVMCArray *)child)->body.storage;
+        case MVM_REPR_ID_MVMCPointer:   return ((MVMCPointer *)child)->body.ptr;
+        case MVM_REPR_ID_MVMCStruct:    return ((MVMCStruct *)child)->body.cstruct;
+        case MVM_REPR_ID_MVMCPPStruct:  return ((MVMCPPStruct *)child)->body.cppstruct;
+        case MVM_REPR_ID_MVMCUnion:     return ((MVMCUnion *)child)->body.cunion;
+        default:
+            *has_pointer = 0;
+            return NULL;
+    }
+}
+
+/* The objects MVM_nativecall_refresh has still to look at, and the set of
+ * those it has entered, so that it enters none twice (an array that holds
+ * itself, a ring of structs). Both are outside the collector's heap and
+ * are allocated only when the first child is kept. */
+typedef struct {
+    MVMObject      **pending;
+    MVMuint64        pending_count;
+    MVMuint64        pending_allocated;
+    MVMPtrHashTable  entered;
+    MVMint32         entered_built;
+} RefreshWork;
+
+static void refresh_work_free(MVMThreadContext *tc, RefreshWork *work) {
+    MVM_free(work->pending);
+    work->pending = NULL;
+    if (work->entered_built) {
+        MVM_ptr_hash_demolish(tc, &work->entered);
+        work->entered_built = 0;
+    }
+}
+
+/* Notes that `child` is kept; a child that holds children of its own and was
+ * not entered yet goes on the work list. */
+static void refresh_keep(MVMThreadContext *tc, RefreshWork *work, MVMObject *root, MVMObject *child) {
+    struct MVMPtrHashEntry *entry;
+    MVMuint32 child_repr_id;
+    if (!IS_CONCRETE(child))
         return;
-    if (REPR(cthingy)->ID == MVM_REPR_ID_MVMCArray) {
-        MVMCArrayBody      *body      = (MVMCArrayBody *)OBJECT_BODY(cthingy);
-        MVMCArrayREPRData  *repr_data = (MVMCArrayREPRData *)STABLE(cthingy)->REPR_data;
+    child_repr_id = REPR(child)->ID;
+    if (child_repr_id != MVM_REPR_ID_MVMCArray && child_repr_id != MVM_REPR_ID_MVMCStruct
+            && child_repr_id != MVM_REPR_ID_MVMCPPStruct && child_repr_id != MVM_REPR_ID_MVMCUnion)
+        return;
+    if (!work->entered_built) {
+        MVM_ptr_hash_build(tc, &work->entered);
+        work->entered_built = 1;
+        MVM_ptr_hash_lvalue_fetch(tc, &work->entered, root)->key = root;
+    }
+    entry = MVM_ptr_hash_lvalue_fetch(tc, &work->entered, child);
+    if (entry->key)
+        return;
+    entry->key = child;
+    if (work->pending_count == work->pending_allocated) {
+        work->pending_allocated = work->pending_allocated ? 2 * work->pending_allocated : 16;
+        work->pending = MVM_realloc(work->pending, work->pending_allocated * sizeof(MVMObject *));
+    }
+    work->pending[work->pending_count++] = child;
+}
+
+/* Refreshes the cached children of one array or struct; the ones kept go on
+ * the work list. */
+static void refresh_one(MVMThreadContext *tc, RefreshWork *work, MVMObject *thing) {
+    NativeStructParts members;
+    if (REPR(thing)->ID == MVM_REPR_ID_MVMCArray) {
+        MVMCArrayBody      *body      = (MVMCArrayBody *)OBJECT_BODY(thing);
+        MVMCArrayREPRData  *repr_data = (MVMCArrayREPRData *)STABLE(thing)->REPR_data;
         void              **storage   = (void **) body->storage;
         MVMint64            i;
 
         /* No need to check for numbers. They're stored directly in the array. */
-        if (repr_data->elem_kind == MVM_CARRAY_ELEM_KIND_NUMERIC)
+        if (!repr_data || repr_data->elem_kind == MVM_CARRAY_ELEM_KIND_NUMERIC || !body->child_objs)
             return;
 
         for (i = 0; i < body->elems; i++) {
-            void *cptr;   /* The pointer in the C storage. */
-            void *objptr; /* The pointer in the object representing the C object. */
+            MVMObject *child = body->child_objs[i];
+            void *element_pointer; /* What the element holds in the C storage. */
+            void *child_pointer;   /* What the cached object stands for. */
+            MVMint32 has_pointer;
 
             /* Ignore elements where we haven't generated an object. */
-            if (!body->child_objs[i])
+            if (!child)
                 continue;
 
-            cptr = storage[i];
-            if (IS_CONCRETE(body->child_objs[i])) {
-                switch (repr_data->elem_kind) {
-                    case MVM_CARRAY_ELEM_KIND_CARRAY:
-                        objptr = ((MVMCArrayBody *)OBJECT_BODY(body->child_objs[i]))->storage;
-                        break;
-                    case MVM_CARRAY_ELEM_KIND_CPOINTER:
-                        objptr = ((MVMCPointerBody *)OBJECT_BODY(body->child_objs[i]))->ptr;
-                        break;
-                    case MVM_CARRAY_ELEM_KIND_CSTRUCT:
-                        objptr = ((MVMCStructBody *)OBJECT_BODY(body->child_objs[i]))->cstruct;
-                        break;
-                    case MVM_CARRAY_ELEM_KIND_CPPSTRUCT:
-                        objptr = ((MVMCPPStructBody *)OBJECT_BODY(body->child_objs[i]))->cppstruct;
-                        break;
-                    case MVM_CARRAY_ELEM_KIND_CUNION:
-                        objptr = ((MVMCUnionBody *)OBJECT_BODY(body->child_objs[i]))->cunion;
-                        break;
-                    case MVM_CARRAY_ELEM_KIND_STRING:
-                        objptr = NULL; /* TODO */
-                        break;
-                    default:
-                        MVM_exception_throw_adhoc(tc,
-                            "Fatal error: bad elem_kind (%d) in CArray write barrier",
-                            repr_data->elem_kind);
-                }
+            element_pointer = storage[i];
+            if (repr_data->elem_kind == MVM_CARRAY_ELEM_KIND_STRING) {
+                /* A concrete string is a decoded copy: decode again what C
+                 * left. A type object stays while the element is NULL. */
+                if (IS_CONCRETE(child) || element_pointer)
+                    body->child_objs[i] = NULL;
+                continue;
             }
-            else {
-                objptr = NULL;
+            if (repr_data->elem_kind != MVM_CARRAY_ELEM_KIND_CARRAY
+                    && repr_data->elem_kind != MVM_CARRAY_ELEM_KIND_CPOINTER
+                    && repr_data->elem_kind != MVM_CARRAY_ELEM_KIND_CSTRUCT
+                    && repr_data->elem_kind != MVM_CARRAY_ELEM_KIND_CPPSTRUCT
+                    && repr_data->elem_kind != MVM_CARRAY_ELEM_KIND_CUNION) {
+                refresh_work_free(tc, work);
+                MVM_exception_throw_adhoc(tc,
+                    "Fatal error: bad elem_kind (%d) in CArray write barrier",
+                    repr_data->elem_kind);
             }
-
-            if (objptr != cptr)
+            if (IS_CONCRETE(child)) {
+                child_pointer = refresh_child_pointer(child, &has_pointer);
+                if (!has_pointer || child_pointer != element_pointer)
+                    body->child_objs[i] = NULL;
+                else
+                    refresh_keep(tc, work, thing, child);
+            }
+            else if (element_pointer) {
                 body->child_objs[i] = NULL;
-            else
-                MVM_nativecall_refresh(tc, body->child_objs[i]);
+            }
         }
     }
-    else if (REPR(cthingy)->ID == MVM_REPR_ID_MVMCStruct) {
-        MVMCStructBody     *body      = (MVMCStructBody *)OBJECT_BODY(cthingy);
-        MVMCStructREPRData *repr_data = (MVMCStructREPRData *)STABLE(cthingy)->REPR_data;
-        char               *storage   = (char *) body->cstruct;
-        MVMint64            i;
+    else if (native_struct_parts(STABLE(thing), OBJECT_BODY(thing), &members)) {
+        const char *repr_name = REPR(thing)->name;
+        MVMint64 i;
 
-        for (i = 0; i < repr_data->num_attributes; i++) {
-            MVMint32  kind = repr_data->attribute_locations[i] & MVM_CSTRUCT_ATTR_MASK;
-            MVMint32  slot = repr_data->attribute_locations[i] >> MVM_CSTRUCT_ATTR_SHIFT;
-            void *cptr   = NULL; /* Address of the struct member holding the pointer in the C storage. */
-            void *objptr = NULL; /* The pointer in the object representing the C object. */
+        if (!members.child_objs)
+            return;
 
-            if (kind == MVM_CSTRUCT_ATTR_IN_STRUCT || !body->child_objs[slot])
+        for (i = 0; i < members.num_attributes; i++) {
+            MVMint32   location = members.attribute_locations[i];
+            MVMint32   kind     = location & MVM_CSTRUCT_ATTR_MASK;
+            MVMint32   slot     = location >> MVM_CSTRUCT_ATTR_SHIFT;
+            MVMObject *child;
+            char      *slot_address; /* The member's address in the C memory. */
+            void      *child_pointer;
+            MVMint32   has_pointer;
+
+            if (kind == MVM_CSTRUCT_ATTR_IN_STRUCT)
+                continue;
+            if (kind == MVM_CSTRUCT_ATTR_MASK) {
+                refresh_work_free(tc, work);
+                MVM_exception_throw_adhoc(tc,
+                    "Fatal error: bad kind (%d) in %s write barrier",
+                    kind, repr_name);
+            }
+            child = members.child_objs[slot];
+            if (!child)
                 continue;
 
-            cptr = (void *)(storage + (uintptr_t)repr_data->struct_offsets[i]);
-            if (IS_CONCRETE(body->child_objs[slot])) {
-                switch (kind) {
-                    case MVM_CSTRUCT_ATTR_CARRAY:
-                        objptr = ((MVMCArrayBody *)OBJECT_BODY(body->child_objs[slot]))->storage;
-                        break;
-                    case MVM_CSTRUCT_ATTR_CPTR:
-                        objptr = ((MVMCPointerBody *)OBJECT_BODY(body->child_objs[slot]))->ptr;
-                        break;
-                    case MVM_CSTRUCT_ATTR_CSTRUCT:
-                        objptr = (MVMCStructBody *)OBJECT_BODY(body->child_objs[slot]);
-                        break;
-                    case MVM_CSTRUCT_ATTR_CPPSTRUCT:
-                        objptr = (MVMCPPStructBody *)OBJECT_BODY(body->child_objs[slot]);
-                        break;
-                    case MVM_CSTRUCT_ATTR_CUNION:
-                        objptr = (MVMCUnionBody *)OBJECT_BODY(body->child_objs[slot]);
-                        break;
-                    case MVM_CSTRUCT_ATTR_STRING:
-                        objptr = NULL;
-                        break;
-                    default:
-                        MVM_exception_throw_adhoc(tc,
-                            "Fatal error: bad kind (%d) in CStruct write barrier",
-                            kind);
-                }
+            slot_address = members.memory + members.struct_offsets[i];
+            if (kind == MVM_CSTRUCT_ATTR_STRING) {
+                /* A concrete string is a decoded copy that owns nothing. */
+                if (IS_CONCRETE(child) || *(void **)slot_address)
+                    members.child_objs[slot] = NULL;
             }
-            else {
-                objptr = NULL;
+            else if (location & MVM_CSTRUCT_ATTR_INLINED) {
+                /* A view of the member's room in this struct's memory. */
+                child_pointer = IS_CONCRETE(child) ? refresh_child_pointer(child, &has_pointer) : NULL;
+                if (IS_CONCRETE(child) && has_pointer && child_pointer == (void *)slot_address)
+                    refresh_keep(tc, work, thing, child);
+                else
+                    members.child_objs[slot] = NULL;
             }
-
-            if (objptr != cptr)
-                body->child_objs[slot] = NULL;
-            else
-                MVM_nativecall_refresh(tc, body->child_objs[slot]);
+            else if (IS_CONCRETE(child)) {
+                /* A pointer member: kept while the slot holds the pointer
+                 * the child stands for. */
+                child_pointer = refresh_child_pointer(child, &has_pointer);
+                if (has_pointer && child_pointer == *(void **)slot_address)
+                    refresh_keep(tc, work, thing, child);
+                else
+                    members.child_objs[slot] = NULL;
+            }
+            else if (*(void **)slot_address) {
+                /* A type object stays while the slot is NULL. */
+                members.child_objs[slot] = NULL;
+            }
         }
     }
-    else if (REPR(cthingy)->ID == MVM_REPR_ID_MVMCPPStruct) {
-        MVMCPPStructBody     *body      = (MVMCPPStructBody *)OBJECT_BODY(cthingy);
-        MVMCPPStructREPRData *repr_data = (MVMCPPStructREPRData *)STABLE(cthingy)->REPR_data;
-        char                 *storage   = (char *) body->cppstruct;
-        MVMint64              i;
+}
 
-        for (i = 0; i < repr_data->num_attributes; i++) {
-            MVMint32 kind = repr_data->attribute_locations[i] & MVM_CPPSTRUCT_ATTR_MASK;
-            MVMint32 slot = repr_data->attribute_locations[i] >> MVM_CPPSTRUCT_ATTR_SHIFT;
-            void *cptr = NULL;   /* The pointer in the C storage. */
-            void *objptr = NULL; /* The pointer in the object representing the C object. */
-
-            if (kind == MVM_CPPSTRUCT_ATTR_IN_STRUCT || !body->child_objs[slot])
-                continue;
-
-            cptr = (void *)(storage + (uintptr_t)repr_data->struct_offsets[i]);
-            if (IS_CONCRETE(body->child_objs[slot])) {
-                switch (kind) {
-                    case MVM_CPPSTRUCT_ATTR_CARRAY:
-                        objptr = ((MVMCArrayBody *)OBJECT_BODY(body->child_objs[slot]))->storage;
-                        break;
-                    case MVM_CPPSTRUCT_ATTR_CPTR:
-                        objptr = ((MVMCPointerBody *)OBJECT_BODY(body->child_objs[slot]))->ptr;
-                        break;
-                    case MVM_CPPSTRUCT_ATTR_CSTRUCT:
-                        objptr = (MVMCStructBody *)OBJECT_BODY(body->child_objs[slot]);
-                        break;
-                    case MVM_CPPSTRUCT_ATTR_CPPSTRUCT:
-                        objptr = (MVMCPPStructBody *)OBJECT_BODY(body->child_objs[slot]);
-                        break;
-                    case MVM_CPPSTRUCT_ATTR_CUNION:
-                        objptr = (MVMCUnionBody *)OBJECT_BODY(body->child_objs[slot]);
-                        break;
-                    case MVM_CPPSTRUCT_ATTR_STRING:
-                        objptr = NULL;
-                        break;
-                    default:
-                        MVM_exception_throw_adhoc(tc,
-                            "Fatal error: bad kind (%d) in CPPStruct write barrier",
-                            kind);
-                }
-            }
-            else {
-                objptr = NULL;
-            }
-
-            if (objptr != cptr)
-                body->child_objs[slot] = NULL;
-            else
-                MVM_nativecall_refresh(tc, body->child_objs[slot]);
-        }
-    }
+/* Write-barriers a dyncall object so that delayed changes to the C-side of
+ * objects are propagated to the HLL side. All CArray and CStruct arguments to
+ * C functions are write-barriered automatically, so this should be necessary
+ * only in the rarest of cases.
+ *
+ * A cached child is dropped only when the C memory says it is no longer what
+ * the member or element is: a pointer member or element whose pointer C
+ * replaced; a concrete string, which is a decoded copy; a type object whose
+ * slot is no longer NULL. Every other child is kept, and so is what it owns
+ * (an array bound in Raku is its storage's only owner), and is refreshed in
+ * turn. The function is a loop over a work list and enters no object twice;
+ * it allocates nothing from the collector's heap. */
+void MVM_nativecall_refresh(MVMThreadContext *tc, MVMObject *cthingy) {
+    RefreshWork work;
+    if (!IS_CONCRETE(cthingy))
+        return;
+    work.pending           = NULL;
+    work.pending_count     = 0;
+    work.pending_allocated = 0;
+    work.entered_built     = 0;
+    refresh_one(tc, &work, cthingy);
+    while (work.pending_count > 0)
+        refresh_one(tc, &work, work.pending[--work.pending_count]);
+    refresh_work_free(tc, &work);
 }
 
 typedef struct ResolverData {
