@@ -286,6 +286,9 @@ MVMObject * MVM_nativecall_make_cstruct(MVMThreadContext *tc, MVMObject *type, v
         if (REPR(type)->ID != MVM_REPR_ID_MVMCStruct)
             MVM_exception_throw_adhoc(tc,
                 "Native call expected return type with CStruct representation, but got a %s (%s)", REPR(type)->name, MVM_6model_get_debug_name(tc, type));
+        if (!repr_data)
+            MVM_exception_throw_adhoc(tc, "CStruct: must compose %s before allocating",
+                MVM_6model_get_debug_name(tc, type));
         result = REPR(type)->allocate(tc, STABLE(type));
         ((MVMCStruct *)result)->body.cstruct = cstruct;
         if (repr_data->num_child_objs)
@@ -302,6 +305,9 @@ MVMObject * MVM_nativecall_make_cunion(MVMThreadContext *tc, MVMObject *type, vo
         if (REPR(type)->ID != MVM_REPR_ID_MVMCUnion)
             MVM_exception_throw_adhoc(tc,
                 "Native call expected return type with CUnion representation, but got a %s (%s)", REPR(type)->name, MVM_6model_get_debug_name(tc, type));
+        if (!repr_data)
+            MVM_exception_throw_adhoc(tc, "CUnion: must compose %s before allocating",
+                MVM_6model_get_debug_name(tc, type));
         result = REPR(type)->allocate(tc, STABLE(type));
         ((MVMCUnion *)result)->body.cunion = cunion;
         if (repr_data->num_child_objs)
@@ -317,6 +323,9 @@ MVMObject * MVM_nativecall_make_cppstruct(MVMThreadContext *tc, MVMObject *type,
         if (REPR(type)->ID != MVM_REPR_ID_MVMCPPStruct)
             MVM_exception_throw_adhoc(tc,
                 "Native call expected return type with CPPStruct representation, but got a %s (%s)", REPR(type)->name, MVM_6model_get_debug_name(tc, type));
+        if (!repr_data)
+            MVM_exception_throw_adhoc(tc, "CPPStruct: must compose %s before allocating",
+                MVM_6model_get_debug_name(tc, type));
         result = REPR(type)->allocate(tc, STABLE(type));
         ((MVMCPPStruct *)result)->body.cppstruct = cppstruct;
         if (repr_data->num_child_objs)
@@ -345,6 +354,8 @@ MVMObject * MVM_nativecall_make_carray(MVMThreadContext *tc, MVMObject *type, vo
         if (REPR(type)->ID != MVM_REPR_ID_MVMCArray)
             MVM_exception_throw_adhoc(tc,
                 "Native call expected return type with CArray representation, but got a %s (%s)", REPR(type)->name, MVM_6model_get_debug_name(tc, type));
+        if (!STABLE(type)->REPR_data)
+            MVM_exception_throw_adhoc(tc, "CArray type must be composed before use");
         result = REPR(type)->allocate(tc, STABLE(type));
         ((MVMCArray *)result)->body.storage = carray;
     }
@@ -864,6 +875,10 @@ MVMObject * MVM_nativecall_cast(MVMThreadContext *tc, MVMObject *target_spec, MV
 }
 
 MVMint64 MVM_nativecall_sizeof(MVMThreadContext *tc, MVMObject *obj) {
+    if ((REPR(obj)->ID == MVM_REPR_ID_MVMCStruct || REPR(obj)->ID == MVM_REPR_ID_MVMCPPStruct
+            || REPR(obj)->ID == MVM_REPR_ID_MVMCUnion) && !STABLE(obj)->REPR_data)
+        MVM_exception_throw_adhoc(tc, "%s: must compose %s before asking for its size",
+            REPR(obj)->name, MVM_6model_get_debug_name(tc, obj));
     if (REPR(obj)->ID == MVM_REPR_ID_MVMCStruct)
         return ((MVMCStructREPRData *)STABLE(obj)->REPR_data)->struct_size;
     else if (REPR(obj)->ID == MVM_REPR_ID_MVMCPPStruct)

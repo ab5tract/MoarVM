@@ -283,6 +283,12 @@ static void compute_allocation_strategy(MVMThreadContext *tc, MVMSTable *st,
                             // b) struct *foo [32] alias;
                             if (carray_repr_data->elem_kind == MVM_CARRAY_ELEM_KIND_CSTRUCT) {
                                 MVMCStructREPRData *cstruct_repr_data = (MVMCStructREPRData *)STABLE(carray_repr_data->elem_type)->REPR_data;
+                                if (!cstruct_repr_data) {
+                                    MVM_gc_allocate_gen2_default_clear(tc);
+                                    free_repr_data(repr_data);
+                                    MVM_exception_throw_adhoc(tc,
+                                        "CPPStruct: can't inline a CArray attribute before its element type's definition");
+                                }
                                 bits                                  = inlined_array_bits(tc, st, repr_data, cur_size, (MVMint64)cstruct_repr_data->struct_size * 8, dim_one);
                                 align                                 = cstruct_repr_data->struct_align;
                             }
@@ -462,6 +468,10 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *repr_info) {
 /* Initialize a new instance. */
 static void initialize(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data) {
     MVMCPPStructREPRData * repr_data = (MVMCPPStructREPRData *)st->REPR_data;
+
+    if (!repr_data)
+        MVM_exception_throw_adhoc(tc, "CPPStruct: must compose %s before allocating",
+            MVM_6model_get_stable_debug_name(tc, st));
 
     /* Allocate object body. */
     MVMCPPStructBody *body = (MVMCPPStructBody *)data;

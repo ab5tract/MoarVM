@@ -364,6 +364,10 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *repr_info) {
 static void initialize(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data) {
     MVMCUnionREPRData * repr_data = (MVMCUnionREPRData *)st->REPR_data;
 
+    if (!repr_data)
+        MVM_exception_throw_adhoc(tc, "CUnion: must compose %s before allocating",
+            MVM_6model_get_stable_debug_name(tc, st));
+
     /* Allocate object body. */
     MVMCUnionBody *body = (MVMCUnionBody *)data;
     body->cunion = calloc(1, repr_data->struct_size > 0 ? repr_data->struct_size : 1);
