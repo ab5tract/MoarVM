@@ -245,9 +245,13 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *repr_info) {
         }
         repr_data = MVM_malloc(sizeof(MVMMultiDimArrayREPRData));
         *repr_data = new_repr_data;
-        if (!MVM_is_null(tc, type))
-            MVM_ASSIGN_REF(tc, &(st->header), repr_data->elem_type, type);
         st->REPR_data = repr_data;
+        if (!MVM_is_null(tc, type)) {
+            MVM_ASSIGN_REF(tc, &(st->header), repr_data->elem_type, type);
+            /* The slot kind was taken from the type's spec (OB39). */
+            if (repr_data->slot_type != MVM_ARRAY_OBJ)
+                MVM_6model_note_type_used(STABLE(type));
+        }
     }
     else {
         MVM_exception_throw_adhoc(tc,

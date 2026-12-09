@@ -100,6 +100,9 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
         repr_data->elem_kind = new_repr_data.elem_kind;
         MVM_ASSIGN_REF(tc, &(st->header), repr_data->elem_type, type);
         st->REPR_data = repr_data;
+        /* The element's width was taken from its type (OB39). */
+        if (repr_data->elem_kind == MVM_CARRAY_ELEM_KIND_NUMERIC)
+            MVM_6model_note_type_used(STABLE(type));
     }
     else {
         MVM_exception_throw_adhoc(tc, "CArray representation requires a typed array");

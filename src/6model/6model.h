@@ -377,7 +377,12 @@ struct MVMSTable {
      *   when the array type takes its slot kind from that type's storage
      *   spec (so not for an object element type);
      * - P6opaque, for an attribute's type: compose and
-     *   deserialize_repr_data, when the attribute is stored inline.
+     *   deserialize_repr_data, when the attribute is stored inline;
+     * - CStruct, CPPStruct and CUnion, for a native member's type (not a
+     *   string, struct or pointer member); CArray, for a numeric element's
+     *   type; MultiDimArray, for an element type it takes its slot kind
+     *   from; NativeRef, for its referent: at compose, after the last
+     *   check.
      * It is never cleared and not serialized. */
     MVMuint8 type_has_been_used;
 };

@@ -463,6 +463,19 @@ static MVMObject * type_object_for(MVMThreadContext *tc, MVMObject *HOW) {
     return st->WHAT;
 }
 
+/* A member laid out from a native type's width marks that type used, so
+ * that a later compose of it to another width is refused (OB39). Called
+ * after the last check: a compose that throws marks nothing. A string
+ * member has a flattened STable too, and is not marked. */
+static void note_member_types_used(MVMCStructREPRData *repr_data) {
+    MVMint32 i;
+    for (i = 0; i < repr_data->num_attributes; i++) {
+        MVMint32 kind = repr_data->attribute_locations[i] & MVM_CSTRUCT_ATTR_MASK;
+        if (kind == MVM_CSTRUCT_ATTR_IN_STRUCT && repr_data->flattened_stables[i])
+            MVM_6model_note_type_used(repr_data->flattened_stables[i]);
+    }
+}
+
 /* Composes the representation. */
 static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *repr_info) {
     /* Compute allocation strategy. */
@@ -479,6 +492,7 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *repr_info) {
     compute_allocation_strategy(tc, attr_info, repr_data, st);
     MVM_gc_allocate_gen2_default_clear(tc);
     st->REPR_data = repr_data;
+    note_member_types_used(repr_data);
 }
 
 /* Initialize a new instance. */

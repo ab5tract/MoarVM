@@ -141,6 +141,8 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                 repr_data->ref_kind       = kind;
                 repr_data->is_unsigned    = spec->is_unsigned;
                 st->REPR_data             = repr_data;
+                /* The kind of value was taken from the referent (OB39). */
+                MVM_6model_note_type_used(STABLE(type));
             }
             else {
                 MVM_exception_throw_adhoc(tc, "NativeRef: missing refkind in compose");
