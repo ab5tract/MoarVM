@@ -612,6 +612,31 @@ static MVMint64 struct_size_of_type(MVMSTable *st) {
     return -1;
 }
 
+/* The length in bytes of the integer of a row's tail that starts at offset,
+ * or 0 when there is none there (Q1g (i-b), OB151): when the integer would
+ * not end at or before the row's end, or when its first byte starts the
+ * 9-byte form, which holds values above 2^59 and so no sound dimension. The
+ * last row of a file is followed by the padding of the STables data, zero
+ * bytes, and a zero byte starts that form; so the padding after a row
+ * written without a tail is no tail. */
+static MVMint32 tail_integer_length(MVMSerializationReader *reader, MVMint32 offset) {
+    const MVMuint8 *buffer   = (const MVMuint8 *)*(reader->cur_read_buffer);
+    MVMint64        row_end  = reader->stables_row_end;
+    MVMint64        read_end = *(reader->cur_read_end) - *(reader->cur_read_buffer);
+    MVMint32        length;
+    if (row_end > read_end)
+        row_end = read_end;
+    if (offset < 0 || offset >= row_end)
+        return 0;
+    if (buffer[offset] & 0x80)
+        length = 1;
+    else if (buffer[offset] >> 4)
+        length = 1 + (buffer[offset] >> 4);
+    else
+        return 0;
+    return offset + length <= row_end ? length : 0;
+}
+
 /* Reads the row of a CStruct, CPPStruct or CUnion (OB48, OB55, OB59, P4),
  * on P6opaque's model: a first pass makes every read and every call that
  * can throw and checks every number as the 64-bit value read, allocating
@@ -815,22 +840,30 @@ void MVM_nativecall_deserialize_struct_repr_data(MVMThreadContext *tc, MVMSTable
     MVM_free(row_has_stable);
 
     /* The tail (Q1g (i-b)): the declared dimension of each inlined array, in
-     * attribute order, when the row has bytes left before the next row. A
-     * row written before the tail has none, and its views take the room's
-     * length. Each dimension is bounded by the array's room, so a damaged
+     * attribute order, when each of them ends at or before the row's end
+     * (tail_integer_length). A row written before the tail has none, and
+     * its views take the room's length; so has a row whose bytes after it
+     * cannot be the tail, such as the padding after the last row of a file
+     * (OB151). Each dimension is bounded by the array's room, so a damaged
      * tail cannot pass the room. */
-    if (has_inlined_array_dimensions && row_array_elem_sizes
-            && *(reader->cur_read_offset) < reader->stables_row_end) {
+    if (has_inlined_array_dimensions && row_array_elem_sizes) {
+        MVMint32 tail_offset = *(reader->cur_read_offset);
         row_has_tail = 1;
         for (row_index = 0; row_index < row_num_attributes; row_index++) {
             if (row_array_elem_sizes[row_index]) {
-                MVMint64 dimension, room_end, room;
-                /* The last row of a file is followed by the padding of the
-                 * STables data, zeros: too few bytes for a tail is no tail. */
-                if (*(reader->cur_read_offset) >= reader->stables_row_end) {
+                MVMint32 length = tail_integer_length(reader, tail_offset);
+                if (!length) {
                     row_has_tail = 0;
                     break;
                 }
+                tail_offset += length;
+            }
+        }
+    }
+    if (row_has_tail) {
+        for (row_index = 0; row_index < row_num_attributes; row_index++) {
+            if (row_array_elem_sizes[row_index]) {
+                MVMint64 dimension, room_end, room;
                 dimension = MVM_serialization_read_int(tc, reader);
                 room_end = row_index + 1 < row_num_attributes
                     ? row_offsets[row_index + 1] : row_struct_size;

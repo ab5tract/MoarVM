@@ -1,0 +1,412 @@
+//! Tests of the readers of the native-call REPRs on a booted VM: the row of
+//! a CStruct, CPPStruct or CUnion (`MVM_nativecall_deserialize_struct_repr_data`
+//! in src/core/nativecall.c), the rows of CArray, MultiDimArray and
+//! NativeRef, and the body of a NativeCall site; and the bound of a slot a
+//! struct's name map gives (OB103). These REPRs are C in every
+//! `-Dzig-reprs` selection, so the tests call the linked library's tables.
+//!
+//! A row is written number by number as the REPR's `serialize_repr_data`
+//! writes it, so that a test can write what that function never would: a
+//! damaged row, or a row written before the tail of inlined array
+//! dimensions (Q1g (i-b)) followed by the padding of the STables data.
+//! What throws runs in a forked child (`childRun` of p6int_test.zig), which
+//! prints the message and what the throw left behind.
+//!
+//! The texts are those of section 4 of traces
+//! llm/bench/kb-nativecall-proposal.md (P4); the record is traces
+//! llm/bench/kb-nativecall.md.
+const std = @import("std");
+const moar = @import("moar");
+const c = moar.c;
+const int_test = @import("p6int_test.zig");
+const opaque_test = @import("p6opaque_test.zig");
+
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+
+const Object = c.MVMObject;
+const StructReprData = c.MVMCStructREPRData;
+
+const GrowBuffer = @import("serialization_support.zig").GrowBuffer;
+
+const childRun = int_test.childRun;
+const childPrint = int_test.childPrint;
+const liveAllocatedBytes = opaque_test.liveAllocatedBytes;
+
+fn vmString(tc: *c.MVMThreadContext, text: [*:0]const u8) *c.MVMString {
+    return c.MVM_string_ascii_decode_nt(tc, tc.instance.*.VMString, text);
+}
+
+fn bodyOf(object: *Object) *anyopaque {
+    return @ptrCast(@as([*]u8, @ptrCast(object)) + @sizeOf(c.MVMObject));
+}
+
+fn opsOf(tc: *c.MVMThreadContext, repr_id: u32) *const c.MVMREPROps {
+    return c.MVM_repr_get_by_id(tc, repr_id);
+}
+
+// ---- the types a row names ---------------------------------------------------------
+
+/// The types the rows of a test refer to. They are the test's own, not the
+/// VM's, so that a row that names one needs no other context than the one
+/// it is written to.
+const Types = struct {
+    int8: *Object,
+    int32: *Object,
+    str: *Object,
+    /// A CArray of int8, composed.
+    carray_int8: *Object,
+    /// A CArray type that is not composed: it has no REPR data.
+    carray_uncomposed: *Object,
+    /// A CStruct type that is not composed.
+    cstruct_uncomposed: *Object,
+    /// A class key.
+    key: *Object,
+    native_call: *Object,
+
+    fn integerType(tc: *c.MVMThreadContext, bits: i64) *Object {
+        const str_consts = &tc.instance.*.str_consts;
+        const boot_types = &tc.instance.*.boot_types;
+        const integer_type: *Object = opsOf(tc, c.MVM_REPR_ID_P6int).type_object_for.?(tc, null);
+        const integer_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+        c.MVM_repr_bind_key_o(tc, integer_info, str_consts.bits, c.MVM_repr_box_int(tc, boot_types.BOOTInt, bits));
+        const info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+        c.MVM_repr_bind_key_o(tc, info, str_consts.integer, integer_info);
+        c.MVM_repr_compose(tc, integer_type, info);
+        return integer_type;
+    }
+
+    fn make(tc: *c.MVMThreadContext) Types {
+        const str_consts = &tc.instance.*.str_consts;
+        const boot_types = &tc.instance.*.boot_types;
+        const int8 = integerType(tc, 8);
+        const carray_int8: *Object = opsOf(tc, c.MVM_REPR_ID_MVMCArray).type_object_for.?(tc, null);
+        const array_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+        c.MVM_repr_bind_key_o(tc, array_info, str_consts.type, int8);
+        const info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+        c.MVM_repr_bind_key_o(tc, info, str_consts.array, array_info);
+        c.MVM_repr_compose(tc, carray_int8, info);
+        return .{
+            .int8 = int8,
+            .int32 = integerType(tc, 32),
+            .str = opsOf(tc, c.MVM_REPR_ID_P6str).type_object_for.?(tc, null),
+            .carray_int8 = carray_int8,
+            .carray_uncomposed = opsOf(tc, c.MVM_REPR_ID_MVMCArray).type_object_for.?(tc, null),
+            .cstruct_uncomposed = opsOf(tc, c.MVM_REPR_ID_MVMCStruct).type_object_for.?(tc, null),
+            .key = opsOf(tc, c.MVM_REPR_ID_P6opaque).type_object_for.?(tc, null),
+            .native_call = opsOf(tc, c.MVM_REPR_ID_MVMNativeCall).type_object_for.?(tc, null),
+        };
+    }
+};
+
+// ---- writing and reading a row -----------------------------------------------------
+
+/// The version of the serialization format (CURRENT_VERSION of
+/// serialization.c).
+const row_version = 24;
+
+/// A serialization context, a string heap and a writer over them, as
+/// `MVM_serialization_serialize` sets its writer up (p6opaque_test.zig's
+/// `RowWriter`). The writer puts every STable and object it is given a
+/// reference to into the context, where the reader finds them.
+const RowWriter = struct {
+    sc: *c.MVMSerializationContext,
+    grow: GrowBuffer,
+
+    fn init(row_writer: *RowWriter, tc: *c.MVMThreadContext) void {
+        const boot_types = &tc.instance.*.boot_types;
+        row_writer.sc = @ptrCast(@alignCast(c.MVM_sc_create(tc, vmString(tc, "nativecall-test-rows"))));
+        c.MVM_sc_set_description(tc, row_writer.sc, vmString(tc, "test rows"));
+        row_writer.grow.init();
+        const writer = &row_writer.grow.writer;
+        writer.root.version = row_version;
+        writer.root.sc = row_writer.sc;
+        writer.root.string_heap = c.MVM_repr_alloc_init(tc, boot_types.BOOTStrArray);
+        c.MVM_repr_push_s(tc, writer.root.string_heap, null);
+        writer.seen_strings = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    }
+    fn serializationWriter(row_writer: *RowWriter) *c.MVMSerializationWriter {
+        return &row_writer.grow.writer;
+    }
+    /// A reference whose kind byte no reference has (127), so that its read
+    /// throws ("Unimplemented case of read_ref").
+    fn writeUnreadableReference(row_writer: *RowWriter, tc: *c.MVMThreadContext) void {
+        const position = row_writer.grow.write_offset;
+        c.MVM_serialization_write_ref(tc, row_writer.serializationWriter(), null);
+        row_writer.grow.write_buffer[position] = 127;
+    }
+    fn written(row_writer: *const RowWriter) []u8 {
+        return row_writer.grow.written();
+    }
+};
+
+/// A reader over `bytes`, with the context and the string heap of the
+/// `RowWriter` that wrote them, as the reader of an STable's row is set up:
+/// `stables_row_end` is where the row ends (the next row's start, or the
+/// end of the STables data). The reader is a block of the VM's allocator,
+/// because a read that fails frees it. Not movable once `init` has pointed
+/// the reader at this structure's fields.
+const RowReader = struct {
+    read_buffer: [*c]u8,
+    read_offset: c.MVMint32,
+    read_end: [*c]u8,
+    reader: *c.MVMSerializationReader,
+
+    fn init(row_reader: *RowReader, row_writer: *const RowWriter, bytes: []u8, row_end: usize) void {
+        row_reader.read_buffer = bytes.ptr;
+        row_reader.read_offset = 0;
+        row_reader.read_end = bytes.ptr + bytes.len;
+        row_reader.reader = @ptrCast(@alignCast(c.MVM_calloc(1, @sizeOf(c.MVMSerializationReader))));
+        row_reader.reader.root.version = row_version;
+        row_reader.reader.root.sc = row_writer.sc;
+        row_reader.reader.root.string_heap = row_writer.grow.writer.root.string_heap;
+        row_reader.reader.cur_read_buffer = &row_reader.read_buffer;
+        row_reader.reader.cur_read_offset = &row_reader.read_offset;
+        row_reader.reader.cur_read_end = &row_reader.read_end;
+        row_reader.reader.stables_row_end = @intCast(row_end);
+    }
+};
+
+/// What follows a row in the bytes the reader is given.
+const RowEnd = struct {
+    /// Zero bytes after the row, inside it as the reader sees it: the
+    /// padding of the STables data after a file's last row.
+    padding: usize = 0,
+    /// Bytes of the row's own end that lie past `stables_row_end` (they
+    /// stay in the buffer: they are the next row's, as the reader sees it).
+    cut: usize = 0,
+};
+
+/// The bytes of the row `row_writer` wrote, with `row_end.padding` zero
+/// bytes after them, in a block that lives until the child exits.
+fn rowBytes(row_writer: *const RowWriter, row_end: RowEnd) []u8 {
+    const written = row_writer.written();
+    const bytes = std.heap.page_allocator.alloc(u8, written.len + row_end.padding) catch unreachable;
+    @memset(bytes, 0);
+    @memcpy(bytes[0..written.len], written);
+    return bytes;
+}
+
+/// The STable a child reads a row into, and what its exit report prints.
+var child_read_st: c.MVMSTable = undefined;
+var child_reports_dimensions = false;
+var live_bytes_before_call: ?usize = null;
+
+/// `state: no REPR data`, or `state: N attributes, size S` and, for a
+/// CStruct or CPPStruct, `dimensions: none` or `dimensions: d0 d1 ...`;
+/// then the growth of the live blocks since the call.
+fn reportStructAndLiveBytes() void {
+    reportStruct();
+    reportLiveBytesGrowth();
+}
+
+fn reportStruct() void {
+    const held: ?*const StructReprData = @ptrCast(@alignCast(child_read_st.REPR_data));
+    const repr_data = held orelse return childPrint("state: no REPR data\n", .{});
+    childPrint("state: {d} attributes, size {d}\n", .{ repr_data.num_attributes, repr_data.struct_size });
+    if (!child_reports_dimensions) return;
+    if (repr_data.inlined_array_dimensions == null) return childPrint("dimensions: none\n", .{});
+    childPrint("dimensions:", .{});
+    for (0..@intCast(repr_data.num_attributes)) |index| childPrint(" {d}", .{repr_data.inlined_array_dimensions[index]});
+    childPrint("\n", .{});
+}
+
+/// `blocks left: about N KiB (B bytes)`, the growth of the VM allocator's
+/// live blocks since `live_bytes_before_call`, in whole units of 16 KiB,
+/// or `blocks left: not measured` (p6opaque_test.zig's report).
+fn reportLiveBytesGrowth() void {
+    const before = live_bytes_before_call orelse return childPrint("blocks left: not measured\n", .{});
+    const now = liveAllocatedBytes().?;
+    const grown = if (now > before) now - before else 0;
+    childPrint("blocks left: about {d} KiB ({d} bytes)\n", .{ (grown / (16 * 1024)) * 16, grown });
+}
+
+// ---- the row of a struct -----------------------------------------------------------
+
+const attr_in_struct = c.MVM_CSTRUCT_ATTR_IN_STRUCT;
+const attr_cstruct = c.MVM_CSTRUCT_ATTR_CSTRUCT;
+const attr_carray = c.MVM_CSTRUCT_ATTR_CARRAY;
+const attr_cptr = c.MVM_CSTRUCT_ATTR_CPTR;
+const attr_string = c.MVM_CSTRUCT_ATTR_STRING;
+const attr_inlined = c.MVM_CSTRUCT_ATTR_INLINED;
+const attr_shift = c.MVM_CSTRUCT_ATTR_SHIFT;
+
+/// A location as the compose makes one: the kind, the inlined bit, and the
+/// width in bits (a flattened number) or the child object slot (any other).
+fn location(kind: i64, inlined: bool, number: i64) i64 {
+    return (number << attr_shift) | kind | (if (inlined) attr_inlined else 0);
+}
+
+/// One attribute of a hand-written struct row.
+const StructAttribute = struct {
+    location: i64,
+    offset: i64,
+    /// The STable written after the flag; the flag is 0 without one.
+    flattened: ?*Object = null,
+    member_type: ?*Object = null,
+    /// The member type's reference cannot be read (kind 127).
+    unreadable_member_type: bool = false,
+};
+
+/// A row of CStruct, CPPStruct or CUnion REPR data, number by number as
+/// `serialize_repr_data` writes it.
+const StructRow = struct {
+    struct_size: i64,
+    struct_align: i64 = 8,
+    attributes: []const StructAttribute,
+    /// The count the row starts with; that of `attributes` when null.
+    written_attribute_count: ?i64 = null,
+    num_child_objs: i64,
+    /// Classes of the name map: each a reference to `class_key` and a null
+    /// name map. With a negative count nothing follows it.
+    class_count: i64 = 0,
+    class_key: ?*Object = null,
+    initialize_slots: []const i64 = &.{},
+    /// The count written before the slots; that of `initialize_slots` when
+    /// null.
+    written_slot_count: ?i64 = null,
+    /// The tail: one integer per inlined array (Q1g (i-b)); none written
+    /// when empty, as by a writer of before the tail.
+    tail: []const i64 = &.{},
+};
+
+fn writeStructRow(tc: *c.MVMThreadContext, row_writer: *RowWriter, row: StructRow) void {
+    const writer = row_writer.serializationWriter();
+    c.MVM_serialization_write_int(tc, writer, row.struct_size);
+    c.MVM_serialization_write_int(tc, writer, row.struct_align);
+    c.MVM_serialization_write_int(tc, writer, row.written_attribute_count orelse @as(i64, @intCast(row.attributes.len)));
+    c.MVM_serialization_write_int(tc, writer, row.num_child_objs);
+    for (row.attributes) |attribute| {
+        c.MVM_serialization_write_int(tc, writer, attribute.location);
+        c.MVM_serialization_write_int(tc, writer, attribute.offset);
+        c.MVM_serialization_write_int(tc, writer, @intFromBool(attribute.flattened != null));
+        if (attribute.flattened) |flattened_type| c.MVM_serialization_write_stable_ref(tc, writer, flattened_type.st);
+        if (attribute.unreadable_member_type)
+            row_writer.writeUnreadableReference(tc)
+        else
+            c.MVM_serialization_write_ref(tc, writer, attribute.member_type);
+    }
+    c.MVM_serialization_write_int(tc, writer, row.class_count);
+    var class_index: i64 = 0;
+    while (class_index < row.class_count) : (class_index += 1) {
+        c.MVM_serialization_write_ref(tc, writer, row.class_key);
+        c.MVM_serialization_write_ref(tc, writer, null);
+    }
+    c.MVM_serialization_write_int(tc, writer, row.written_slot_count orelse @as(i64, @intCast(row.initialize_slots.len)));
+    for (row.initialize_slots) |slot| c.MVM_serialization_write_int(tc, writer, slot);
+    for (row.tail) |dimension| c.MVM_serialization_write_int(tc, writer, dimension);
+}
+
+/// In a child: `row` written and read by the `deserialize_repr_data` of
+/// the REPR `repr_id` into an STable without REPR data. The exit report
+/// prints what the STable holds and what was left allocated.
+fn readStructRowInChild(tc: *c.MVMThreadContext, repr_id: u32, row: StructRow, row_end: RowEnd) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    var row_writer: RowWriter = undefined;
+    row_writer.init(tc);
+    writeStructRow(tc, &row_writer, row);
+    const bytes = rowBytes(&row_writer, row_end);
+    var row_reader: RowReader = undefined;
+    row_reader.init(&row_writer, bytes, bytes.len - row_end.cut);
+    child_read_st = std.mem.zeroes(c.MVMSTable);
+    child_read_st.REPR = opsOf(tc, repr_id);
+    child_reports_dimensions = repr_id != c.MVM_REPR_ID_MVMCUnion;
+    int_test.child_exit_report = &reportStructAndLiveBytes;
+    live_bytes_before_call = liveAllocatedBytes();
+    opsOf(tc, repr_id).deserialize_repr_data.?(tc, &child_read_st, row_reader.reader);
+    childPrint("read to byte {d} of {d}\n", .{ row_reader.read_offset, bytes.len });
+}
+
+/// The row of a sound struct of four attributes: an int32 at 0, a string at
+/// 8, a pointer at 16 and an inlined CArray of int8 at 24 with room for 4
+/// elements, declared with 3 (the tail).
+fn soundRow(types: *const Types) StructRow {
+    const attributes = std.heap.page_allocator.alloc(StructAttribute, 4) catch unreachable;
+    attributes[0] = .{ .location = location(attr_in_struct, false, 32), .offset = 0, .flattened = types.int32 };
+    attributes[1] = .{ .location = location(attr_string, false, 0), .offset = 8, .flattened = types.str, .member_type = types.str };
+    attributes[2] = .{ .location = location(attr_cptr, false, 1), .offset = 16 };
+    attributes[3] = .{ .location = location(attr_carray, true, 2), .offset = 24, .member_type = types.carray_int8 };
+    return .{
+        .struct_size = 28,
+        .attributes = attributes,
+        .num_child_objs = 3,
+        .class_count = 1,
+        .class_key = types.key,
+        .initialize_slots = &.{ 0, 1 },
+        .tail = &.{3},
+    };
+}
+
+/// `row`'s attributes with attribute `index` replaced by `attribute`.
+fn withAttribute(row: StructRow, index: usize, attribute: StructAttribute) StructRow {
+    const attributes = std.heap.page_allocator.dupe(StructAttribute, row.attributes) catch unreachable;
+    attributes[index] = attribute;
+    var changed = row;
+    changed.attributes = attributes;
+    return changed;
+}
+
+test "a sound struct row is read with the dimensions of its tail" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    const types = Types.make(tc);
+
+    const result = try childRun(readStructRowInChild, .{ tc, @as(u32, c.MVM_REPR_ID_MVMCStruct), soundRow(&types), RowEnd{} });
+    try result.expectReturned();
+    try result.expectHas("state: 4 attributes, size 28\n");
+    try result.expectHas("dimensions: -1 -1 -1 3\n");
+}
+
+test "the padding after a last row written without a tail is no tail (OB151)" {
+    // The last STable row of a file is followed by up to 7 zero bytes, the
+    // padding of the STables data. A zero first byte starts the 9-byte form
+    // of an integer, so a row written before the tail (Q1g (i-b)) whose
+    // padding was taken for a tail ran its read past the end of the data
+    // ("Read past end of serialization data buffer"), and the file did not
+    // load. With a tail the padding is after it and is not read.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    const types = Types.make(tc);
+
+    var without_tail = soundRow(&types);
+    without_tail.tail = &.{};
+    for (0..8) |padding| {
+        errdefer std.debug.print("padding {d}\n", .{padding});
+        const result = try childRun(readStructRowInChild, .{ tc, @as(u32, c.MVM_REPR_ID_MVMCStruct), without_tail, RowEnd{ .padding = padding } });
+        try result.expectReturned();
+        try result.expectHas("dimensions: none\n");
+        const with_tail = try childRun(readStructRowInChild, .{ tc, @as(u32, c.MVM_REPR_ID_MVMCStruct), soundRow(&types), RowEnd{ .padding = padding } });
+        try with_tail.expectReturned();
+        try with_tail.expectHas("dimensions: -1 -1 -1 3\n");
+    }
+}
+
+test "an integer of the tail that would end past the row's end is no tail (OB151)" {
+    // 200 is written in two bytes; with the row's end after the first, the
+    // second is the next row's.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    const types = Types.make(tc);
+
+    const row: StructRow = .{
+        .struct_size = 256,
+        .attributes = &.{.{ .location = location(attr_carray, true, 0), .offset = 0, .member_type = types.carray_int8 }},
+        .num_child_objs = 1,
+        .tail = &.{200},
+    };
+    const whole = try childRun(readStructRowInChild, .{ tc, @as(u32, c.MVM_REPR_ID_MVMCStruct), row, RowEnd{} });
+    try whole.expectReturned();
+    try whole.expectHas("dimensions: 200\n");
+    const cut = try childRun(readStructRowInChild, .{ tc, @as(u32, c.MVM_REPR_ID_MVMCStruct), row, RowEnd{ .cut = 1 } });
+    try cut.expectReturned();
+    try cut.expectHas("dimensions: none\n");
+}

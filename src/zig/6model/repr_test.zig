@@ -14,6 +14,7 @@ test {
     _ = @import("test/p6num_test.zig");
     _ = @import("test/p6str_test.zig");
     _ = @import("test/p6opaque_test.zig");
+    _ = @import("test/nativecall_rows_test.zig");
     // Not a REPR's: the serialization reader's unwinder and its demands,
     // which need the linked library and a booted VM as these do.
     _ = @import("test/serialization_unwind_test.zig");
