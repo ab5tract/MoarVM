@@ -557,10 +557,24 @@ static void optimize_bitwise_int_math(MVMThreadContext *tc, MVMSpeshGraph *g, MV
 /* objprimspec can be done at spesh-time if we know the type of something.
  * Another thing is, that if we rely on the type being known, we'll be assured
  * we'll have a guard that promises the object in question to be non-null. */
+/* Whether the storage spec of a type can still change. Only a P6int type
+ * can: until it is composed, it answers int, and a compose may make it
+ * unsigned. Once it is composed or has been used, a compose with another
+ * width or signedness is refused, so its answer is final. */
+static MVMint32 primspec_is_final(MVMThreadContext *tc, MVMObject *type) {
+    MVMSTable *st = STABLE(type);
+    if (REPR(type)->ID == MVM_REPR_ID_P6int) {
+        MVMP6intREPRData *repr_data = (MVMP6intREPRData *)st->REPR_data;
+        return st->type_has_been_used || (repr_data && repr_data->composed);
+    }
+    return 1;
+}
+
 static void optimize_objprimspec(MVMThreadContext *tc, MVMSpeshGraph *g, MVMSpeshIns *ins) {
     MVMSpeshFacts *obj_facts = MVM_spesh_get_facts(tc, g, ins->operands[1]);
 
-    if (obj_facts->flags & MVM_SPESH_FACT_KNOWN_TYPE && obj_facts->type) {
+    if (obj_facts->flags & MVM_SPESH_FACT_KNOWN_TYPE && obj_facts->type
+            && primspec_is_final(tc, obj_facts->type)) {
         MVMSpeshFacts *result_facts = MVM_spesh_get_facts(tc, g, ins->operands[0]);
         ins->info                   = MVM_op_get_op(MVM_OP_const_i64_16);
         result_facts->flags        |= MVM_SPESH_FACT_KNOWN_VALUE;
