@@ -681,9 +681,11 @@ void MVM_nativecall_deserialize_struct_repr_data(MVMThreadContext *tc, MVMSTable
     const MVMint32 row_start = *(reader->cur_read_offset);
     MVMint64 row_struct_size, row_struct_align, row_num_attributes, row_num_child_objs;
     MVMint64 row_num_classes, row_num_slots, row_index, next_child_slot, previous_offset;
-    /* The inlined arrays whose type has an element size: the tail has one
-     * integer for each. */
-    MVMint64 row_num_sized_arrays = 0;
+    /* The inlined arrays: a sound writer writes one integer of the tail
+     * for each. When the type of one has no element size, the row's tail
+     * is not read (the review of Task 4, m3). */
+    MVMint64 row_num_inlined_arrays = 0;
+    MVMint32 row_has_unsized_array  = 0;
     MVMint32 row_has_tail = 0;
     MVMint64 refused_dimension_attribute = -1, refused_dimension = 0;
     MVMCStructREPRData *repr_data;
@@ -760,10 +762,12 @@ void MVM_nativecall_deserialize_struct_repr_data(MVMThreadContext *tc, MVMSTable
                 /* A pointer; an inlined array's room is bounded by the next
                  * offset (P7), so it has no width here. */
                 width = inlined ? 0 : (MVMint64)sizeof(void *);
-                if (inlined && member_type && !IS_CONCRETE(member_type)) {
-                    MVM_serialization_force_stable(tc, reader, STABLE(member_type));
-                    if (inlined_array_elem_size(member_type))
-                        row_num_sized_arrays++;
+                if (inlined) {
+                    if (member_type && !IS_CONCRETE(member_type))
+                        MVM_serialization_force_stable(tc, reader, STABLE(member_type));
+                    row_num_inlined_arrays++;
+                    if (!inlined_array_elem_size(member_type))
+                        row_has_unsized_array = 1;
                 }
             }
             else {
@@ -822,13 +826,14 @@ void MVM_nativecall_deserialize_struct_repr_data(MVMThreadContext *tc, MVMSTable
      * (tail_integer_length). A row written before the tail has none, and
      * its views take the room's length; so has a row whose bytes after it
      * cannot be the tail, such as the padding after the last row of a file
-     * (OB151). It is measured here and read in the second pass, where each
-     * dimension is bounded by the array's room, so a damaged tail cannot
-     * pass the room. */
-    if (has_inlined_array_dimensions && row_num_sized_arrays) {
+     * (OB151); and so has a row with an inlined array whose type has no
+     * element size, which no room can bound. The tail is measured here and
+     * read in the second pass, where each dimension is bounded by the
+     * array's room, so a damaged tail cannot pass the room. */
+    if (has_inlined_array_dimensions && row_num_inlined_arrays && !row_has_unsized_array) {
         MVMint32 tail_offset = *(reader->cur_read_offset);
         row_has_tail = 1;
-        for (row_index = 0; row_index < row_num_sized_arrays; row_index++) {
+        for (row_index = 0; row_index < row_num_inlined_arrays; row_index++) {
             MVMint32 length = tail_integer_length(reader, tail_offset);
             if (!length) {
                 row_has_tail = 0;

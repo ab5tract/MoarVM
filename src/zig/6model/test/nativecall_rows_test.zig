@@ -471,6 +471,43 @@ test "a read or a refusal after the first attribute leaves no block behind" {
     try sound.expectHas("state: 8000 attributes, size 64000\n");
 }
 
+test "a row with an inlined array whose type has no element size reads no tail" {
+    // The review of Task 4, m3: an inlined array whose CArray type has no
+    // REPR data when the row is read has no element size. Its integer of
+    // the tail was skipped and the others read, so a sound writer's
+    // integers (one for every inlined array) went to the wrong arrays: here
+    // the second array got the first one's 4. The record said that no tail
+    // is read for such a row; now none is, and every view takes its room.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    const types = Types.make(tc);
+
+    const row: StructRow = .{
+        .struct_size = 8,
+        .attributes = &.{
+            .{ .location = location(attr_carray, true, 0), .offset = 0, .member_type = types.carray_uncomposed },
+            .{ .location = location(attr_carray, true, 1), .offset = 4, .member_type = types.carray_int8 },
+        },
+        .num_child_objs = 2,
+        .tail = &.{ 4, 2 },
+    };
+    const result = try childRun(readStructRowInChild, .{ tc, @as(u32, c.MVM_REPR_ID_MVMCStruct), row, RowEnd{} });
+    try result.expectReturned();
+    try result.expectHas("dimensions: none\n");
+    // With both types composed, both integers are read.
+    var both = row;
+    both.attributes = &.{
+        .{ .location = location(attr_carray, true, 0), .offset = 0, .member_type = types.carray_int8 },
+        .{ .location = location(attr_carray, true, 1), .offset = 4, .member_type = types.carray_int8 },
+    };
+    const both_result = try childRun(readStructRowInChild, .{ tc, @as(u32, c.MVM_REPR_ID_MVMCStruct), both, RowEnd{} });
+    try both_result.expectReturned();
+    try both_result.expectHas("dimensions: 4 2\n");
+}
+
 // ---- the cast ----------------------------------------------------------------------
 
 /// An integer storage spec of a width no case of the cast is for (24 bits),
