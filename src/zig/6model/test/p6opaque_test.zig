@@ -1151,11 +1151,11 @@ test "the reader refuses a row beyond the limits of a layout" {
         // 65,536 + 1, which 16 bits hold as 1, with the row of 1.
         .{ .row = .{ .attributes = three, .written_class_count = 65537, .classes = one_class }, .message = "Serialization error: P6opaque's number of classes out of range (65537)." },
         // The number of a class's names: no more than the type has
-        // attributes.
-        .{ .row = .{ .attributes = three, .classes = &.{.{ .key = key, .written_name_count = -1 }} }, .message = "Serialization error: P6opaque's number of attributes out of range (-1)." },
-        .{ .row = .{ .attributes = three, .classes = &.{.{ .key = key, .written_name_count = 4, .names = three_names }} }, .message = "Serialization error: P6opaque's number of attributes out of range (4)." },
+        // attributes, with a text of its own: the count is a class's.
+        .{ .row = .{ .attributes = three, .classes = &.{.{ .key = key, .written_name_count = -1 }} }, .message = "Serialization error: P6opaque's number of attributes of a class out of range (-1)." },
+        .{ .row = .{ .attributes = three, .classes = &.{.{ .key = key, .written_name_count = 4, .names = three_names }} }, .message = "Serialization error: P6opaque's number of attributes of a class out of range (4)." },
         // 2^32 + 3, which 32 bits hold as 3, with the names of 3.
-        .{ .row = .{ .attributes = three, .classes = &.{.{ .key = key, .written_name_count = 4294967299, .names = three_names }} }, .message = "Serialization error: P6opaque's number of attributes out of range (4294967299)." },
+        .{ .row = .{ .attributes = three, .classes = &.{.{ .key = key, .written_name_count = 4294967299, .names = three_names }} }, .message = "Serialization error: P6opaque's number of attributes of a class out of range (4294967299)." },
     };
     for (limits, 0..) |limit, limit_index| {
         errdefer std.debug.print("limit {d}\n", .{limit_index});

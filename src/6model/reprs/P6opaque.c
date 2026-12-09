@@ -1354,7 +1354,7 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
         class_num_attributes = MVM_serialization_read_int(tc, reader);
         if (class_num_attributes < 0 || class_num_attributes > row_num_attributes)
             MVM_exception_throw_adhoc(tc,
-                "Serialization error: P6opaque's number of attributes out of range (%"PRId64").", class_num_attributes);
+                "Serialization error: P6opaque's number of attributes of a class out of range (%"PRId64").", class_num_attributes);
         for (name_index = 0; name_index < class_num_attributes; name_index++) {
             MVM_serialization_read_str(tc, reader); /* name */
             read_slot_number(tc, reader, "attribute name", 0, row_num_attributes);
