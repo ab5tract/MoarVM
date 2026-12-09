@@ -1142,7 +1142,9 @@ void MVM_nativecall_dispatch(MVMThreadContext *tc, MVMObject *res_type,
                     break;
                 default:
                     MVM_telemetry_interval_stop(tc, interval_id, "nativecall invoke failed");
-                    MVM_oops(tc, "Internal error: unhandled libffi argument type for str %d", arg_types[i] & MVM_NATIVECALL_ARG_TYPE_MASK);
+                    MVM_exception_throw_adhoc(tc, "Internal error: unhandled libffi argument type %d "
+                        "processing str argument %d in MVM_nativecall_dispatch",
+                        arg_types[i] & MVM_NATIVECALL_ARG_TYPE_MASK, i);
             }
         }
         else {
