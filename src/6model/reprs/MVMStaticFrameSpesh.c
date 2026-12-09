@@ -69,10 +69,19 @@ static void deserialize_stable_size(MVMThreadContext *tc, MVMSTable *st, MVMSeri
     st->size = sizeof(MVMStaticFrameSpesh);
 }
 
+/* Describes for a heap snapshot what gc_mark marks, in the same order: the
+ * statistics, the argument guard's STables (by the guard's node index) and
+ * the candidates. */
 static void describe_refs(MVMThreadContext *tc, MVMHeapSnapshotState *ss, MVMSTable *st, void *data) {
     MVMStaticFrameSpeshBody *body = (MVMStaticFrameSpeshBody *)data;
+    MVMuint32 i;
 
     MVM_spesh_stats_gc_describe(tc, ss, body->spesh_stats);
+    MVM_spesh_arg_guard_gc_describe(tc, ss, (MVMSpeshArgGuard *)MVM_load(&body->spesh_arg_guard));
+    for (i = 0; i < body->num_spesh_candidates; i++)
+        MVM_profile_heap_add_collectable_rel_const_cstr(tc, ss,
+            (MVMCollectable *)body->spesh_candidates[i],
+            "Spesh candidate");
 }
 
 /* Initializes the representation. */

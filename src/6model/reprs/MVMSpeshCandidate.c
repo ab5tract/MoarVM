@@ -22,10 +22,21 @@ const MVMREPROps * MVMSpeshCandidate_initialize(MVMThreadContext *tc) {
     return &SpeshCandidate_this_repr;
 }
 
+/* Describes for a heap snapshot what gc_mark marks, in the same order. */
 static void describe_refs(MVMThreadContext *tc, MVMHeapSnapshotState *ss, MVMSTable *st, void *data) {
     MVMSpeshCandidateBody *body = (MVMSpeshCandidateBody *)data;
 
     MVMuint32 i;
+    if (body->type_tuple) {
+        for (i = 0; i < body->cs->flag_count; i++) {
+            MVM_profile_heap_add_collectable_rel_const_cstr(tc, ss,
+                (MVMCollectable *)body->type_tuple[i].type,
+                "Spesh type tuple type");
+            MVM_profile_heap_add_collectable_rel_const_cstr(tc, ss,
+                (MVMCollectable *)body->type_tuple[i].decont_type,
+                "Spesh type tuple deconted type");
+        }
+    }
     for (i = 0; i < body->num_spesh_slots; i++)
         MVM_profile_heap_add_collectable_rel_const_cstr(tc, ss,
             (MVMCollectable *)body->spesh_slots[i],
@@ -168,7 +179,7 @@ static const MVMREPROps SpeshCandidate_this_repr = {
     "MVMSpeshCandidate", /* name */
     MVM_REPR_ID_MVMSpeshCandidate,
     unmanaged_size,
-    NULL /* describe_refs */
+    describe_refs
 };
 
 /* Calculates the work and env sizes based on the number of locals and
