@@ -107,32 +107,84 @@ static void deserialize_stable_size(MVMThreadContext *tc, MVMSTable *st, MVMSeri
     st->size = sizeof(MVMNativeCall);
 }
 
+/* Whether a number is an argument or return type the build can produce:
+ * a type code of bits 1 to 5 from 0 to 44 (0, void, only for the return
+ * type), bit 0 (free the string, refresh the array), bit 8 (rw), and no
+ * other bit. */
+static MVMint32 is_native_call_type(MVMint64 type, MVMint32 is_return) {
+    MVMint64 code = type & MVM_NATIVECALL_ARG_TYPE_MASK;
+    if (type & ~(MVMint64)(MVM_NATIVECALL_ARG_TYPE_MASK | MVM_NATIVECALL_ARG_FREE_STR_MASK | MVM_NATIVECALL_ARG_RW_MASK))
+        return 0;
+    if (code > MVM_NATIVECALL_ARG_CPPSTRUCT)
+        return 0;
+    return is_return || code != MVM_NATIVECALL_ARG_VOID;
+}
+
 static void deserialize(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data, MVMSerializationReader *reader) {
     MVMNativeCallBody *body = (MVMNativeCallBody *)data;
+    const MVMint32 row_start = *(reader->cur_read_offset);
+    MVMint64 row_convention, row_num_args, row_ret_type, row_variadic, row_index;
     MVMint16 i = 0;
+
+    /* First pass (OB48, P4): every read, every check, nothing kept. */
+    MVM_free(MVM_serialization_read_cstr(tc, reader, NULL));
+    MVM_free(MVM_serialization_read_cstr(tc, reader, NULL));
+    row_convention = MVM_serialization_read_int(tc, reader);
+    row_num_args   = MVM_serialization_read_int(tc, reader);
+    row_ret_type   = MVM_serialization_read_int(tc, reader);
+    if (row_convention < 0 || row_convention > 32767)
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: NativeCall's calling convention out of range (%"PRId64").", row_convention);
+    if (row_num_args < 0 || row_num_args > 32767)
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: NativeCall's number of arguments out of range (%"PRId64").", row_num_args);
+    if (!is_native_call_type(row_ret_type, 1))
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: NativeCall's return type out of range (%"PRId64").", row_ret_type);
+    for (row_index = 0; row_index < row_num_args; row_index++) {
+        MVMint64 arg_type = MVM_serialization_read_int(tc, reader);
+        if (!is_native_call_type(arg_type, 0))
+            MVM_exception_throw_adhoc(tc,
+                "Serialization error: NativeCall's argument %"PRId64" has a type out of range (%"PRId64").",
+                row_index, arg_type);
+    }
+    for (row_index = 0; row_index < row_num_args; row_index++)
+        MVM_serialization_read_ref(tc, reader);
+    MVM_serialization_read_ref(tc, reader);
+    MVM_serialization_read_ref(tc, reader);
+    row_variadic = MVM_serialization_read_int(tc, reader);
+    if (row_variadic != 0 && row_variadic != 1)
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: NativeCall's variadic flag out of range (%"PRId64").", row_variadic);
+
+    /* Second pass: nothing from here throws. */
+    *(reader->cur_read_offset) = row_start;
     body->lib_name = MVM_serialization_read_cstr(tc, reader, NULL);
     body->sym_name = MVM_serialization_read_cstr(tc, reader, NULL);
     body->convention = MVM_serialization_read_int(tc, reader);
-    body->num_args = MVM_serialization_read_int(tc, reader);
+    MVM_serialization_read_int(tc, reader);
     body->ret_type = MVM_serialization_read_int(tc, reader);
-    body->arg_types = body->num_args ? MVM_malloc(body->num_args * sizeof(MVMint16)) : NULL;
-    body->arg_info  = body->num_args ? MVM_malloc(body->num_args * sizeof(MVMObject*)) : NULL;
-    for (i = 0; i < body->num_args; i++) {
+    body->arg_types = row_num_args ? MVM_calloc(row_num_args, sizeof(MVMint16)) : NULL;
+    body->arg_info  = row_num_args ? MVM_calloc(row_num_args, sizeof(MVMObject*)) : NULL;
+    for (i = 0; i < row_num_args; i++) {
         body->arg_types[i] = MVM_serialization_read_int(tc, reader);
     }
-    for (i = 0; i < body->num_args; i++) {
-        body->arg_info[i] = MVM_serialization_read_ref(tc, reader);
+    for (i = 0; i < row_num_args; i++) {
+        MVM_ASSIGN_REF(tc, &(root->header), body->arg_info[i], MVM_serialization_read_ref(tc, reader));
     }
-    body->resolve_lib_name = (MVMCode *)MVM_serialization_read_ref(tc, reader);
-    body->resolve_lib_name_arg = MVM_serialization_read_ref(tc, reader);
+    MVM_ASSIGN_REF(tc, &(root->header), body->resolve_lib_name,
+        (MVMCode *)MVM_serialization_read_ref(tc, reader));
+    MVM_ASSIGN_REF(tc, &(root->header), body->resolve_lib_name_arg, MVM_serialization_read_ref(tc, reader));
     body->variadic = MVM_serialization_read_int(tc, reader);
 #ifdef HAVE_LIBFFI
-    body->ffi_arg_types = MVM_malloc(sizeof(ffi_type *) * (body->num_args ? body->num_args : 1));
-    for (i = 0; i < body->num_args; i++) {
+    body->ffi_arg_types = MVM_malloc(sizeof(ffi_type *) * (row_num_args ? row_num_args : 1));
+    for (i = 0; i < row_num_args; i++) {
         body->ffi_arg_types[i] = MVM_nativecall_get_ffi_type(tc, body->arg_types[i]);
     }
     body->ffi_ret_type = MVM_nativecall_get_ffi_type(tc, body->ret_type);
 #endif
+    MVM_barrier();
+    body->num_args = (MVMint16)row_num_args; /* the arrays are in place first */
 }
 
 static void gc_mark(MVMThreadContext *tc, MVMSTable *st, void *data, MVMGCWorklist *worklist) {

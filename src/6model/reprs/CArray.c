@@ -534,12 +534,31 @@ static void serialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializ
 
 /* Deserializes the REPR data. */
 static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {
-    MVMCArrayREPRData *repr_data = (MVMCArrayREPRData *) MVM_malloc(sizeof(MVMCArrayREPRData));
+    /* The three numbers are read and checked before anything is allocated
+     * (OB48, P4). */
+    MVMint64   row_elem_size = MVM_serialization_read_int(tc, reader);
+    MVMObject *row_elem_type = MVM_serialization_read_ref(tc, reader);
+    MVMint64   row_elem_kind = MVM_serialization_read_int(tc, reader);
+    MVMCArrayREPRData *repr_data;
 
-    repr_data->elem_size = MVM_serialization_read_int(tc, reader);
-    repr_data->elem_type = MVM_serialization_read_ref(tc, reader);
-    repr_data->elem_kind = MVM_serialization_read_int(tc, reader);
+    if (row_elem_kind < MVM_CARRAY_ELEM_KIND_NUMERIC || row_elem_kind > MVM_CARRAY_ELEM_KIND_CPPSTRUCT)
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: CArray's element kind out of range (%"PRId64").", row_elem_kind);
+    if (row_elem_kind == MVM_CARRAY_ELEM_KIND_NUMERIC
+            ? (row_elem_size != 1 && row_elem_size != 2 && row_elem_size != 4 && row_elem_size != 8)
+            : row_elem_size != (MVMint64)sizeof(void *))
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: CArray's element size out of range (%"PRId64" bytes).", row_elem_size);
+    if (!row_elem_type)
+        MVM_exception_throw_adhoc(tc, "Serialization error: CArray has no element type.");
 
+    repr_data = (MVMCArrayREPRData *)MVM_malloc(sizeof(MVMCArrayREPRData));
+    repr_data->elem_size = (MVMint32)row_elem_size;
+    repr_data->elem_kind = (MVMint32)row_elem_kind;
+    MVM_ASSIGN_REF(tc, &(st->header), repr_data->elem_type, row_elem_type);
+    /* A numeric element's width was taken from its type (OB39, P1). */
+    if (row_elem_kind == MVM_CARRAY_ELEM_KIND_NUMERIC)
+        MVM_6model_note_type_used(STABLE(row_elem_type));
     st->REPR_data = repr_data;
 }
 

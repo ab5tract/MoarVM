@@ -467,25 +467,39 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
     MVMint64 num_dims;
 
     num_dims = MVM_serialization_read_int(tc, reader);
+    if (num_dims < 0)
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: MultiDimArray's number of dimensions out of range (%"PRId64").", num_dims);
 
     if (num_dims > 0) {
-        MVMMultiDimArrayREPRData *repr_data = (MVMMultiDimArrayREPRData *)MVM_malloc(sizeof(MVMMultiDimArrayREPRData));
+        /* Everything that can throw is done into a block on the stack;
+         * only then is the REPR data allocated and installed (OB48, P4). */
+        MVMMultiDimArrayREPRData  new_repr_data;
+        MVMMultiDimArrayREPRData *repr_data;
         MVMObject *type;
 
-        repr_data->num_dimensions = num_dims;
+        memset(&new_repr_data, 0, sizeof(MVMMultiDimArrayREPRData));
+        new_repr_data.num_dimensions = num_dims;
         type = MVM_serialization_read_ref(tc, reader);
-        MVM_ASSIGN_REF(tc, &(st->header), repr_data->elem_type, type);
-
         if (type) {
             MVM_serialization_force_stable(tc, reader, STABLE(type));
-            spec_to_repr_data(tc, repr_data, REPR(type)->get_storage_spec(tc, STABLE(type)));
+            spec_to_repr_data(tc, &new_repr_data, REPR(type)->get_storage_spec(tc, STABLE(type)));
         }
         else {
-            repr_data->slot_type = MVM_ARRAY_OBJ;
-            repr_data->elem_size = sizeof(MVMObject *);
+            new_repr_data.slot_type = MVM_ARRAY_OBJ;
+            new_repr_data.elem_size = sizeof(MVMObject *);
         }
 
+        repr_data = (MVMMultiDimArrayREPRData *)MVM_malloc(sizeof(MVMMultiDimArrayREPRData));
+        *repr_data = new_repr_data;
+        repr_data->elem_type = NULL;
         st->REPR_data = repr_data;
+        if (type) {
+            MVM_ASSIGN_REF(tc, &(st->header), repr_data->elem_type, type);
+            /* The slot kind was taken from the type's spec (OB39, P1). */
+            if (repr_data->slot_type != MVM_ARRAY_OBJ)
+                MVM_6model_note_type_used(STABLE(type));
+        }
     }
 }
 

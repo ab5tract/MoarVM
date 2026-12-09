@@ -44,10 +44,31 @@ static void serialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializ
 
 /* Deserializes REPR data. */
 static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {
-    MVMNativeRefREPRData *repr_data = MVM_malloc(sizeof(MVMNativeRefREPRData));
-    repr_data->primitive_type = MVM_serialization_read_int(tc, reader);
-    repr_data->ref_kind       = MVM_serialization_read_int(tc, reader);
-    repr_data->is_unsigned    = MVM_serialization_read_int(tc, reader);
+    /* Read into locals and checked before anything is allocated (OB48,
+     * P4). Three zeros is what the writer writes for a type with no REPR
+     * data: nothing is installed. */
+    MVMint64 row_primitive_type = MVM_serialization_read_int(tc, reader);
+    MVMint64 row_ref_kind       = MVM_serialization_read_int(tc, reader);
+    MVMint64 row_is_unsigned    = MVM_serialization_read_int(tc, reader);
+    MVMNativeRefREPRData *repr_data;
+
+    if (row_primitive_type == 0 && row_ref_kind == 0 && row_is_unsigned == 0)
+        return;
+    if (row_primitive_type != MVM_STORAGE_SPEC_BP_INT && row_primitive_type != MVM_STORAGE_SPEC_BP_NUM
+            && row_primitive_type != MVM_STORAGE_SPEC_BP_STR && row_primitive_type != MVM_STORAGE_SPEC_BP_UINT64)
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: NativeRef's primitive type out of range (%"PRId64").", row_primitive_type);
+    if (row_ref_kind < MVM_NATIVEREF_LEX || row_ref_kind > MVM_NATIVEREF_MULTIDIM)
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: NativeRef's reference kind out of range (%"PRId64").", row_ref_kind);
+    if (row_is_unsigned != 0 && row_is_unsigned != 1)
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: NativeRef's unsigned flag out of range (%"PRId64").", row_is_unsigned);
+
+    repr_data = MVM_malloc(sizeof(MVMNativeRefREPRData));
+    repr_data->primitive_type = (MVMuint16)row_primitive_type;
+    repr_data->ref_kind       = (MVMuint16)row_ref_kind;
+    repr_data->is_unsigned    = (MVMuint16)row_is_unsigned;
     st->REPR_data = repr_data;
 }
 

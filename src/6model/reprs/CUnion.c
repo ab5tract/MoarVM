@@ -825,50 +825,8 @@ static void serialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializ
 
 /* Deserializes the REPR data. */
 static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {
-    MVMCUnionREPRData *repr_data = (MVMCUnionREPRData *) MVM_malloc(sizeof(MVMCUnionREPRData));
-    MVMint32 i, num_classes, num_slots;
-
-    repr_data->struct_size = MVM_serialization_read_int(tc, reader);
-    repr_data->struct_align = MVM_serialization_read_int(tc, reader);
-    repr_data->num_attributes = MVM_serialization_read_int(tc, reader);
-    repr_data->num_child_objs = MVM_serialization_read_int(tc, reader);
-
-    repr_data->attribute_locations = (MVMint32 *)MVM_malloc(sizeof(MVMint32) * repr_data->num_attributes);
-    repr_data->struct_offsets      = (MVMint32 *)MVM_malloc(sizeof(MVMint32) * repr_data->num_attributes);
-    repr_data->flattened_stables   = (MVMSTable **)MVM_malloc(repr_data->num_attributes * sizeof(MVMSTable *));
-    repr_data->member_types        = (MVMObject **)MVM_malloc(repr_data->num_attributes * sizeof(MVMObject *));
-
-    for(i = 0; i < repr_data->num_attributes; i++) {
-        repr_data->attribute_locations[i] = MVM_serialization_read_int(tc, reader);
-        repr_data->struct_offsets[i] = MVM_serialization_read_int(tc, reader);
-
-        if(MVM_serialization_read_int(tc, reader)){
-            MVM_ASSIGN_REF(tc, &(st->header), repr_data->flattened_stables[i], MVM_serialization_read_stable_ref(tc, reader));
-        }
-        else {
-            repr_data->flattened_stables[i] = NULL;
-        }
-
-        repr_data->member_types[i] = MVM_serialization_read_ref(tc, reader);
-    }
-
-    num_classes = MVM_serialization_read_int(tc, reader);
-    repr_data->name_to_index_mapping = (MVMCUnionNameMap *)MVM_malloc(sizeof(MVMCUnionNameMap) * (1 + num_classes));
-    for(i = 0; i < num_classes; i++){
-        repr_data->name_to_index_mapping[i].class_key = MVM_serialization_read_ref(tc, reader);
-        repr_data->name_to_index_mapping[i].name_map = MVM_serialization_read_ref(tc, reader);
-    }
-    repr_data->name_to_index_mapping[i].class_key = NULL;
-    repr_data->name_to_index_mapping[i].name_map = NULL;
-
-    num_slots = MVM_serialization_read_int(tc, reader);
-    repr_data->initialize_slots = (MVMint32 *)MVM_malloc(sizeof(MVMint32) * (1 + num_slots));
-    for(i = 0; i < num_slots; i++){
-        repr_data->initialize_slots[i] = MVM_serialization_read_int(tc, reader);
-    }
-    repr_data->initialize_slots[i] = -1;
-
-    st->REPR_data = repr_data;
+    MVM_nativecall_deserialize_struct_repr_data(tc, st, reader, "CUnion",
+        sizeof(MVMCUnionREPRData), 0);
 }
 
 static void deserialize_stable_size(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {

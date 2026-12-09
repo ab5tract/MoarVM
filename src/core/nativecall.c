@@ -602,6 +602,227 @@ static void free_unbuilt_body(MVMNativeCallBody *body) {
     body->entry_point = NULL;
 }
 
+/* The struct size a member type has, for an inlined struct-kind member;
+ * -1 for a type that is no struct type or is not composed. */
+static MVMint64 struct_size_of_type(MVMSTable *st) {
+    if ((st->REPR->ID == MVM_REPR_ID_MVMCStruct || st->REPR->ID == MVM_REPR_ID_MVMCPPStruct
+            || st->REPR->ID == MVM_REPR_ID_MVMCUnion) && st->REPR_data)
+        /* The three REPR data share their layout up to initialize_slots. */
+        return ((MVMCStructREPRData *)st->REPR_data)->struct_size;
+    return -1;
+}
+
+/* Reads the row of a CStruct, CPPStruct or CUnion (OB48, OB55, OB59, P4),
+ * on P6opaque's model: a first pass makes every read and every call that
+ * can throw and checks every number as the 64-bit value read, allocating
+ * nothing; then the read position is put back and a second pass allocates,
+ * reads the same bytes into the blocks with barriers, and installs. The
+ * three REPR data share their layout up to initialize_slots, so they are
+ * filled through MVMCStructREPRData; repr_data_size is the REPR's own
+ * (CUnion's has no inlined_array_dimensions). In CStruct and CPPStruct the
+ * offsets do not go down (offsets_ordered). */
+void MVM_nativecall_deserialize_struct_repr_data(MVMThreadContext *tc, MVMSTable *st,
+        MVMSerializationReader *reader, const char *repr_name, size_t repr_data_size,
+        MVMint32 offsets_ordered) {
+    const MVMint32 row_start = *(reader->cur_read_offset);
+    MVMint64 row_struct_size, row_struct_align, row_num_attributes, row_num_child_objs;
+    MVMint64 row_num_classes, row_num_slots, row_index, next_child_slot, previous_offset;
+    MVMint64 *row_has_stable;
+    MVMCStructREPRData *repr_data;
+    MVMint32 i;
+
+    /* First pass. */
+    row_struct_size = MVM_serialization_read_int(tc, reader);
+    if (row_struct_size < 0 || row_struct_size > 2147483647)
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: %s's struct size out of range (%"PRId64" bytes).", repr_name, row_struct_size);
+    row_struct_align = MVM_serialization_read_int(tc, reader);
+    row_num_attributes = MVM_serialization_read_int(tc, reader);
+    if (row_num_attributes < 0 || row_num_attributes > 134217727)
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: %s's number of attributes out of range (%"PRId64").", repr_name, row_num_attributes);
+    if (row_struct_align < 0 || row_struct_align > 2147483647 || (row_struct_align == 0 && row_num_attributes > 0))
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: %s's struct alignment out of range (%"PRId64").", repr_name, row_struct_align);
+    row_num_child_objs = MVM_serialization_read_int(tc, reader);
+    if (row_num_child_objs < 0 || row_num_child_objs > row_num_attributes)
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: %s's number of child objects out of range (%"PRId64").", repr_name, row_num_child_objs);
+
+    /* Whether each attribute has an STable, for the initialize slots. The
+     * count is bounded by the reads: a row too short for it throws in the
+     * loop below. It is freed before every throw that follows. */
+    next_child_slot = 0;
+    previous_offset = 0;
+    row_has_stable = NULL;
+    for (row_index = 0; row_index < row_num_attributes; row_index++) {
+        MVMint64 location = MVM_serialization_read_int(tc, reader);
+        MVMint64 offset   = MVM_serialization_read_int(tc, reader);
+        MVMint64 has_stable = MVM_serialization_read_int(tc, reader);
+        MVMint64 kind     = location & MVM_CSTRUCT_ATTR_MASK;
+        MVMint64 inlined  = location & MVM_CSTRUCT_ATTR_INLINED;
+        MVMint64 width    = 0;
+        MVMSTable *flattened_st = NULL;
+        MVMObject *member_type;
+        const char *refusal = NULL;
+        MVMint64 refusal_number = 0;
+
+        if (has_stable)
+            flattened_st = MVM_serialization_read_stable_ref(tc, reader);
+        member_type = MVM_serialization_read_ref(tc, reader);
+
+        if (kind == 7) {
+            refusal = "Serialization error: %s's attribute %"PRId64" has an unknown kind (%"PRId64").";
+            refusal_number = kind;
+        }
+        else if (inlined && (kind == MVM_CSTRUCT_ATTR_IN_STRUCT || kind == MVM_CSTRUCT_ATTR_CPTR
+                || kind == MVM_CSTRUCT_ATTR_STRING)) {
+            refusal = "Serialization error: %s's attribute %"PRId64" is marked inlined with a kind that cannot be (%"PRId64").";
+            refusal_number = kind;
+        }
+        else if (kind == MVM_CSTRUCT_ATTR_IN_STRUCT) {
+            MVMint64 bits = location >> MVM_CSTRUCT_ATTR_SHIFT;
+            if (!flattened_st) {
+                refusal = "Serialization error: %s's attribute %"PRId64" is a flattened number without a storage type.";
+            }
+            else if ((bits != 8 && bits != 16 && bits != 32 && bits != 64)
+                    || (MVMint64)flattened_st->REPR->get_storage_spec(tc, flattened_st)->bits != bits) {
+                refusal = "Serialization error: %s's attribute %"PRId64" has a width that is not its type's (%"PRId64" bits).";
+                refusal_number = bits;
+            }
+            width = bits / 8;
+        }
+        else {
+            MVMint64 child_slot = location >> MVM_CSTRUCT_ATTR_SHIFT;
+            if (child_slot != next_child_slot) {
+                MVM_free(row_has_stable);
+                MVM_exception_throw_adhoc(tc,
+                    "Serialization error: %s's attribute %"PRId64" has child object slot %"PRId64" where slot %"PRId64" is expected.",
+                    repr_name, row_index, child_slot, next_child_slot);
+            }
+            next_child_slot++;
+            if (!inlined || kind == MVM_CSTRUCT_ATTR_CARRAY) {
+                /* A pointer; an inlined array's room is bounded by the next
+                 * offset (P7), so it has no width here. */
+                width = inlined ? 0 : (MVMint64)sizeof(void *);
+            }
+            else {
+                MVMint64 member_size = -1;
+                if (member_type && IS_CONCRETE(member_type) == 0) {
+                    MVM_serialization_force_stable(tc, reader, STABLE(member_type));
+                    member_size = struct_size_of_type(STABLE(member_type));
+                }
+                if (member_size < 0)
+                    refusal = "Serialization error: %s's attribute %"PRId64" inlines a type that is not composed.";
+                width = member_size;
+            }
+        }
+        if (!refusal && (offset < 0 || offset > row_struct_size || offset + width > row_struct_size)) {
+            MVM_free(row_has_stable);
+            MVM_exception_throw_adhoc(tc,
+                "Serialization error: %s's attribute %"PRId64" lies outside the struct (offset %"PRId64", struct size %"PRId64").",
+                repr_name, row_index, offset, row_struct_size);
+        }
+        if (!refusal && offsets_ordered && offset < previous_offset) {
+            MVM_free(row_has_stable);
+            MVM_exception_throw_adhoc(tc,
+                "Serialization error: %s's attribute %"PRId64" lies before the attribute before it (offset %"PRId64" after %"PRId64").",
+                repr_name, row_index, offset, previous_offset);
+        }
+        if (refusal) {
+            MVM_free(row_has_stable);
+            MVM_exception_throw_adhoc(tc, refusal, repr_name, row_index, refusal_number);
+        }
+        previous_offset = offset;
+
+        if (!row_has_stable)
+            row_has_stable = MVM_calloc(row_num_attributes, sizeof(MVMint64));
+        row_has_stable[row_index] = flattened_st != NULL;
+    }
+    if (next_child_slot != row_num_child_objs) {
+        MVM_free(row_has_stable);
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: %s's number of child objects (%"PRId64") is not the number its attributes need (%"PRId64").",
+            repr_name, row_num_child_objs, next_child_slot);
+    }
+
+    row_num_classes = MVM_serialization_read_int(tc, reader);
+    if (row_num_classes < 0 || row_num_classes > *(reader->cur_read_end) - (*(reader->cur_read_buffer) + *(reader->cur_read_offset))) {
+        MVM_free(row_has_stable);
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: %s's number of classes out of range (%"PRId64").", repr_name, row_num_classes);
+    }
+    for (row_index = 0; row_index < row_num_classes; row_index++) {
+        MVM_serialization_read_ref(tc, reader);
+        MVM_serialization_read_ref(tc, reader);
+    }
+
+    row_num_slots = MVM_serialization_read_int(tc, reader);
+    if (row_num_slots < 0 || row_num_slots > row_num_attributes) {
+        MVM_free(row_has_stable);
+        MVM_exception_throw_adhoc(tc,
+            "Serialization error: %s's number of initialize slots out of range (%"PRId64").", repr_name, row_num_slots);
+    }
+    for (row_index = 0; row_index < row_num_slots; row_index++) {
+        MVMint64 slot = MVM_serialization_read_int(tc, reader);
+        if (slot < 0 || slot >= row_num_attributes) {
+            MVM_free(row_has_stable);
+            MVM_exception_throw_adhoc(tc,
+                "Serialization error: %s's initialize slot out of range (slot %"PRId64", %"PRId64" attributes).",
+                repr_name, slot, row_num_attributes);
+        }
+        if (!row_has_stable[slot]) {
+            MVM_free(row_has_stable);
+            MVM_exception_throw_adhoc(tc,
+                "Serialization error: %s's initialize slot %"PRId64" is an attribute without a storage type.",
+                repr_name, slot);
+        }
+    }
+    MVM_free(row_has_stable);
+
+    /* Second pass: nothing from here throws. */
+    *(reader->cur_read_offset) = row_start;
+    repr_data = (MVMCStructREPRData *)MVM_calloc(1, repr_data_size);
+    repr_data->struct_size    = (MVMint32)MVM_serialization_read_int(tc, reader);
+    repr_data->struct_align   = (MVMint32)MVM_serialization_read_int(tc, reader);
+    repr_data->num_attributes = (MVMint32)MVM_serialization_read_int(tc, reader);
+    repr_data->num_child_objs = (MVMint32)MVM_serialization_read_int(tc, reader);
+
+    repr_data->attribute_locations = (MVMint32 *)MVM_calloc(row_num_attributes ? row_num_attributes : 1, sizeof(MVMint32));
+    repr_data->struct_offsets      = (MVMint32 *)MVM_calloc(row_num_attributes ? row_num_attributes : 1, sizeof(MVMint32));
+    repr_data->flattened_stables   = (MVMSTable **)MVM_calloc(row_num_attributes ? row_num_attributes : 1, sizeof(MVMSTable *));
+    repr_data->member_types        = (MVMObject **)MVM_calloc(row_num_attributes ? row_num_attributes : 1, sizeof(MVMObject *));
+    for (i = 0; i < repr_data->num_attributes; i++) {
+        repr_data->attribute_locations[i] = (MVMint32)MVM_serialization_read_int(tc, reader);
+        repr_data->struct_offsets[i]      = (MVMint32)MVM_serialization_read_int(tc, reader);
+        if (MVM_serialization_read_int(tc, reader))
+            MVM_ASSIGN_REF(tc, &(st->header), repr_data->flattened_stables[i],
+                MVM_serialization_read_stable_ref(tc, reader));
+        MVM_ASSIGN_REF(tc, &(st->header), repr_data->member_types[i],
+            MVM_serialization_read_ref(tc, reader));
+        /* A native member's width was taken from its type (OB39, P1). */
+        if ((repr_data->attribute_locations[i] & MVM_CSTRUCT_ATTR_MASK) == MVM_CSTRUCT_ATTR_IN_STRUCT)
+            MVM_6model_note_type_used(repr_data->flattened_stables[i]);
+    }
+
+    MVM_serialization_read_int(tc, reader);
+    repr_data->name_to_index_mapping = (MVMCStructNameMap *)MVM_calloc(1 + row_num_classes, sizeof(MVMCStructNameMap));
+    for (i = 0; i < row_num_classes; i++) {
+        MVM_ASSIGN_REF(tc, &(st->header), repr_data->name_to_index_mapping[i].class_key,
+            MVM_serialization_read_ref(tc, reader));
+        MVM_ASSIGN_REF(tc, &(st->header), repr_data->name_to_index_mapping[i].name_map,
+            MVM_serialization_read_ref(tc, reader));
+    }
+
+    MVM_serialization_read_int(tc, reader);
+    repr_data->initialize_slots = (MVMint32 *)MVM_malloc(sizeof(MVMint32) * (1 + row_num_slots));
+    for (i = 0; i < row_num_slots; i++)
+        repr_data->initialize_slots[i] = (MVMint32)MVM_serialization_read_int(tc, reader);
+    repr_data->initialize_slots[i] = -1;
+
+    st->REPR_data = repr_data;
+}
+
 /* Builds up a native call site out of the supplied arguments. A body that is
  * built is never built again (OB57, Q4 (a)); a body with data and no handle
  * is freed and built. Everything that can throw is done before anything is
