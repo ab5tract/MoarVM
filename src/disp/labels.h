@@ -49,6 +49,7 @@ static const void * const LABELS[] = {
         &&MVMDispOpcodeResultValueStr,
         &&MVMDispOpcodeResultValueInt,
         &&MVMDispOpcodeResultValueNum,
+        &&MVMDispOpcodeResultValueUint,
         &&MVMDispOpcodeBindFailureToResumption,
         &&MVMDispOpcodeBindCompletionToResumption,
         &&MVMDispOpcodeUseArgsTail,

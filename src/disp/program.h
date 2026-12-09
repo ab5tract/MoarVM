@@ -476,6 +476,8 @@ typedef enum {
     MVMDispOpcodeResultValueInt,
     /* Set a num result outcome from a temporary. */
     MVMDispOpcodeResultValueNum,
+    /* Set an unsigned integer result outcome from a temporary. */
+    MVMDispOpcodeResultValueUint,
     /* For call outcomes, push a callstack entry used to indicate that
      * a bind failure should be mapped to a resumption. */
     MVMDispOpcodeBindFailureToResumption,

@@ -421,6 +421,10 @@ static void dump_program(MVMThreadContext *tc, MVMDispProgram *dp) {
                 fprintf(stderr, "    Set result num value from temporary %d\n",
                         op->res_value.temp);
                 break;
+            case MVMDispOpcodeResultValueUint:
+                fprintf(stderr, "    Set result unsigned integer value from temporary %d\n",
+                        op->res_value.temp);
+                break;
 
             /* Opcodes that handle invocation results. */
             case MVMDispOpcodeBindFailureToResumption:
@@ -2992,6 +2996,9 @@ static void process_recording(MVMThreadContext *tc, MVMCallStackDispatchRecord *
                 case MVM_reg_num64:
                     op.code = MVMDispOpcodeResultValueNum;
                     break;
+                case MVM_reg_uint64:
+                    op.code = MVMDispOpcodeResultValueUint;
+                    break;
                 case MVM_reg_str:
                     op.code = MVMDispOpcodeResultValueStr;
                     break;
@@ -3143,6 +3150,9 @@ MVMuint32 MVM_disp_program_record_end(MVMThreadContext *tc, MVMCallStackDispatch
                     break;
                 case MVM_reg_num64:
                     MVM_args_set_dispatch_result_num(tc, caller, record->outcome.result_value.n64);
+                    break;
+                case MVM_reg_uint64:
+                    MVM_args_set_dispatch_result_uint(tc, caller, record->outcome.result_value.u64);
                     break;
                 case MVM_reg_str:
                     MVM_args_set_dispatch_result_str(tc, caller, record->outcome.result_value.s);
@@ -3530,6 +3540,15 @@ MVMint64 MVM_disp_program_run(MVMThreadContext *tc, MVMDispProgram *dp,
                         bytecode_offset, dp_index);
                 goto accept;
             }
+            OP(MVMDispOpcodeResultValueUint): {
+                MVM_args_set_dispatch_result_uint(tc, tc->cur_frame,
+                        record->temps[op.res_value.temp].u64);
+                MVM_callstack_unwind_dispatch_run(tc);
+                if (spesh_cid)
+                    MVM_spesh_log_dispatch_resolution_for_correlation_id(tc, spesh_cid,
+                        bytecode_offset, dp_index);
+                goto accept;
+            }
 
             /* Bind control to resumption callstack record. */
             OP(MVMDispOpcodeBindFailureToResumption):
@@ -3870,6 +3889,7 @@ const char *MVM_disp_opcode_to_name(MVMDispProgramOpcode op) {
         case MVMDispOpcodeResultValueStr: return "MVMDispOpcodeResultValueStr";
         case MVMDispOpcodeResultValueInt: return "MVMDispOpcodeResultValueInt";
         case MVMDispOpcodeResultValueNum: return "MVMDispOpcodeResultValueNum";
+        case MVMDispOpcodeResultValueUint: return "MVMDispOpcodeResultValueUint";
         case MVMDispOpcodeBindFailureToResumption: return "MVMDispOpcodeBindFailureToResumption";
         case MVMDispOpcodeBindCompletionToResumption: return "MVMDispOpcodeBindCompletionToResumption";
         case MVMDispOpcodeUseArgsTail: return "MVMDispOpcodeUseArgsTail";

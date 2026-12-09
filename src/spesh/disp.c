@@ -575,6 +575,7 @@ static int translate_dispatch_program(MVMThreadContext *tc, MVMSpeshGraph *g,
             case MVMDispOpcodeResultValueStr:
             case MVMDispOpcodeResultValueInt:
             case MVMDispOpcodeResultValueNum:
+            case MVMDispOpcodeResultValueUint:
             case MVMDispOpcodeUseArgsTail:
             case MVMDispOpcodeCopyArgsTail:
             case MVMDispOpcodeResultBytecode:
@@ -1132,6 +1133,41 @@ static int translate_dispatch_program(MVMThreadContext *tc, MVMSpeshGraph *g,
                         break;
                     default:
                         MVM_oops(tc, "Unexpected dispatch op when translating int result");
+                }
+                break;
+            case MVMDispOpcodeResultValueUint:
+                switch (ins->info->opcode) {
+                    case MVM_OP_dispatch_v:
+                        break;
+                    case MVM_OP_dispatch_o: {
+                        MVMObject *box_type = g->sf->body.cu->body.hll_config->int_box_type;
+                        MVMSpeshOperand type_temp = MVM_spesh_manipulate_get_temp_reg(tc,
+                            g, MVM_reg_obj);
+                        MVM_VECTOR_PUSH(allocated_temps, type_temp);
+                        emit_load_spesh_slot(tc, g, bb, &insert_after, type_temp,
+                            (MVMCollectable *)box_type);
+                        emit_tri_op(tc, g, bb, &insert_after, MVM_OP_box_u, ins->operands[0],
+                            temporaries[op->res_value.temp], type_temp);
+                        break;
+                    }
+                    case MVM_OP_dispatch_i:
+                        emit_bi_op(tc, g, bb, &insert_after, MVM_OP_set, ins->operands[0],
+                            temporaries[op->res_value.temp]);
+                        break;
+                    case MVM_OP_dispatch_u:
+                        emit_bi_op(tc, g, bb, &insert_after, MVM_OP_set, ins->operands[0],
+                            temporaries[op->res_value.temp]);
+                        break;
+                    case MVM_OP_dispatch_n:
+                        emit_bi_op(tc, g, bb, &insert_after, MVM_OP_coerce_un, ins->operands[0],
+                            temporaries[op->res_value.temp]);
+                        break;
+                    case MVM_OP_dispatch_s:
+                        emit_bi_op(tc, g, bb, &insert_after, MVM_OP_coerce_us, ins->operands[0],
+                            temporaries[op->res_value.temp]);
+                        break;
+                    default:
+                        MVM_oops(tc, "Unexpected dispatch op when translating uint result");
                 }
                 break;
             case MVMDispOpcodeUseArgsTail:
