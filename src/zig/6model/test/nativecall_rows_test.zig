@@ -435,7 +435,11 @@ test "a read or a refusal after the first attribute leaves no block behind" {
     // that threw after that (a reference, a forced STable, a read past the
     // row's end) left them allocated. Rows of 8,000 attributes, so that
     // what a throw leaves shows in units of 16 KiB; the refusals that need
-    // the tables (an initialize slot, a dimension) come after the read.
+    // the tables (an initialize slot, a dimension) come after the read. The
+    // initialize-slot refusal's row has 8,000 classes and 8,000 initialize
+    // slots too, so that the name map (16 bytes a class) and the slots (4
+    // bytes a slot) the second pass allocated show if either is not freed
+    // (the review of Task 4's fix wave, m2).
     if (liveAllocatedBytes() == null) return error.SkipZigTest;
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
@@ -451,12 +455,15 @@ test "a read or a refusal after the first attribute leaves no block behind" {
     outside[attribute_count - 1].offset = 64001;
     const pointers = pointerAttributes(&types, attribute_count, false);
     const with_array = pointerAttributes(&types, attribute_count, true);
+    // Every slot names attribute 7998, a pointer without an STable.
+    const slots_without_stable = std.heap.page_allocator.alloc(i64, attribute_count) catch unreachable;
+    @memset(slots_without_stable, 7998);
     const Case = struct { row: StructRow, message: []const u8 };
     const cases = [_]Case{
         .{ .row = .{ .struct_size = 64000, .attributes = unreadable, .num_child_objs = attribute_count }, .message = "Serialization Error: Unimplemented case of read_ref" },
         .{ .row = .{ .struct_size = 64000, .attributes = outside, .num_child_objs = attribute_count }, .message = "Serialization error: CStruct's attribute 7999 lies outside the struct (offset 64001, struct size 64000)." },
         .{ .row = .{ .struct_size = 64000, .attributes = pointers, .num_child_objs = attribute_count, .written_slot_count = 3 }, .message = "Read past end of serialization data buffer" },
-        .{ .row = .{ .struct_size = 64000, .attributes = pointers, .num_child_objs = attribute_count, .initialize_slots = &.{7998} }, .message = "Serialization error: CStruct's initialize slot 7998 is an attribute without a storage type." },
+        .{ .row = .{ .struct_size = 64000, .attributes = pointers, .num_child_objs = attribute_count, .class_count = attribute_count, .class_key = types.key, .initialize_slots = slots_without_stable }, .message = "Serialization error: CStruct's initialize slot 7998 is an attribute without a storage type." },
         .{ .row = .{ .struct_size = 64000, .attributes = with_array, .num_child_objs = attribute_count, .tail = &.{9} }, .message = "Serialization error: CStruct's attribute 7999 has an inlined array dimension out of range (9)." },
     };
     for (cases, 0..) |case, case_index| {
