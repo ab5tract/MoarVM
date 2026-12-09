@@ -11,7 +11,7 @@
 //! effect of one entry on a program. These tests hold what a program does
 //! not show: entries one inside the other, two of them of one reader, the
 //! lookup entry a demand of an STable clears, and a reader that a failed
-//! deserialization has freed.
+//! deserialization has freed, and when the reader's own block is freed.
 const std = @import("std");
 const moar = @import("moar");
 const c = moar.c;
@@ -55,6 +55,17 @@ fn newReader() *c.MVMSerializationReader {
     return reader;
 }
 
+/// How many times `block` is in the instance's list of blocks to free at
+/// the next safe point (`MVM_free_at_safepoint`).
+fn queuedForSafepoint(instance: *c.MVMInstance, block: *const anyopaque) usize {
+    var count: usize = 0;
+    var cur: ?*c.MVMAllocSafepointFreeListEntry = instance.free_at_safepoint;
+    while (cur) |list_entry| : (cur = list_entry.next) {
+        if (list_entry.to_free == block) count += 1;
+    }
+    return count;
+}
+
 test "entries one inside the other: the readers are removed once each, the rest is put back" {
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
@@ -81,6 +92,9 @@ test "entries one inside the other: the readers are removed once each, the rest 
 
     const allocate_in_gen2_before = tc.allocate_in_gen2;
     const num_locks_before = tc.num_locks;
+    // What the boot queued for the next safe point is freed first, so that
+    // the bytes below count only the readers.
+    c.MVM_alloc_safepoint(tc);
     const live_bytes_before_readers = opaque_test.liveAllocatedBytes();
     const reader_of_a = newReader();
     const reader_of_b = newReader();
@@ -123,9 +137,15 @@ test "entries one inside the other: the readers are removed once each, the rest 
     try expectEqual([_]c.MVMuint32{ 11, 12, 13, 14 }, lookup_of_a);
     try expectEqual([_]c.MVMuint32{ 21, 22 }, lookup_of_b);
     // Both readers are off their contexts and freed, with their work
-    // lists (A's once: the inner entry removed it, the outer found it gone).
+    // lists (A's once: the inner entry removed it and cleared it in the
+    // outer entry, which then had none). The readers themselves wait for
+    // the next safe point.
     try expect(body_of_a.sr == null);
     try expect(body_of_b.sr == null);
+    try expect(load_of_a.reader == null);
+    try expectEqual(@as(usize, 1), queuedForSafepoint(instance, reader_of_a));
+    try expectEqual(@as(usize, 1), queuedForSafepoint(instance, reader_of_b));
+    c.MVM_alloc_safepoint(tc);
     if (live_bytes_before_readers) |before| {
         try expectEqual(before, opaque_test.liveAllocatedBytes().?);
     }
@@ -184,6 +204,54 @@ test "a reader that a failed deserialization took off its context is not touched
     // The reader as the entry left it.
     try expectEqual(@as(c.AO_t, 1), reader.working);
     try expect(reader.current_object == sc_mutex);
+}
+
+// OB143 (traces llm/bench/cfix-open-bugs.md): another thread's lookup
+// (`sc_working` in src/6model/sc.c) loads the context's reader and then its
+// working count without the mutex. A reader removed between the two loads
+// must still be a reader's block at the second; it is freed at the next
+// collection, which that thread cannot be inside of between the loads.
+test "a removed reader is freed at the next collection, the blocks it owns at once" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    // What the boot queued for a safe point is freed first.
+    c.MVM_alloc_safepoint(tc);
+    const live_bytes_before_reader = opaque_test.liveAllocatedBytes();
+
+    var sc_body = std.mem.zeroes(c.MVMSerializationContextBody);
+    const reader = newReader();
+    sc_body.sr = reader;
+    // The entries hold no mutex: the context has none here.
+    var load: c.MVMSerializationReaderEntry = undefined;
+    enterReader(tc, &load, &sc_body, reader, false);
+    reader.working = 1;
+    var demand: c.MVMSerializationReaderEntry = undefined;
+    enterReader(tc, &demand, &sc_body, reader, false);
+    reader.working = 2;
+
+    c.MVM_serialization_unwind_reader_entries(tc);
+
+    try expect(tc.serialization_reader_entries == null);
+    try expect(sc_body.sr == null);
+    // The outer entry no longer names the reader.
+    try expect(load.reader == null);
+    // The reader waits for the next safe point, once; its work lists do
+    // not. What a lookup that loaded the reader before it was removed reads
+    // is still the reader's.
+    try expectEqual(@as(usize, 1), queuedForSafepoint(instance, reader));
+    try expectEqual(@as(usize, 0), queuedForSafepoint(instance, reader.wl_objects.indexes));
+    try expectEqual(@as(c.AO_t, 2), reader.working);
+    if (live_bytes_before_reader) |before| {
+        try expect(opaque_test.liveAllocatedBytes().? > before);
+    }
+
+    // The collection frees it. (Its bytes are not compared: a collection
+    // allocates and frees blocks of its own; the test above compares them
+    // across MVM_alloc_safepoint alone.)
+    c.MVM_gc_enter_from_allocator(tc);
+    try expectEqual(@as(usize, 0), queuedForSafepoint(instance, reader));
 }
 
 test "without an entry the unwinder changes nothing" {

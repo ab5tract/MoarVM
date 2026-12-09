@@ -1500,8 +1500,27 @@ static MVMnum64 read_double(const char *buffer, size_t offset) {
 }
 
 /* Frees a reader and the blocks it owns. The caller has taken it off its
- * serialization context. */
-static void free_reader(MVMSerializationReader *reader) {
+ * serialization context.
+ *
+ * The reader itself is freed at the next safe point, not now: sc_working
+ * (sc.c) loads a context's reader and then the reader's working count
+ * without the context's mutex, from the lookups on any thread and from the
+ * specialiser's, and may have loaded the reader just before it was taken
+ * off. A thread cannot reach a safe point between the two loads, so the
+ * block is still the reader's when it reads the count. The blocks the
+ * reader owns are freed now: only an entry into the reader reads them,
+ * under the context's mutex (a demand) or on the thread of the load.
+ *
+ * The entries of this thread further out that have the same reader forget
+ * it, so that the unwinder never compares a later reader of the context
+ * with this one's address: between fail_deserialize and the unwinder the
+ * exception allocates, a safe point may free the block, and another
+ * reader may be given it. */
+static void free_reader(MVMThreadContext *tc, MVMSerializationReader *reader) {
+    MVMSerializationReaderEntry *entry;
+    for (entry = tc->serialization_reader_entries; entry; entry = entry->outer_entry)
+        if (entry->reader == reader)
+            entry->reader = NULL;
     if (reader->data_needs_free && reader->data)
         MVM_free(reader->data);
     if (reader->contexts)
@@ -1510,7 +1529,7 @@ static void free_reader(MVMSerializationReader *reader) {
         MVM_free(reader->root.dependent_scs);
     MVM_free(reader->wl_objects.indexes);
     MVM_free(reader->wl_stables.indexes);
-    MVM_free(reader);
+    MVM_free_at_safepoint(tc, reader);
 }
 
 /* If deserialization should fail, cleans up before throwing an exception:
@@ -1528,7 +1547,7 @@ MVM_NO_RETURN static void fail_deserialize(MVMThreadContext *tc, char **waste, M
     va_list args;
     if (reader->root.sc)
         reader->root.sc->body->sr = NULL;
-    free_reader(reader);
+    free_reader(tc, reader);
     va_start(args, messageFormat);
     MVM_exception_throw_adhoc_free_va(tc, waste, messageFormat, args);
     va_end(args);
@@ -3235,9 +3254,10 @@ static void leave_reader(MVMThreadContext *tc, MVMSerializationReaderEntry *entr
  * context throw (MVM_serialization_demand_object and the others). What the
  * reader had stubbed or begun to read stays in the context's slots as it
  * was, as after fail_deserialize. A reader that fail_deserialize or an inner
- * entry has removed already is not the context's any more, and is not
- * looked at (it may be freed): two entries of one reader, a demand inside a
- * load of the same context, remove it once.
+ * entry has removed already is not looked at: free_reader cleared it in the
+ * entries further out (two entries of one reader, a demand inside a load of
+ * the same context, remove it once), and a context whose reader is gone
+ * has a null one or another one.
  *
  * The entry of MVM_serialization_deserialize holds no mutex: a demand of
  * the same context that another thread makes while the load runs would
@@ -3256,7 +3276,7 @@ void MVM_serialization_unwind_reader_entries(MVMThreadContext *tc) {
                 = entry->cleared_param_intern_st_value;
         if (sc_body->sr && sc_body->sr == entry->reader) {
             sc_body->sr = NULL;
-            free_reader(entry->reader);
+            free_reader(tc, entry->reader);
         }
         if (entry->holds_sc_mutex)
             MVM_reentrantmutex_unlock(tc, (MVMReentrantMutex *)sc_body->mutex);

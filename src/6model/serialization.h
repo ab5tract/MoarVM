@@ -148,7 +148,8 @@ struct MVMSerializationReaderEntry {
     /* The body of the serialization context (it does not move), and the
      * reader the context had when the entry began. A failed deserialization
      * frees the reader and takes it off the context, and so does an
-     * exception that leaves the entry. */
+     * exception that leaves the entry; then the entries still open that
+     * have this reader are set to NULL. */
     MVMSerializationContextBody *sc_body;
     MVMSerializationReader      *reader;
 
