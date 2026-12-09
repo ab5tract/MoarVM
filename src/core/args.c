@@ -790,7 +790,7 @@ void MVM_args_set_result_uint(MVMThreadContext *tc, MVMuint64 result, MVMint32 f
             case MVM_RETURN_VOID:
                 if (tc->cur_frame->static_info->body.has_exit_handler)
                     save_for_exit_handler(tc,
-                        MVM_repr_box_int(tc, MVM_hll_current(tc)->int_box_type, result));
+                        MVM_repr_box_uint(tc, MVM_hll_current(tc)->int_box_type, result));
                 break;
             case MVM_RETURN_INT:
                 target->return_value->i64 = result;
@@ -804,7 +804,7 @@ void MVM_args_set_result_uint(MVMThreadContext *tc, MVMuint64 result, MVMint32 f
             case MVM_RETURN_OBJ: {
                 /* dereference target first to avoid GC issue */
                 MVMRegister *return_value = (frameless ? tc->cur_frame : tc->cur_frame->caller)->return_value;
-                autobox_int(tc, target, result, return_value->o);
+                autobox_uint(tc, target, result, return_value->o);
                 break;
             }
             case MVM_RETURN_ALLOMORPH:
@@ -855,7 +855,7 @@ void MVM_args_set_dispatch_result_uint(MVMThreadContext *tc, MVMFrame *target, M
             break;
         case MVM_RETURN_OBJ: {
             MVMRegister *return_value = target->return_value; /* dereference target first to avoid GC issue */
-            autobox_int(tc, target, result, return_value->o);
+            autobox_uint(tc, target, result, return_value->o);
             break;
         }
         default:
