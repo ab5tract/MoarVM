@@ -1496,27 +1496,36 @@ static MVMnum64 read_double(const char *buffer, size_t offset) {
     return value;
 }
 
-/* If deserialization should fail, cleans up before throwing an exception.
- * The count of allocations in the second generation is not touched here: the
- * entries into the reader that the exception ends put back the count each of
- * them found (MVM_serialization_unwind_reader_entries), however many of them
- * there are and whether or not the one that fails had raised it yet. */
-MVM_NO_RETURN static void fail_deserialize(MVMThreadContext *tc, char **waste, MVMSerializationReader *reader,
-                             const char *messageFormat, ...) MVM_NO_RETURN_ATTRIBUTE MVM_FORMAT(printf, 4, 5);
-MVM_NO_RETURN static void fail_deserialize(MVMThreadContext *tc, char **waste, MVMSerializationReader *reader,
-        const char *messageFormat, ...) {
-    va_list args;
+/* Frees a reader and the blocks it owns. The caller has taken it off its
+ * serialization context. */
+static void free_reader(MVMSerializationReader *reader) {
     if (reader->data_needs_free && reader->data)
         MVM_free(reader->data);
     if (reader->contexts)
         MVM_free(reader->contexts);
-    if (reader->root.sc)
-        reader->root.sc->body->sr = NULL;
     if (reader->root.dependent_scs)
         MVM_free(reader->root.dependent_scs);
     MVM_free(reader->wl_objects.indexes);
     MVM_free(reader->wl_stables.indexes);
     MVM_free(reader);
+}
+
+/* If deserialization should fail, cleans up before throwing an exception:
+ * the reader is taken off its context and freed, as every exception that
+ * leaves an entry into the reader does (MVM_serialization_unwind_reader_entries,
+ * which finds the reader gone and leaves it alone). The count of allocations
+ * in the second generation is not touched here: the entries into the reader
+ * that the exception ends put back the count each of them found, however
+ * many of them there are and whether or not the one that fails had raised it
+ * yet. */
+MVM_NO_RETURN static void fail_deserialize(MVMThreadContext *tc, char **waste, MVMSerializationReader *reader,
+                             const char *messageFormat, ...) MVM_NO_RETURN_ATTRIBUTE MVM_FORMAT(printf, 4, 5);
+MVM_NO_RETURN static void fail_deserialize(MVMThreadContext *tc, char **waste, MVMSerializationReader *reader,
+        const char *messageFormat, ...) {
+    va_list args;
+    if (reader->root.sc)
+        reader->root.sc->body->sr = NULL;
+    free_reader(reader);
     va_start(args, messageFormat);
     MVM_exception_throw_adhoc_free_va(tc, waste, messageFormat, args);
     va_end(args);
@@ -3163,17 +3172,14 @@ static MVMObject * install_object_repos(MVMThreadContext *tc, MVMSerializationRe
 }
 
 /* Begins an entry into the reader: notes in the thread context what the
- * entry found, so that an exception can put it back. A demand calls this
- * with the context's mutex held. */
+ * entry found, so that an exception can put back what lives on after the
+ * reader, and which reader to remove. A demand calls this with the context's
+ * mutex held. */
 static void enter_reader(MVMThreadContext *tc, MVMSerializationReaderEntry *entry,
         MVMSerializationContext *sc, MVMSerializationReader *reader, MVMuint8 holds_sc_mutex) {
     entry->sc_body                       = sc->body;
     entry->reader                        = reader;
     entry->saved_allocate_in_gen2        = tc->allocate_in_gen2;
-    entry->saved_working                 = MVM_load(&reader->working);
-    entry->saved_cur_read_buffer         = reader->cur_read_buffer;
-    entry->saved_cur_read_offset         = reader->cur_read_offset;
-    entry->saved_cur_read_end            = reader->cur_read_end;
     entry->cleared_param_intern_st_index = -1;
     entry->holds_sc_mutex                = holds_sc_mutex;
     entry->outer_entry                   = tc->serialization_reader_entries;
@@ -3193,27 +3199,27 @@ static void leave_reader(MVMThreadContext *tc, MVMSerializationReaderEntry *entr
 /* Ends every entry into the reader that the thread is inside of, innermost
  * first, for an exception that abandons the C stack: the exception code
  * calls this before it jumps back to the interpreter. (Entries below a
- * nested runloop are not in the list while that runloop runs.) Each entry
- * gets back what it found: the thread's count of allocations in the second
- * generation, whoever raised it since; the reader's working count and read
- * position, unless a failed deserialization has freed the reader; the lookup
- * entry a demand of an STable cleared; and the context's mutex is released.
- * The reader's current object is cleared: none is being read any more.
+ * nested runloop are not in the list while that runloop runs.) For each
+ * entry the thread's count of allocations in the second generation becomes
+ * what the entry found, whoever raised it since; the lookup entry a demand
+ * of an STable cleared is put back; the entry's reader, if it is still its
+ * context's, is taken off the context and freed, as fail_deserialize does;
+ * and the context's mutex is released, after the reader is gone, so that a
+ * demand waiting for it finds no reader.
  *
- * The working count and the read position are stored as the values the
- * entry found, not counted back. A demand makes its entry with the context's
- * mutex held, and no other demand changes them while it runs. The entry of
- * MVM_serialization_deserialize holds no mutex: a demand of the same context
- * that another thread makes while the load runs can have its increment of
- * the working count, and its read position, overwritten here, and its own
- * decrement then wraps the count. That is part of the reader's lack of a
- * lock during a load, which was there before this function; a demand on
- * another thread during a load is not supported.
+ * So every exception that leaves the reader removes it: a load that throws
+ * is refused whole, whatever threw, and later lookups of empty slots in that
+ * context throw (MVM_serialization_demand_object and the others). What the
+ * reader had stubbed or begun to read stays in the context's slots as it
+ * was, as after fail_deserialize. A reader that fail_deserialize or an inner
+ * entry has removed already is not the context's any more, and is not
+ * looked at (it may be freed): two entries of one reader, a demand inside a
+ * load of the same context, remove it once.
  *
- * What this does not do: a reader that a throw of another function than
- * fail_deserialize's leaves stays with its context and goes on reading at
- * the next demand, and what was being read when the exception came stays as
- * far as it was read. */
+ * The entry of MVM_serialization_deserialize holds no mutex: a demand of
+ * the same context that another thread makes while the load runs would
+ * have its reader freed under it, here as by fail_deserialize. A demand on
+ * another thread during a load is not supported, as before. */
 void MVM_serialization_unwind_reader_entries(MVMThreadContext *tc) {
     while (tc->serialization_reader_entries) {
         MVMSerializationReaderEntry *entry   = tc->serialization_reader_entries;
@@ -3226,12 +3232,8 @@ void MVM_serialization_unwind_reader_entries(MVMThreadContext *tc) {
             sc_body->param_intern_st_lookup[entry->cleared_param_intern_st_index]
                 = entry->cleared_param_intern_st_value;
         if (sc_body->sr && sc_body->sr == entry->reader) {
-            MVMSerializationReader *reader = entry->reader;
-            MVM_store(&reader->working, entry->saved_working);
-            reader->cur_read_buffer = entry->saved_cur_read_buffer;
-            reader->cur_read_offset = entry->saved_cur_read_offset;
-            reader->cur_read_end    = entry->saved_cur_read_end;
-            reader->current_object  = NULL;
+            sc_body->sr = NULL;
+            free_reader(entry->reader);
         }
         if (entry->holds_sc_mutex)
             MVM_reentrantmutex_unlock(tc, (MVMReentrantMutex *)sc_body->mutex);

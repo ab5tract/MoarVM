@@ -51,7 +51,7 @@ fn bodyOf(object: *Object) *anyopaque {
 /// (`-Dmimalloc=false`), whose heap this walks. A test of a throwing path
 /// takes it before the call and when the child exits: a block that the
 /// throw left behind is in the difference.
-fn liveAllocatedBytes() ?usize {
+pub fn liveAllocatedBytes() ?usize {
     if (!@hasDecl(c, "mi_heap_visit_blocks")) return null;
     var live_bytes: usize = 0;
     _ = c.mi_heap_visit_blocks(c.mi_heap_main(), false, &addAreaBytes, &live_bytes);

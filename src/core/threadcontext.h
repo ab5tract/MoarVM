@@ -270,7 +270,8 @@ struct MVMThreadContext {
 
     /* The entries into the serialization reader that this thread is inside
      * of, innermost first. An exception that abandons the C stack puts back
-     * what they changed; see MVM_serialization_unwind_reader_entries. */
+     * what they changed and removes their readers; see
+     * MVM_serialization_unwind_reader_entries. */
     MVMSerializationReaderEntry *serialization_reader_entries;
 
     /* Serialization context write barrier disabled depth (anything non-zero

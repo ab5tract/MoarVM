@@ -137,20 +137,18 @@ struct MVMSerializationReader {
  * and moves the reader's read position; and what it calls can throw. An
  * exception does not return through the C stack, so each entry leaves this
  * record of what it found in the thread context, and the exception code puts
- * it all back (MVM_serialization_unwind_reader_entries). */
+ * back what lives on after the reader and removes the reader
+ * (MVM_serialization_unwind_reader_entries). */
 struct MVMSerializationReaderEntry {
     /* The body of the serialization context (it does not move), and the
      * reader the context had when the entry began. A failed deserialization
-     * frees the reader and takes it off the context. */
+     * frees the reader and takes it off the context, and so does an
+     * exception that leaves the entry. */
     MVMSerializationContextBody *sc_body;
     MVMSerializationReader      *reader;
 
     /* What the entry found. */
     MVMuint32   saved_allocate_in_gen2;
-    AO_t        saved_working;
-    char      **saved_cur_read_buffer;
-    MVMint32   *saved_cur_read_offset;
-    char      **saved_cur_read_end;
 
     /* A demand of an STable clears the STable's entry of the context's
      * param_intern_st_lookup while it reads the parameterization, against
