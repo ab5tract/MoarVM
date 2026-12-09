@@ -2650,7 +2650,15 @@ static MVMint32 repossessed_layout_differs(MVMThreadContext *tc, MVMSTable *st, 
     if (!read_REPR_data)
         return 1;
 
-    switch (st->REPR->ID) {
+    return MVM_serialization_layout_differs(tc, st->REPR->ID, held_REPR_data, read_REPR_data);
+}
+
+/* Whether two REPR data of one REPR give another layout: what a repossessed
+ * STable's row and a second compose of a type are compared by. Both are
+ * present. */
+MVMint32 MVM_serialization_layout_differs(MVMThreadContext *tc, MVMuint32 repr_id,
+        void *held_REPR_data, void *read_REPR_data) {
+    switch (repr_id) {
         case MVM_REPR_ID_P6int: {
             MVMP6intREPRData *held = (MVMP6intREPRData *)held_REPR_data;
             MVMP6intREPRData *read = (MVMP6intREPRData *)read_REPR_data;

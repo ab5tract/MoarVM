@@ -211,27 +211,42 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *repr_info) {
         MVMObject *dims = MVM_repr_at_key_o(tc, info, str_consts->dimensions);
         MVMObject *type = MVM_repr_at_key_o(tc, info, str_consts->type);
         MVMint64 dimensions;
+        MVMMultiDimArrayREPRData new_repr_data;
+        memset(&new_repr_data, 0, sizeof(MVMMultiDimArrayREPRData));
         if (!MVM_is_null(tc, dims)) {
             dimensions = MVM_repr_get_int(tc, dims);
             if (dimensions < 1)
                 MVM_exception_throw_adhoc(tc,
                     "MultiDimArray REPR must be composed with at least 1 dimension");
-            repr_data = MVM_calloc(1, sizeof(MVMMultiDimArrayREPRData));
-            repr_data->num_dimensions = dimensions;
+            new_repr_data.num_dimensions = dimensions;
         }
         else {
             MVM_exception_throw_adhoc(tc,
                 "MultiDimArray REPR must be composed with a number of dimensions");
         }
+        /* Everything that can throw is done into the block on the stack;
+         * nothing is allocated or installed before the last check. */
         if (!MVM_is_null(tc, type)) {
             const MVMStorageSpec *spec = REPR(type)->get_storage_spec(tc, STABLE(type));
-            MVM_ASSIGN_REF(tc, &(st->header), repr_data->elem_type, type);
-            spec_to_repr_data(tc, repr_data, spec);
+            spec_to_repr_data(tc, &new_repr_data, spec);
         }
         else {
-            repr_data->slot_type = MVM_ARRAY_OBJ;
-            repr_data->elem_size = sizeof(MVMObject *);
+            new_repr_data.slot_type = MVM_ARRAY_OBJ;
+            new_repr_data.elem_size = sizeof(MVMObject *);
         }
+        /* A second compose that asks for the layout the type has changes
+         * nothing; one that asks for another is refused (OB58). */
+        if (st->REPR_data) {
+            if (MVM_serialization_layout_differs(tc, MVM_REPR_ID_MultiDimArray, st->REPR_data, &new_repr_data))
+                MVM_exception_throw_adhoc(tc,
+                    "MultiDimArray: Type %s is already composed with another element type or number of dimensions",
+                    MVM_6model_get_stable_debug_name(tc, st));
+            return;
+        }
+        repr_data = MVM_malloc(sizeof(MVMMultiDimArrayREPRData));
+        *repr_data = new_repr_data;
+        if (!MVM_is_null(tc, type))
+            MVM_ASSIGN_REF(tc, &(st->header), repr_data->elem_type, type);
         st->REPR_data = repr_data;
     }
     else {

@@ -122,6 +122,20 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                     MVM_exception_throw_adhoc(tc, "NativeRef: invalid refkind in compose");
                 }
 
+                /* A second compose that asks for the layout the type has
+                 * changes nothing; one that asks for another is refused
+                 * (OB58). */
+                if (st->REPR_data) {
+                    MVMNativeRefREPRData new_repr_data;
+                    new_repr_data.primitive_type = prim;
+                    new_repr_data.ref_kind       = kind;
+                    new_repr_data.is_unsigned    = spec->is_unsigned;
+                    if (MVM_serialization_layout_differs(tc, MVM_REPR_ID_NativeRef, st->REPR_data, &new_repr_data))
+                        MVM_exception_throw_adhoc(tc,
+                            "NativeRef: Type %s is already composed with another referent type or reference kind",
+                            MVM_6model_get_stable_debug_name(tc, st));
+                    return;
+                }
                 repr_data = MVM_malloc(sizeof(MVMNativeRefREPRData));
                 repr_data->primitive_type = prim;
                 repr_data->ref_kind       = kind;

@@ -17,84 +17,89 @@ static MVMObject * type_object_for(MVMThreadContext *tc, MVMObject *HOW) {
     return st->WHAT;
 }
 
-/* Composes the representation. */
+/* Composes the representation. A second compose that asks for the layout
+ * the type has is accepted and changes nothing; one that asks for another
+ * is refused (OB58). Nothing is installed before the last check, and a
+ * refused compose leaves what was there (OB85). */
 static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
     MVMStringConsts str_consts = tc->instance->str_consts;
     MVMObject *info = MVM_repr_at_key_o(tc, info_hash, str_consts.array);
     if (!MVM_is_null(tc, info)) {
-        MVMCArrayREPRData *repr_data = MVM_malloc(sizeof(MVMCArrayREPRData));
+        MVMCArrayREPRData  new_repr_data;
+        MVMCArrayREPRData *repr_data;
         MVMObject *type    = MVM_repr_at_key_o(tc, info, str_consts.type);
         const MVMStorageSpec *ss = REPR(type)->get_storage_spec(tc, STABLE(type));
         MVMint32 type_id   = REPR(type)->ID;
 
-        MVM_ASSIGN_REF(tc, &(st->header), repr_data->elem_type, type);
-        st->REPR_data = repr_data;
-
+        new_repr_data.elem_type = type;
         if (ss->boxed_primitive == MVM_STORAGE_SPEC_BP_INT) {
             if (ss->bits == 8 || ss->bits == 16 || ss->bits == 32 || ss->bits == 64)
-                repr_data->elem_size = ss->bits / 8;
-            else {
-                MVM_free(repr_data);
-                st->REPR_data = NULL;
+                new_repr_data.elem_size = ss->bits / 8;
+            else
                 MVM_exception_throw_adhoc(tc,
                     "CArray representation can only have 8, 16, 32 or 64 bit integer elements");
-            }
-            repr_data->elem_kind = MVM_CARRAY_ELEM_KIND_NUMERIC;
+            new_repr_data.elem_kind = MVM_CARRAY_ELEM_KIND_NUMERIC;
         }
         else if (ss->boxed_primitive == MVM_STORAGE_SPEC_BP_UINT64) {
             if (ss->bits == 8 || ss->bits == 16 || ss->bits == 32 || ss->bits == 64)
-                repr_data->elem_size = ss->bits / 8;
-            else {
-                MVM_free(repr_data);
-                st->REPR_data = NULL;
+                new_repr_data.elem_size = ss->bits / 8;
+            else
                 MVM_exception_throw_adhoc(tc,
                     "CArray representation can only have 8, 16, 32 or 64 bit unsigned integer elements");
-            }
-            repr_data->elem_kind = MVM_CARRAY_ELEM_KIND_NUMERIC;
+            new_repr_data.elem_kind = MVM_CARRAY_ELEM_KIND_NUMERIC;
         }
         else if (ss->boxed_primitive == MVM_STORAGE_SPEC_BP_NUM) {
             if (ss->bits == 32 || ss->bits == 64)
-                repr_data->elem_size = ss->bits / 8;
-            else {
-                MVM_free(repr_data);
-                st->REPR_data = NULL;
+                new_repr_data.elem_size = ss->bits / 8;
+            else
                 MVM_exception_throw_adhoc(tc,
                     "CArray representation can only have 32 or 64 bit floating point elements");
-            }
-            repr_data->elem_kind = MVM_CARRAY_ELEM_KIND_NUMERIC;
+            new_repr_data.elem_kind = MVM_CARRAY_ELEM_KIND_NUMERIC;
         }
         else if (ss->can_box & MVM_STORAGE_SPEC_CAN_BOX_STR) {
-            repr_data->elem_size = sizeof(MVMObject *);
-            repr_data->elem_kind = MVM_CARRAY_ELEM_KIND_STRING;
+            new_repr_data.elem_size = sizeof(MVMObject *);
+            new_repr_data.elem_kind = MVM_CARRAY_ELEM_KIND_STRING;
         }
         else if (type_id == MVM_REPR_ID_MVMCArray) {
-            repr_data->elem_kind = MVM_CARRAY_ELEM_KIND_CARRAY;
-            repr_data->elem_size = sizeof(void *);
+            new_repr_data.elem_kind = MVM_CARRAY_ELEM_KIND_CARRAY;
+            new_repr_data.elem_size = sizeof(void *);
         }
         else if (type_id == MVM_REPR_ID_MVMCStruct) {
-            repr_data->elem_kind = MVM_CARRAY_ELEM_KIND_CSTRUCT;
-            repr_data->elem_size = sizeof(void *);
+            new_repr_data.elem_kind = MVM_CARRAY_ELEM_KIND_CSTRUCT;
+            new_repr_data.elem_size = sizeof(void *);
         }
         else if (type_id == MVM_REPR_ID_MVMCPPStruct) {
-            repr_data->elem_kind = MVM_CARRAY_ELEM_KIND_CPPSTRUCT;
-            repr_data->elem_size = sizeof(void *);
+            new_repr_data.elem_kind = MVM_CARRAY_ELEM_KIND_CPPSTRUCT;
+            new_repr_data.elem_size = sizeof(void *);
         }
         else if (type_id == MVM_REPR_ID_MVMCUnion) {
-            repr_data->elem_kind = MVM_CARRAY_ELEM_KIND_CUNION;
-            repr_data->elem_size = sizeof(void *);
+            new_repr_data.elem_kind = MVM_CARRAY_ELEM_KIND_CUNION;
+            new_repr_data.elem_size = sizeof(void *);
         }
         else if (type_id == MVM_REPR_ID_MVMCPointer) {
-            repr_data->elem_kind = MVM_CARRAY_ELEM_KIND_CPOINTER;
-            repr_data->elem_size = sizeof(void *);
+            new_repr_data.elem_kind = MVM_CARRAY_ELEM_KIND_CPOINTER;
+            new_repr_data.elem_size = sizeof(void *);
         }
         else {
-            MVM_free(repr_data);
-            st->REPR_data = NULL;
             MVM_exception_throw_adhoc(tc,
                 "CArray representation only handles attributes of type:\n"
                 "  (u)int8, (u)int16, (u)int32, (u)int64, (u)long, (u)longlong, num32, num64, (s)size_t, bool, Str\n"
                 "  and types with representation: CArray, CPointer, CStruct, CPPStruct and CUnion");
         }
+
+        if (st->REPR_data) {
+            if (MVM_serialization_layout_differs(tc, MVM_REPR_ID_MVMCArray, st->REPR_data, &new_repr_data))
+                MVM_exception_throw_adhoc(tc,
+                    "CArray: Type %s is already composed with another element type",
+                    MVM_6model_get_stable_debug_name(tc, st));
+            return;
+        }
+
+        repr_data = MVM_malloc(sizeof(MVMCArrayREPRData));
+        repr_data->elem_size = new_repr_data.elem_size;
+        repr_data->elem_kind = new_repr_data.elem_kind;
+        MVM_ASSIGN_REF(tc, &(st->header), repr_data->elem_type, type);
+        st->REPR_data = repr_data;
     }
     else {
         MVM_exception_throw_adhoc(tc, "CArray representation requires a typed array");

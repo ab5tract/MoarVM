@@ -467,7 +467,14 @@ static MVMObject * type_object_for(MVMThreadContext *tc, MVMObject *HOW) {
 static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *repr_info) {
     /* Compute allocation strategy. */
     MVMObject *attr_info = MVM_repr_at_key_o(tc, repr_info, tc->instance->str_consts.attribute);
-    MVMCStructREPRData *repr_data = MVM_calloc(1, sizeof(MVMCStructREPRData));
+    MVMCStructREPRData *repr_data;
+
+    /* A struct's layout is its identity: once composed, or read, it is
+     * never composed again (OB58, OB85). */
+    if (st->REPR_data)
+        MVM_exception_throw_adhoc(tc, "CStruct: Type %s is already composed",
+            MVM_6model_get_stable_debug_name(tc, st));
+    repr_data = MVM_calloc(1, sizeof(MVMCStructREPRData));
     MVM_gc_allocate_gen2_default_set(tc);
     compute_allocation_strategy(tc, attr_info, repr_data, st);
     MVM_gc_allocate_gen2_default_clear(tc);
