@@ -424,24 +424,14 @@ static void get_attribute(MVMThreadContext *tc, MVMSTable *st, MVMObject *root,
             else {
                 MVMObject *typeobj = repr_data->member_types[slot];
                 MVMObject *obj     = body->child_objs[real_slot];
-                if (!obj) {
+                if (repr_data->attribute_locations[slot] & MVM_CUNION_ATTR_INLINED) {
+                    /* A view of the member's room in this union's memory. */
+                    obj = MVM_nativecall_inlined_get(tc, st, root, data, slot);
+                }
+                else if (!obj) {
                     /* No cached object. */
                     MVMROOT(tc, root) {
-                        if (repr_data->attribute_locations[slot] & MVM_CUNION_ATTR_INLINED) {
-                            if (type == MVM_CUNION_ATTR_CSTRUCT) {
-                                obj = MVM_nativecall_make_cstruct(tc, typeobj,
-                                    (char *)body->cunion + repr_data->struct_offsets[slot]);
-                            }
-                            else if (type == MVM_CUNION_ATTR_CPPSTRUCT) {
-                                obj = MVM_nativecall_make_cppstruct(tc, typeobj,
-                                    (char *)body->cunion + repr_data->struct_offsets[slot]);
-                            }
-                            else if (type == MVM_CUNION_ATTR_CUNION) {
-                                obj = MVM_nativecall_make_cunion(tc, typeobj,
-                                    (char *)body->cunion + repr_data->struct_offsets[slot]);
-                            }
-                        }
-                        else {
+                        {
                             void *cobj = get_ptr_at_offset(body->cunion, repr_data->struct_offsets[slot]);
                             if (cobj) {
                                 if (type == MVM_CUNION_ATTR_CARRAY) {
@@ -547,10 +537,12 @@ static void bind_attribute(MVMThreadContext *tc, MVMSTable *st, MVMObject *root,
             else {
                 MVMint32   real_slot = repr_data->attribute_locations[slot] >> MVM_CUNION_ATTR_SHIFT;
 
-                if (IS_CONCRETE(value)) {
+                if (repr_data->attribute_locations[slot] & MVM_CUNION_ATTR_INLINED) {
+                    /* The value's bytes are copied into the member's room. */
+                    MVM_nativecall_inlined_bind(tc, st, root, data, slot, value);
+                }
+                else if (IS_CONCRETE(value)) {
                     void *cobj       = NULL;
-
-                    MVM_ASSIGN_REF(tc, &(root->header), body->child_objs[real_slot], value);
 
                     /* Set cobj to correct pointer based on type of value. */
                     if (type == MVM_CUNION_ATTR_CARRAY) {
@@ -576,6 +568,9 @@ static void bind_attribute(MVMThreadContext *tc, MVMSTable *st, MVMObject *root,
                         cobj = MVM_string_utf8_encode_C_string(tc, str);
                     }
 
+                    /* The value is the member's child only once it passed
+                     * the checks (OB93). */
+                    MVM_ASSIGN_REF(tc, &(root->header), body->child_objs[real_slot], value);
                     set_ptr_at_offset(body->cunion, repr_data->struct_offsets[slot], cobj);
                 }
                 else {

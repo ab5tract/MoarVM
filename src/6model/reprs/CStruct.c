@@ -153,6 +153,7 @@ static void compute_allocation_strategy(MVMThreadContext *tc, MVMObject *repr_in
         repr_data->struct_offsets      = (MVMint32 *)   MVM_malloc(info_alloc * sizeof(MVMint32));
         repr_data->flattened_stables   = (MVMSTable **) MVM_calloc(info_alloc, sizeof(MVMObject *));
         repr_data->member_types        = (MVMObject **) MVM_calloc(info_alloc, sizeof(MVMObject *));
+        repr_data->inlined_array_dimensions = (MVMint32 *) MVM_malloc(info_alloc * sizeof(MVMint32));
         repr_data->struct_align        = 0;
 
         /* Go over the attributes and arrange their allocation. */
@@ -169,6 +170,8 @@ static void compute_allocation_strategy(MVMThreadContext *tc, MVMObject *repr_in
                                           : 0;
             MVMint32   bits  = sizeof(void *) * 8;
             MVMint32   align = ALIGNOF(void *);
+
+            repr_data->inlined_array_dimensions[i] = -1;
 
             if (num_dimensions > 1) {
                 MVM_gc_allocate_gen2_default_clear(tc);
@@ -232,9 +235,11 @@ static void compute_allocation_strategy(MVMThreadContext *tc, MVMObject *repr_in
                         bits                                = carray_repr_data->elem_size * 8;
                         repr_data->attribute_locations[i]  |= MVM_CSTRUCT_ATTR_INLINED;
 
+                        repr_data->inlined_array_dimensions[i] = 1;
                         if (num_dimensions > 0) {
                             MVMint64 dim_one     =  MVM_repr_at_pos_i(tc, dimensions, 0);
                             MVMObject *elem_type = carray_repr_data->elem_type;
+                            repr_data->inlined_array_dimensions[i] = (MVMint32)dim_one;
 
                             // How do we distinguish between these members:
                             // a) struct  foo [32] alias;
@@ -487,58 +492,40 @@ static void get_attribute(MVMThreadContext *tc, MVMSTable *st, MVMObject *root,
             else {
                 MVMObject *typeobj = repr_data->member_types[slot];
                 MVMObject *obj     = body->child_objs[real_slot];
-                if (!obj) {
+                if (repr_data->attribute_locations[slot] & MVM_CSTRUCT_ATTR_INLINED) {
+                    /* A view of the member's room in this struct's memory. */
+                    obj = MVM_nativecall_inlined_get(tc, st, root, data, slot);
+                }
+                else if (!obj) {
                     /* No cached object. */
                     MVMROOT(tc, root) {
-                        //make it if it's inlined
-                        if (repr_data->attribute_locations[slot] & MVM_CSTRUCT_ATTR_INLINED) {
+                        void *cobj = get_ptr_at_offset(body->cstruct, repr_data->struct_offsets[slot]);
+                        if (cobj) {
                             if (type == MVM_CSTRUCT_ATTR_CARRAY) {
-                                obj = MVM_nativecall_make_carray(tc, typeobj,
-                                    (char *)body->cstruct + repr_data->struct_offsets[slot]);
+                                obj = MVM_nativecall_make_carray(tc, typeobj, cobj);
                             }
-                            else if (type == MVM_CSTRUCT_ATTR_CSTRUCT) {
-                                obj = MVM_nativecall_make_cstruct(tc, typeobj,
-                                    (char *)body->cstruct + repr_data->struct_offsets[slot]);
+                            else if(type == MVM_CSTRUCT_ATTR_CSTRUCT) {
+                                obj = MVM_nativecall_make_cstruct(tc, typeobj, cobj);
                             }
-                            else if (type == MVM_CSTRUCT_ATTR_CPPSTRUCT) {
-                                obj = MVM_nativecall_make_cppstruct(tc, typeobj,
-                                    (char *)body->cstruct + repr_data->struct_offsets[slot]);
+                            else if(type == MVM_CSTRUCT_ATTR_CPPSTRUCT) {
+                                obj = MVM_nativecall_make_cppstruct(tc, typeobj, cobj);
                             }
-                            else if (type == MVM_CSTRUCT_ATTR_CUNION) {
-                                obj = MVM_nativecall_make_cunion(tc, typeobj,
-                                    (char *)body->cstruct + repr_data->struct_offsets[slot]);
+                            else if(type == MVM_CSTRUCT_ATTR_CUNION) {
+                                obj = MVM_nativecall_make_cunion(tc, typeobj, cobj);
+                            }
+                            else if(type == MVM_CSTRUCT_ATTR_CPTR) {
+                                obj = MVM_nativecall_make_cpointer(tc, typeobj, cobj);
+                            }
+                            else if(type == MVM_CSTRUCT_ATTR_STRING) {
+                                MVMROOT(tc, typeobj) {
+                                    MVMString *str = MVM_string_utf8_decode(tc, tc->instance->VMString,
+                                        cobj, strlen(cobj));
+                                    obj = MVM_repr_box_str(tc, typeobj, str);
+                                }
                             }
                         }
                         else {
-                            void *cobj = get_ptr_at_offset(body->cstruct, repr_data->struct_offsets[slot]);
-                            //make it if it's not inlined
-                            if (cobj) {
-                                if (type == MVM_CSTRUCT_ATTR_CARRAY) {
-                                        obj = MVM_nativecall_make_carray(tc, typeobj, cobj);
-                                }
-                                else if(type == MVM_CSTRUCT_ATTR_CSTRUCT) {
-                                        obj = MVM_nativecall_make_cstruct(tc, typeobj, cobj);
-                                }
-                                else if(type == MVM_CSTRUCT_ATTR_CPPSTRUCT) {
-                                        obj = MVM_nativecall_make_cppstruct(tc, typeobj, cobj);
-                                }
-                                else if(type == MVM_CSTRUCT_ATTR_CUNION) {
-                                        obj = MVM_nativecall_make_cunion(tc, typeobj, cobj);
-                                }
-                                else if(type == MVM_CSTRUCT_ATTR_CPTR) {
-                                    obj = MVM_nativecall_make_cpointer(tc, typeobj, cobj);
-                                }
-                                else if(type == MVM_CSTRUCT_ATTR_STRING) {
-                                    MVMROOT(tc, typeobj) {
-                                        MVMString *str = MVM_string_utf8_decode(tc, tc->instance->VMString,
-                                            cobj, strlen(cobj));
-                                        obj = MVM_repr_box_str(tc, typeobj, str);
-                                    }
-                                }
-                            }
-                            else {
-                                obj = typeobj;
-                            }
+                            obj = typeobj;
                         }
                     }
                     MVM_ASSIGN_REF(tc, &(root->header), ((MVMCStruct*)root)->body.child_objs[real_slot], obj);
@@ -616,35 +603,25 @@ static void bind_attribute(MVMThreadContext *tc, MVMSTable *st, MVMObject *root,
             else {
                 MVMint32   real_slot = repr_data->attribute_locations[slot] >> MVM_CSTRUCT_ATTR_SHIFT;
 
-                if (IS_CONCRETE(value)) {
+                if (repr_data->attribute_locations[slot] & MVM_CSTRUCT_ATTR_INLINED) {
+                    /* The value's bytes are copied into the member's room. */
+                    MVM_nativecall_inlined_bind(tc, st, root, data, slot, value);
+                }
+                else if (IS_CONCRETE(value)) {
                     void *cobj       = NULL;
-
-                    MVM_ASSIGN_REF(tc, &(root->header), body->child_objs[real_slot], value);
 
                     /* Set cobj to correct pointer based on type of value. */
                     if (type == MVM_CSTRUCT_ATTR_CARRAY) {
                         if (REPR(value)->ID != MVM_REPR_ID_MVMCArray)
                             MVM_exception_throw_adhoc(tc,
                                 "Can only store CArray attribute in CArray slot in CStruct");
-                        if (repr_data->attribute_locations[slot] & MVM_CSTRUCT_ATTR_INLINED)
-                            cobj = ((MVMCArray *)value)->body.storage
-                                 = (char *)body->cstruct + repr_data->struct_offsets[slot];
-                        else
-                            cobj = ((MVMCArray *)value)->body.storage;
+                        cobj = ((MVMCArray *)value)->body.storage;
                     }
                     else if (type == MVM_CSTRUCT_ATTR_CSTRUCT) {
                         if (REPR(value)->ID != MVM_REPR_ID_MVMCStruct)
                             MVM_exception_throw_adhoc(tc,
                                 "Can only store CStruct attribute in CStruct slot in CStruct");
-                        if (repr_data->attribute_locations[slot] & MVM_CSTRUCT_ATTR_INLINED) {
-                            memcpy((char *)body->cstruct + repr_data->struct_offsets[slot],
-                                   ((MVMCStruct *)value)->body.cstruct,
-                                   ((MVMCStructREPRData *)STABLE(value)->REPR_data)->struct_size);
-                            ((MVMCStruct *)value)->body.cstruct = (char *)body->cstruct + repr_data->struct_offsets[slot];
-                            break;
-                        }
-                        else
-                            cobj = ((MVMCStruct *)value)->body.cstruct;
+                        cobj = ((MVMCStruct *)value)->body.cstruct;
                     }
                     else if (type == MVM_CSTRUCT_ATTR_CPPSTRUCT) {
                         if (REPR(value)->ID != MVM_REPR_ID_MVMCPPStruct)
@@ -669,6 +646,9 @@ static void bind_attribute(MVMThreadContext *tc, MVMSTable *st, MVMObject *root,
                         cobj = MVM_string_utf8_encode_C_string(tc, str);
                     }
 
+                    /* The value is the member's child only once it passed
+                     * the checks (OB93). */
+                    MVM_ASSIGN_REF(tc, &(root->header), body->child_objs[real_slot], value);
                     set_ptr_at_offset(body->cstruct, repr_data->struct_offsets[slot], cobj);
                 }
                 else {
@@ -778,6 +758,7 @@ static void free_repr_data(MVMCStructREPRData *repr_data) {
         MVM_free(repr_data->flattened_stables);
         MVM_free(repr_data->member_types);
         MVM_free(repr_data->initialize_slots);
+        MVM_free(repr_data->inlined_array_dimensions);
     }
 
     MVM_free(repr_data);
@@ -880,6 +861,7 @@ static void serialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializ
 /* Deserializes the REPR data. */
 static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {
     MVMCStructREPRData *repr_data = (MVMCStructREPRData *) MVM_malloc(sizeof(MVMCStructREPRData));
+    repr_data->inlined_array_dimensions = NULL;
     MVMint32 i, num_classes, num_slots;
 
     repr_data->struct_size = MVM_serialization_read_int(tc, reader);

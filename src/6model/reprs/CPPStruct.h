@@ -81,6 +81,12 @@ struct MVMCPPStructREPRData {
     /* Slots holding flattened objects that need another REPR to initialize
      * them; terminated with -1. */
     MVMint32 *initialize_slots;
+
+    /* Per attribute: the declared dimension of an inlined array (1 for one
+     * declared without a shape), -1 for every other attribute. NULL for a
+     * type read from a file that has none; its views then take the room's
+     * length. */
+    MVMint32 *inlined_array_dimensions;
 };
 
 /* Initializes the CPPStruct REPR. */

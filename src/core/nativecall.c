@@ -914,7 +914,7 @@ static MVMint32 native_struct_parts(MVMSTable *st, void *data, NativeStructParts
             parts->attribute_locations      = repr_data->attribute_locations;
             parts->struct_offsets           = repr_data->struct_offsets;
             parts->member_types             = repr_data->member_types;
-            parts->inlined_array_dimensions = NULL;
+            parts->inlined_array_dimensions = repr_data->inlined_array_dimensions;
             parts->memory                   = (char *)body->cstruct;
             parts->child_objs               = body->child_objs;
             return 1;
@@ -928,7 +928,7 @@ static MVMint32 native_struct_parts(MVMSTable *st, void *data, NativeStructParts
             parts->attribute_locations      = repr_data->attribute_locations;
             parts->struct_offsets           = repr_data->struct_offsets;
             parts->member_types             = repr_data->member_types;
-            parts->inlined_array_dimensions = NULL;
+            parts->inlined_array_dimensions = repr_data->inlined_array_dimensions;
             parts->memory                   = (char *)body->cppstruct;
             parts->child_objs               = body->child_objs;
             return 1;
@@ -949,6 +949,232 @@ static MVMint32 native_struct_parts(MVMSTable *st, void *data, NativeStructParts
         }
         default:
             return 0;
+    }
+}
+
+/* An inlined member of a CStruct, CPPStruct or CUnion (P7): its room is the
+ * bytes of the outer's C memory from its offset, which hold the member's
+ * bytes; a get answers a view of the room, a bind copies bytes into it. */
+
+/* The room's size in bytes: to the next member's offset, or to the end of
+ * the struct for the last member and in a CUnion. */
+static MVMint64 inlined_room_size(MVMSTable *st, NativeStructParts *parts, MVMint64 slot) {
+    MVMint64 room_start = parts->struct_offsets[slot];
+    MVMint64 room_end   = parts->struct_size;
+    if (st->REPR->ID != MVM_REPR_ID_MVMCUnion && slot + 1 < parts->num_attributes)
+        room_end = parts->struct_offsets[slot + 1];
+    return room_end > room_start ? room_end - room_start : 0;
+}
+
+/* The length of an inlined array's view: the declared dimension, or, for a
+ * type whose dimensions are not known (read from a file without them), the
+ * room's length in elements. 0 is "no length" (a flexible array member). */
+static MVMint64 inlined_array_length(MVMSTable *st, NativeStructParts *parts, MVMint64 slot,
+        MVMCArrayREPRData *array_repr_data) {
+    if (parts->inlined_array_dimensions && parts->inlined_array_dimensions[slot] >= 0)
+        return parts->inlined_array_dimensions[slot];
+    return inlined_room_size(st, parts, slot) / array_repr_data->elem_size;
+}
+
+static MVMint32 is_struct_element_kind(MVMint32 elem_kind) {
+    return elem_kind == MVM_CARRAY_ELEM_KIND_CSTRUCT || elem_kind == MVM_CARRAY_ELEM_KIND_CPPSTRUCT
+        || elem_kind == MVM_CARRAY_ELEM_KIND_CUNION;
+}
+
+/* A view of `room`, an object of `member_type` that owns no memory. An array
+ * view with a length refuses an index outside it and never grows. */
+static MVMObject * make_inlined_view(MVMThreadContext *tc, MVMObject *member_type, void *room,
+        MVMint64 array_length) {
+    switch (REPR(member_type)->ID) {
+        case MVM_REPR_ID_MVMCArray: {
+            MVMint32 elem_kind = ((MVMCArrayREPRData *)STABLE(member_type)->REPR_data)->elem_kind;
+            MVMObject *view = MVM_nativecall_make_carray(tc, member_type, room);
+            if (array_length > 0) {
+                MVMCArrayBody *view_body = &((MVMCArray *)view)->body;
+                view_body->elems           = (MVMint32)array_length;
+                view_body->allocated       = (MVMint32)array_length;
+                view_body->length_is_known = 1;
+                if (elem_kind != MVM_CARRAY_ELEM_KIND_NUMERIC)
+                    view_body->child_objs = (MVMObject **)MVM_calloc(array_length, sizeof(MVMObject *));
+            }
+            return view;
+        }
+        case MVM_REPR_ID_MVMCStruct:
+            return MVM_nativecall_make_cstruct(tc, member_type, room);
+        case MVM_REPR_ID_MVMCPPStruct:
+            return MVM_nativecall_make_cppstruct(tc, member_type, room);
+        case MVM_REPR_ID_MVMCUnion:
+            return MVM_nativecall_make_cunion(tc, member_type, room);
+        default:
+            MVM_exception_throw_adhoc(tc, "Internal error: an inlined member of a %s",
+                REPR(member_type)->name);
+    }
+}
+
+MVMObject * MVM_nativecall_inlined_get(MVMThreadContext *tc, MVMSTable *st, MVMObject *root,
+        void *data, MVMint64 slot) {
+    NativeStructParts parts;
+    MVMint32   child_index;
+    MVMObject *member_type, *view;
+    MVMint64   array_length = 0;
+
+    native_struct_parts(st, data, &parts);
+    child_index = parts.attribute_locations[slot] >> MVM_CSTRUCT_ATTR_SHIFT;
+    view        = parts.child_objs[child_index];
+    if (view)
+        return view;
+
+    member_type = parts.member_types[slot];
+    if (REPR(member_type)->ID == MVM_REPR_ID_MVMCArray) {
+        MVMCArrayREPRData *array_repr_data = (MVMCArrayREPRData *)STABLE(member_type)->REPR_data;
+        if (is_struct_element_kind(array_repr_data->elem_kind))
+            MVM_exception_throw_adhoc(tc,
+                "%s can't perform get on an inlined CArray attribute of struct elements yet",
+                st->REPR->name);
+        array_length = inlined_array_length(st, &parts, slot, array_repr_data);
+    }
+    MVMROOT(tc, root) {
+        view = make_inlined_view(tc, member_type, parts.memory + parts.struct_offsets[slot], array_length);
+    }
+    MVM_ASSIGN_REF(tc, &(root->header), parts.child_objs[child_index], view);
+    return view;
+}
+
+/* Rule 7 (Q1i): after a struct value's bytes were copied into a room, the
+ * room's view takes over the value's cached children, member by member, so
+ * that what a copied pointer points at keeps its owner. An inlined member's
+ * view is made anew over the new room and takes over in turn; one the value
+ * has no view of is cleared. */
+static void inlined_take_children(MVMThreadContext *tc, MVMObject *target, MVMObject *source) {
+    NativeStructParts target_parts, source_parts;
+    MVMint64 i;
+    if (!native_struct_parts(STABLE(target), OBJECT_BODY(target), &target_parts) || !target_parts.child_objs)
+        return;
+    if (!native_struct_parts(STABLE(source), OBJECT_BODY(source), &source_parts))
+        return;
+    for (i = 0; i < target_parts.num_attributes; i++) {
+        MVMint32   location    = target_parts.attribute_locations[i];
+        MVMint32   child_index = location >> MVM_CSTRUCT_ATTR_SHIFT;
+        MVMObject *source_child;
+        if ((location & MVM_CSTRUCT_ATTR_MASK) == MVM_CSTRUCT_ATTR_IN_STRUCT)
+            continue;
+        source_child = source_parts.child_objs ? source_parts.child_objs[child_index] : NULL;
+        if (!(location & MVM_CSTRUCT_ATTR_INLINED)) {
+            MVM_ASSIGN_REF(tc, &(target->header), target_parts.child_objs[child_index], source_child);
+        }
+        else if (source_child && IS_CONCRETE(source_child)) {
+            MVMObject *new_view;
+            MVMint64   array_length = 0;
+            if (REPR(source_child)->ID == MVM_REPR_ID_MVMCArray
+                    && ((MVMCArray *)source_child)->body.length_is_known)
+                array_length = ((MVMCArray *)source_child)->body.elems;
+            MVMROOT3(tc, target, source, source_child) {
+                new_view = make_inlined_view(tc, target_parts.member_types[i],
+                    target_parts.memory + target_parts.struct_offsets[i], array_length);
+                MVMROOT(tc, new_view) {
+                    if (REPR(new_view)->ID == MVM_REPR_ID_MVMCArray) {
+                        MVMCArrayBody *new_body    = &((MVMCArray *)new_view)->body;
+                        MVMCArrayBody *source_body = &((MVMCArray *)source_child)->body;
+                        MVMint64 j;
+                        if (new_body->child_objs && source_body->child_objs)
+                            for (j = 0; j < new_body->elems && j < source_body->elems; j++)
+                                MVM_ASSIGN_REF(tc, &(new_view->header), new_body->child_objs[j],
+                                    source_body->child_objs[j]);
+                    }
+                    else {
+                        inlined_take_children(tc, new_view, source_child);
+                    }
+                }
+            }
+            MVM_ASSIGN_REF(tc, &(target->header), target_parts.child_objs[child_index], new_view);
+        }
+        else {
+            target_parts.child_objs[child_index] = NULL;
+        }
+    }
+}
+
+void MVM_nativecall_inlined_bind(MVMThreadContext *tc, MVMSTable *st, MVMObject *root,
+        void *data, MVMint64 slot, MVMObject *value) {
+    NativeStructParts parts;
+    MVMObject  *member_type;
+    const char *outer_name, *member_name;
+    MVMint32    child_index;
+    char       *room;
+
+    native_struct_parts(st, data, &parts);
+    member_type = parts.member_types[slot];
+    outer_name  = st->REPR->name;
+    member_name = REPR(member_type)->name;
+    child_index = parts.attribute_locations[slot] >> MVM_CSTRUCT_ATTR_SHIFT;
+    room        = parts.memory + parts.struct_offsets[slot];
+
+    if (REPR(value)->ID != REPR(member_type)->ID)
+        MVM_exception_throw_adhoc(tc, "Can only store %s attribute in %s slot in %s",
+            member_name, member_name, outer_name);
+    if (!IS_CONCRETE(value))
+        MVM_exception_throw_adhoc(tc, "Cannot store a type object in an inlined %s slot in %s",
+            member_name, outer_name);
+    if (STABLE(value) != STABLE(member_type))
+        MVM_exception_throw_adhoc(tc,
+            "Can only store an object of the attribute's own type in an inlined %s slot in %s",
+            member_name, outer_name);
+
+    if (REPR(member_type)->ID == MVM_REPR_ID_MVMCArray) {
+        MVMCArrayREPRData *array_repr_data = (MVMCArrayREPRData *)STABLE(member_type)->REPR_data;
+        MVMCArrayBody     *value_body      = &((MVMCArray *)value)->body;
+        MVMuint64          value_elems;
+        MVMint64           array_length, room_size, copied_size;
+        if (!value_body->managed && !value_body->length_is_known)
+            MVM_exception_throw_adhoc(tc,
+                "Cannot store a CArray of unknown length in an inlined CArray slot in %s", outer_name);
+        value_elems = (MVMuint64)value_body->elems;
+        if (is_struct_element_kind(array_repr_data->elem_kind)) {
+            /* Q1f: the layout is kept, an access refused; what Rakudo's
+             * construction binds (an empty array) is accepted. */
+            if (value_elems > 0)
+                MVM_exception_throw_adhoc(tc,
+                    "%s can't perform bind on an inlined CArray attribute of struct elements yet",
+                    outer_name);
+            return;
+        }
+        if (array_repr_data->elem_kind != MVM_CARRAY_ELEM_KIND_NUMERIC) {
+            /* Q1h: the elements are pointers their owner would take along;
+             * they are set through the view, one by one. */
+            if (value_elems > 0)
+                MVM_exception_throw_adhoc(tc,
+                    "Cannot store a CArray that holds elements in an inlined CArray slot of pointers in %s",
+                    outer_name);
+            return;
+        }
+        array_length = inlined_array_length(st, &parts, slot, array_repr_data);
+        if (value_elems > (MVMuint64)array_length)
+            MVM_exception_throw_adhoc(tc,
+                "Cannot store a CArray of %"PRIu64" elements in an inlined CArray slot of %"PRId64" elements in %s",
+                value_elems, array_length, outer_name);
+        room_size   = inlined_room_size(st, &parts, slot);
+        copied_size = (MVMint64)value_elems * array_repr_data->elem_size;
+        if (copied_size > room_size)
+            copied_size = room_size;
+        memmove(room, value_body->storage, copied_size);
+        if (room_size > copied_size)
+            memset(room + copied_size, 0, room_size - copied_size);
+    }
+    else {
+        NativeStructParts value_parts;
+        MVMObject *view;
+        native_struct_parts(STABLE(value), OBJECT_BODY(value), &value_parts);
+        memmove(room, value_parts.memory, value_parts.struct_size);
+        view = parts.child_objs[child_index];
+        if (!view) {
+            MVMROOT2(tc, root, value) {
+                view = make_inlined_view(tc, member_type, room, 0);
+            }
+            MVM_ASSIGN_REF(tc, &(root->header), parts.child_objs[child_index], view);
+        }
+        MVMROOT(tc, root) {
+            inlined_take_children(tc, view, value);
+        }
     }
 }
 
