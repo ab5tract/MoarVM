@@ -678,6 +678,7 @@ static MVMObject * nativecall_cast(MVMThreadContext *tc, MVMObject *target_spec,
                     MVMint64 value = 0;
                     if (ss->is_unsigned)
                         switch(ss->bits) {
+                            case 1: case 2: case 4: /* one byte, not masked (Q2) */
                             case 8:
                                 value = *(MVMuint8 *)cpointer_body;
                                 break;
@@ -693,6 +694,7 @@ static MVMObject * nativecall_cast(MVMThreadContext *tc, MVMObject *target_spec,
                         }
                     else
                         switch(ss->bits) {
+                            case 1: case 2: case 4: /* one byte, not masked (Q2) */
                             case 8:
                                 value = *(MVMint8 *)cpointer_body;
                                 break;
@@ -737,6 +739,7 @@ static MVMObject * nativecall_cast(MVMThreadContext *tc, MVMObject *target_spec,
                 MVMint64 value;
                 if (ss->is_unsigned)
                     switch(ss->bits) {
+                        case 1: case 2: case 4: /* one byte, not masked (Q2) */
                         case 8:
                             value = *(MVMuint8 *)cpointer_body;
                             break;
@@ -747,11 +750,14 @@ static MVMObject * nativecall_cast(MVMThreadContext *tc, MVMObject *target_spec,
                             value = *(MVMuint32 *)cpointer_body;
                             break;
                         case 64:
-                        default:
                             value = *(MVMuint64 *)cpointer_body;
+                            break;
+                        default:
+                            MVM_exception_throw_adhoc(tc, "Internal error: unhandled target type");
                     }
                 else
                     switch(ss->bits) {
+                        case 1: case 2: case 4: /* one byte, not masked (Q2) */
                         case 8:
                             value = *(MVMint8 *)cpointer_body;
                             break;
@@ -762,8 +768,10 @@ static MVMObject * nativecall_cast(MVMThreadContext *tc, MVMObject *target_spec,
                             value = *(MVMint32 *)cpointer_body;
                             break;
                         case 64:
-                        default:
                             value = *(MVMint64 *)cpointer_body;
+                            break;
+                        default:
+                            MVM_exception_throw_adhoc(tc, "Internal error: unhandled target type");
                     }
                 result = MVM_nativecall_make_int(tc, target_type, value);
                 break;
@@ -885,10 +893,11 @@ MVMint64 MVM_nativecall_sizeof(MVMThreadContext *tc, MVMObject *obj) {
         return ((MVMCPPStructREPRData *)STABLE(obj)->REPR_data)->struct_size;
     else if (REPR(obj)->ID == MVM_REPR_ID_MVMCUnion)
         return ((MVMCUnionREPRData *)STABLE(obj)->REPR_data)->struct_size;
+    /* A type of 1, 2 or 4 bits takes a byte (Q2). */
     else if (REPR(obj)->ID == MVM_REPR_ID_P6int)
-        return ((MVMP6intREPRData *)STABLE(obj)->REPR_data)->bits / 8;
+        return (((MVMP6intREPRData *)STABLE(obj)->REPR_data)->bits + 7) / 8;
     else if (REPR(obj)->ID == MVM_REPR_ID_P6num)
-        return ((MVMP6numREPRData *)STABLE(obj)->REPR_data)->bits / 8;
+        return (((MVMP6numREPRData *)STABLE(obj)->REPR_data)->bits + 7) / 8;
     else if (REPR(obj)->ID == MVM_REPR_ID_MVMCPointer
           || REPR(obj)->ID == MVM_REPR_ID_MVMCArray
           || REPR(obj)->ID == MVM_REPR_ID_MVMCStr
