@@ -1004,6 +1004,13 @@ static void make_deref_op(MVMThreadContext *tc, MVMSpeshGraph *g, MVMSpeshBB *bb
 
     MVM_spesh_manipulate_insert_ins(tc, bb, ins->prev, deref_ins);
 }
+/* The member's offset goes into the 16-bit operand of sp_get_* and
+ * sp_bind_* (OB92); an access whose offset does not fit is left alone. The
+ * interpreter reads the operand unsigned, the JIT signed (OB63), so the
+ * bound is the signed one. */
+static MVMint32 offset_fits_operand(MVMint32 offset) {
+    return offset >= 0 && offset <= 32767;
+}
 static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpeshBB *bb, MVMSpeshIns *ins) {
     MVMCStructREPRData *repr_data = (MVMCStructREPRData *)st->REPR_data;
     MVMuint16             opcode    = ins->info->opcode;
@@ -1021,7 +1028,8 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
         if (name && ch_facts->flags & MVM_SPESH_FACT_KNOWN_TYPE && ch_facts->type
             && obj_facts->flags & MVM_SPESH_FACT_CONCRETE) {
             MVMint64 slot = try_get_slot(tc, repr_data, ch_facts->type, name);
-            if (slot >= 0 && repr_data->flattened_stables[slot]) {
+            if (slot >= 0 && repr_data->flattened_stables[slot]
+                    && offset_fits_operand(repr_data->struct_offsets[slot])) {
                 MVMSTable      *flat_st = repr_data->flattened_stables[slot];
                 const MVMStorageSpec *flat_ss = flat_st->REPR->get_storage_spec(tc, flat_st);
                 add_slot_name_comment(tc, g, ins, name, ch_facts, st);
@@ -1060,7 +1068,8 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
         if (name && ch_facts->flags & MVM_SPESH_FACT_KNOWN_TYPE && ch_facts->type
             && obj_facts->flags & MVM_SPESH_FACT_CONCRETE) {
             MVMint64 slot = try_get_slot(tc, repr_data, ch_facts->type, name);
-            if (slot >= 0 && repr_data->flattened_stables[slot]) {
+            if (slot >= 0 && repr_data->flattened_stables[slot]
+                    && offset_fits_operand(repr_data->struct_offsets[slot])) {
                 MVMSTable      *flat_st = repr_data->flattened_stables[slot];
                 const MVMStorageSpec *flat_ss = flat_st->REPR->get_storage_spec(tc, flat_st);
                 add_slot_name_comment(tc, g, ins, name, ch_facts, st);
