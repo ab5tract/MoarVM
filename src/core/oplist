@@ -978,62 +978,62 @@ sp_paramnamesused  .s sslot
 # Look up a spesh slot.
 sp_getspeshslot  .s w(obj) sslot :pure
 
-# Create an object with the first int16's number of bytes size and then
+# Create an object with the first uint16's number of bytes size and then
 # set its STable to the STable in the spesh slot.
-sp_fastcreate    .s w(obj) int16 sslot :pure
+sp_fastcreate    .s w(obj) uint16 sslot :pure
 
 # Retrieve or store a value by pointer offset. Offset is from the start
 # of the object's memory.
-sp_get_o         .s w(obj) r(obj) int16 :pure
-sp_get_i64       .s w(int64) r(obj) int16 :pure
-sp_get_i32       .s w(int64) r(obj) int16 :pure
-sp_get_i16       .s w(int64) r(obj) int16 :pure
-sp_get_i8        .s w(int64) r(obj) int16 :pure
-sp_get_u64       .s w(uint64) r(obj) int16 :pure
-sp_get_u32       .s w(uint64) r(obj) int16 :pure
-sp_get_u16       .s w(uint64) r(obj) int16 :pure
-sp_get_u8        .s w(uint64) r(obj) int16 :pure
-sp_get_n         .s w(num64) r(obj) int16 :pure
-sp_get_s         .s w(str) r(obj) int16 :pure
-sp_bind_o        .s r(obj) int16 r(obj)
-sp_bind_i64      .s r(obj) int16 r(int64)
-sp_bind_i32      .s r(obj) int16 r(int64)
-sp_bind_i16      .s r(obj) int16 r(int64)
-sp_bind_i8       .s r(obj) int16 r(int64)
-sp_bind_u64      .s r(obj) int16 r(uint64)
-sp_bind_u32      .s r(obj) int16 r(uint64)
-sp_bind_u16      .s r(obj) int16 r(uint64)
-sp_bind_u8       .s r(obj) int16 r(uint64)
-sp_bind_n        .s r(obj) int16 r(num64)
-sp_bind_s        .s r(obj) int16 r(str)
-sp_bind_s_nowb   .s r(obj) int16 r(str)
+sp_get_o         .s w(obj) r(obj) uint16 :pure
+sp_get_i64       .s w(int64) r(obj) uint16 :pure
+sp_get_i32       .s w(int64) r(obj) uint16 :pure
+sp_get_i16       .s w(int64) r(obj) uint16 :pure
+sp_get_i8        .s w(int64) r(obj) uint16 :pure
+sp_get_u64       .s w(uint64) r(obj) uint16 :pure
+sp_get_u32       .s w(uint64) r(obj) uint16 :pure
+sp_get_u16       .s w(uint64) r(obj) uint16 :pure
+sp_get_u8        .s w(uint64) r(obj) uint16 :pure
+sp_get_n         .s w(num64) r(obj) uint16 :pure
+sp_get_s         .s w(str) r(obj) uint16 :pure
+sp_bind_o        .s r(obj) uint16 r(obj)
+sp_bind_i64      .s r(obj) uint16 r(int64)
+sp_bind_i32      .s r(obj) uint16 r(int64)
+sp_bind_i16      .s r(obj) uint16 r(int64)
+sp_bind_i8       .s r(obj) uint16 r(int64)
+sp_bind_u64      .s r(obj) uint16 r(uint64)
+sp_bind_u32      .s r(obj) uint16 r(uint64)
+sp_bind_u16      .s r(obj) uint16 r(uint64)
+sp_bind_u8       .s r(obj) uint16 r(uint64)
+sp_bind_n        .s r(obj) uint16 r(num64)
+sp_bind_s        .s r(obj) uint16 r(str)
+sp_bind_s_nowb   .s r(obj) uint16 r(str)
 
 # Same as above, but for p6opaques, handling the NULL sentinel and the
 # real_data thing for mixins. The vt variant vivifies a NULL with a
 # type object; the vc does it with a clone. Offset is into the body
 # (e.g. the real_data of the P6opaque).
-sp_p6oget_o      .s w(obj) r(obj) int16 :pure
-sp_p6ogetvt_o    .s w(obj) r(obj) int16 sslot
-sp_p6ogetvc_o    .s w(obj) r(obj) int16 sslot
-sp_p6oget_i      .s w(int64) r(obj) int16 :pure
-sp_p6oget_u      .s w(uint64) r(obj) int16 :pure
-sp_p6oget_n      .s w(num64) r(obj) int16 :pure
-sp_p6oget_s      .s w(str) r(obj) int16 :pure
-sp_p6oget_bi     .s w(int64) r(obj) int16 :pure
-sp_p6obind_o     .s r(obj) int16 r(obj)
-sp_p6obind_i     .s r(obj) int16 r(int64)
-sp_p6obind_u     .s r(obj) int16 r(uint64)
-sp_p6obind_n     .s r(obj) int16 r(num64)
-sp_p6obind_s     .s r(obj) int16 r(str)
-sp_p6oget_i32    .s w(int64) r(obj) int16 :pure
-sp_p6oget_u32    .s w(uint64) r(obj) int16 :pure
-sp_p6obind_i32   .s r(obj) int16 r(int64) :pure
-sp_p6obind_u32   .s r(obj) int16 r(uint64) :pure
+sp_p6oget_o      .s w(obj) r(obj) uint16 :pure
+sp_p6ogetvt_o    .s w(obj) r(obj) uint16 sslot
+sp_p6ogetvc_o    .s w(obj) r(obj) uint16 sslot
+sp_p6oget_i      .s w(int64) r(obj) uint16 :pure
+sp_p6oget_u      .s w(uint64) r(obj) uint16 :pure
+sp_p6oget_n      .s w(num64) r(obj) uint16 :pure
+sp_p6oget_s      .s w(str) r(obj) uint16 :pure
+sp_p6oget_bi     .s w(int64) r(obj) uint16 :pure
+sp_p6obind_o     .s r(obj) uint16 r(obj)
+sp_p6obind_i     .s r(obj) uint16 r(int64)
+sp_p6obind_u     .s r(obj) uint16 r(uint64)
+sp_p6obind_n     .s r(obj) uint16 r(num64)
+sp_p6obind_s     .s r(obj) uint16 r(str)
+sp_p6oget_i32    .s w(int64) r(obj) uint16 :pure
+sp_p6oget_u32    .s w(uint64) r(obj) uint16 :pure
+sp_p6obind_i32   .s r(obj) uint16 r(int64) :pure
+sp_p6obind_u32   .s r(obj) uint16 r(uint64) :pure
 
 # Simple vivifying forms of attribute access; used when we know we don't
 # have any kind of mixin type. Offset is from start of the object's memory.
-sp_getvt_o       .s w(obj) r(obj) int16 sslot
-sp_getvc_o       .s w(obj) r(obj) int16 sslot
+sp_getvt_o       .s w(obj) r(obj) uint16 sslot
+sp_getvc_o       .s w(obj) r(obj) uint16 sslot
 
 # Lowered int and bigint box ops. These combine a fastcreate and a writing of
 # the value as appropriate. The first two read operands have the same meaning
@@ -1041,18 +1041,18 @@ sp_getvc_o       .s w(obj) r(obj) int16 sslot
 # the final operand is the integer to box. The _ic variants include an extra
 # argument which is the type index in the integer cache; they do a lookup in
 # the integer cache before performing a box operation.
-sp_fastbox_i     .s w(obj) int16 sslot int16 r(int64) :pure
-sp_fastbox_u     .s w(obj) int16 sslot int16 r(uint64) :pure
-sp_fastbox_bi    .s w(obj) int16 sslot int16 r(int64) :pure
-sp_fastbox_i_ic  .s w(obj) int16 sslot int16 r(int64) int16 :pure
-sp_fastbox_u_ic  .s w(obj) int16 sslot int16 r(uint64) int16 :pure
-sp_fastbox_bi_ic .s w(obj) int16 sslot int16 r(int64) int16 :pure
+sp_fastbox_i     .s w(obj) uint16 sslot uint16 r(int64) :pure
+sp_fastbox_u     .s w(obj) uint16 sslot uint16 r(uint64) :pure
+sp_fastbox_bi    .s w(obj) uint16 sslot uint16 r(int64) :pure
+sp_fastbox_i_ic  .s w(obj) uint16 sslot uint16 r(int64) int16 :pure
+sp_fastbox_u_ic  .s w(obj) uint16 sslot uint16 r(uint64) int16 :pure
+sp_fastbox_bi_ic .s w(obj) uint16 sslot uint16 r(int64) int16 :pure
 
 # Follow a pointer at an offset to an object and get/store a value there.
-sp_deref_get_i64      .s w(int64) r(obj) int16 :pure
-sp_deref_get_n        .s w(num64) r(obj) int16 :pure
-sp_deref_bind_i64     .s r(obj) r(int64) int16
-sp_deref_bind_n       .s r(obj) r(num64) int16
+sp_deref_get_i64      .s w(int64) r(obj) uint16 :pure
+sp_deref_get_n        .s w(num64) r(obj) uint16 :pure
+sp_deref_bind_i64     .s r(obj) r(int64) uint16
+sp_deref_bind_n       .s r(obj) r(num64) uint16
 
 # These read/bind a lexical via. a code ref held in a register. Used for closure
 # inlining. The outers count must be at least 1 (e.g. these must never be used
@@ -1087,11 +1087,11 @@ sp_atomicstore_o      .s r(obj) r(obj) :invokish :maycausedeopt
 # result can not be served from the cache. The second index is the offset of
 # the bigint structure within the body of the object. The third index is the
 # index into the box type cache, for objects that are in range.
-sp_add_I         .s w(obj) int16 sslot r(obj) r(obj) int16 int16 :pure
-sp_sub_I         .s w(obj) int16 sslot r(obj) r(obj) int16 int16 :pure
-sp_mul_I         .s w(obj) int16 sslot r(obj) r(obj) int16 int16 :pure
+sp_add_I         .s w(obj) uint16 sslot r(obj) r(obj) uint16 int16 :pure
+sp_sub_I         .s w(obj) uint16 sslot r(obj) r(obj) uint16 int16 :pure
+sp_mul_I         .s w(obj) uint16 sslot r(obj) r(obj) uint16 int16 :pure
 
-sp_bool_I        .s w(int64) r(obj) int16 :pure
+sp_bool_I        .s w(int64) r(obj) uint16 :pure
 
 # Run bytecode. This is what a dispatch op with a bytecode terminal
 # specializes as. The r(obj) register is the bytecode handle. The

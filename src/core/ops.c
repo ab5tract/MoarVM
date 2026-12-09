@@ -13999,7 +13999,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_spesh_slot }
+        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_spesh_slot }
     },
     {
         MVM_OP_sp_get_o,
@@ -14015,7 +14015,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_get_i64,
@@ -14031,7 +14031,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_int64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_int64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_get_i32,
@@ -14047,7 +14047,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_int64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_int64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_get_i16,
@@ -14063,7 +14063,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_int64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_int64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_get_i8,
@@ -14079,7 +14079,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_int64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_int64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_get_u64,
@@ -14095,7 +14095,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_uint64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_uint64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_get_u32,
@@ -14111,7 +14111,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_uint64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_uint64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_get_u16,
@@ -14127,7 +14127,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_uint64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_uint64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_get_u8,
@@ -14143,7 +14143,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_uint64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_uint64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_get_n,
@@ -14159,7 +14159,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_num64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_num64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_get_s,
@@ -14175,7 +14175,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_str, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_str, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_bind_o,
@@ -14191,7 +14191,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_obj }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_obj }
     },
     {
         MVM_OP_sp_bind_i64,
@@ -14207,7 +14207,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_int64 }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_int64 }
     },
     {
         MVM_OP_sp_bind_i32,
@@ -14223,7 +14223,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_int64 }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_int64 }
     },
     {
         MVM_OP_sp_bind_i16,
@@ -14239,7 +14239,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_int64 }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_int64 }
     },
     {
         MVM_OP_sp_bind_i8,
@@ -14255,7 +14255,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_int64 }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_int64 }
     },
     {
         MVM_OP_sp_bind_u64,
@@ -14271,7 +14271,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_uint64 }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_uint64 }
     },
     {
         MVM_OP_sp_bind_u32,
@@ -14287,7 +14287,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_uint64 }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_uint64 }
     },
     {
         MVM_OP_sp_bind_u16,
@@ -14303,7 +14303,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_uint64 }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_uint64 }
     },
     {
         MVM_OP_sp_bind_u8,
@@ -14319,7 +14319,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_uint64 }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_uint64 }
     },
     {
         MVM_OP_sp_bind_n,
@@ -14335,7 +14335,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_num64 }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_num64 }
     },
     {
         MVM_OP_sp_bind_s,
@@ -14351,7 +14351,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_str }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_str }
     },
     {
         MVM_OP_sp_bind_s_nowb,
@@ -14367,7 +14367,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_str }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_str }
     },
     {
         MVM_OP_sp_p6oget_o,
@@ -14383,7 +14383,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_p6ogetvt_o,
@@ -14399,7 +14399,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_spesh_slot }
+        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_spesh_slot }
     },
     {
         MVM_OP_sp_p6ogetvc_o,
@@ -14415,7 +14415,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_spesh_slot }
+        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_spesh_slot }
     },
     {
         MVM_OP_sp_p6oget_i,
@@ -14431,7 +14431,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_int64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_int64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_p6oget_u,
@@ -14447,7 +14447,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_uint64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_uint64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_p6oget_n,
@@ -14463,7 +14463,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_num64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_num64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_p6oget_s,
@@ -14479,7 +14479,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_str, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_str, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_p6oget_bi,
@@ -14495,7 +14495,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_int64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_int64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_p6obind_o,
@@ -14511,7 +14511,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_obj }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_obj }
     },
     {
         MVM_OP_sp_p6obind_i,
@@ -14527,7 +14527,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_int64 }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_int64 }
     },
     {
         MVM_OP_sp_p6obind_u,
@@ -14543,7 +14543,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_uint64 }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_uint64 }
     },
     {
         MVM_OP_sp_p6obind_n,
@@ -14559,7 +14559,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_num64 }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_num64 }
     },
     {
         MVM_OP_sp_p6obind_s,
@@ -14575,7 +14575,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_str }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_str }
     },
     {
         MVM_OP_sp_p6oget_i32,
@@ -14591,7 +14591,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_int64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_int64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_p6oget_u32,
@@ -14607,7 +14607,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_uint64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_uint64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_p6obind_i32,
@@ -14623,7 +14623,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_int64 }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_int64 }
     },
     {
         MVM_OP_sp_p6obind_u32,
@@ -14639,7 +14639,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_uint64 }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_uint64 }
     },
     {
         MVM_OP_sp_getvt_o,
@@ -14655,7 +14655,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_spesh_slot }
+        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_spesh_slot }
     },
     {
         MVM_OP_sp_getvc_o,
@@ -14671,7 +14671,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_spesh_slot }
+        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_spesh_slot }
     },
     {
         MVM_OP_sp_fastbox_i,
@@ -14687,7 +14687,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_spesh_slot, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_int64 }
+        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_spesh_slot, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_int64 }
     },
     {
         MVM_OP_sp_fastbox_u,
@@ -14703,7 +14703,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_spesh_slot, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_uint64 }
+        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_spesh_slot, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_uint64 }
     },
     {
         MVM_OP_sp_fastbox_bi,
@@ -14719,7 +14719,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_spesh_slot, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_int64 }
+        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_spesh_slot, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_int64 }
     },
     {
         MVM_OP_sp_fastbox_i_ic,
@@ -14735,7 +14735,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_spesh_slot, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_int64, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_spesh_slot, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_int64, MVM_operand_int16 }
     },
     {
         MVM_OP_sp_fastbox_u_ic,
@@ -14751,7 +14751,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_spesh_slot, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_uint64, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_spesh_slot, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_uint64, MVM_operand_int16 }
     },
     {
         MVM_OP_sp_fastbox_bi_ic,
@@ -14767,7 +14767,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_spesh_slot, MVM_operand_int16, MVM_operand_read_reg | MVM_operand_int64, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_spesh_slot, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_int64, MVM_operand_int16 }
     },
     {
         MVM_OP_sp_deref_get_i64,
@@ -14783,7 +14783,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_int64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_int64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_deref_get_n,
@@ -14799,7 +14799,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_num64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_num64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_deref_bind_i64,
@@ -14815,7 +14815,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_int64, MVM_operand_int16 }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_int64, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_deref_bind_n,
@@ -14831,7 +14831,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_num64, MVM_operand_int16 }
+        { MVM_operand_read_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_num64, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_getlexvia_o,
@@ -15071,7 +15071,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_spesh_slot, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_spesh_slot, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_int16 }
     },
     {
         MVM_OP_sp_sub_I,
@@ -15087,7 +15087,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_spesh_slot, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_spesh_slot, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_int16 }
     },
     {
         MVM_OP_sp_mul_I,
@@ -15103,7 +15103,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_spesh_slot, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_spesh_slot, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_int16 }
     },
     {
         MVM_OP_sp_bool_I,
@@ -15119,7 +15119,7 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         0,
         0,
-        { MVM_operand_write_reg | MVM_operand_int64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_int16 }
+        { MVM_operand_write_reg | MVM_operand_int64, MVM_operand_read_reg | MVM_operand_obj, MVM_operand_uint16 }
     },
     {
         MVM_OP_sp_runbytecode_v,

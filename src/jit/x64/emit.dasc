@@ -414,7 +414,7 @@ static MVMint64 fits_in_32_bit(MVMint64 number) {
 
 static void emit_fastcreate(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJitGraph *jg,
                             MVMSpeshIns *ins) {
-    MVMuint16 size     = ins->operands[1].lit_i16;
+    MVMuint16 size     = ins->operands[1].lit_ui16;
     MVMint16 spesh_idx = ins->operands[2].lit_i16;
     | mov ARG1, TC;
     | mov ARG2, size;
@@ -778,7 +778,7 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
         MVMint16 dst    = ins->operands[0].reg.orig;
         MVMint16 obj    = ins->operands[1].reg.orig;
         MVMint16 body = offsetof(MVMP6opaque, body);
-        MVMint16 offset = ins->operands[2].lit_i16;
+        MVMuint16 offset = ins->operands[2].lit_ui16;
         /* load address and object */
         | mov TMP1, WORK[obj];
         if (op == MVM_OP_sp_getvc_o || op == MVM_OP_sp_getvt_o) {
@@ -887,7 +887,7 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
     case MVM_OP_sp_bind_s_nowb:
     case MVM_OP_sp_bind_o: {
         MVMint16 obj    = ins->operands[0].reg.orig;
-        MVMint16 offset = ins->operands[1].lit_i16;
+        MVMuint16 offset = ins->operands[1].lit_ui16;
         MVMint16 val    = ins->operands[2].reg.orig;
         | mov TMP1, WORK[obj];            // object
         | mov TMP2, WORK[val];            // value
@@ -915,7 +915,7 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
     case MVM_OP_sp_get_s: {
         MVMint16 dst    = ins->operands[0].reg.orig;
         MVMint16 obj    = ins->operands[1].reg.orig;
-        MVMint16 offset = ins->operands[2].lit_i16;
+        MVMuint16 offset = ins->operands[2].lit_ui16;
         | mov TMP1, WORK[obj];             // object
         | mov TMP2, qword [TMP1+offset];   // get value from body
         | mov WORK[dst], TMP2;
@@ -924,7 +924,7 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
     case MVM_OP_sp_get_o: {
         MVMint16 dst    = ins->operands[0].reg.orig;
         MVMint16 obj    = ins->operands[1].reg.orig;
-        MVMint16 offset = ins->operands[2].lit_i16;
+        MVMuint16 offset = ins->operands[2].lit_ui16;
         | mov TMP1, WORK[obj];             // object
         | mov TMP2, qword [TMP1+offset];   // get value from body
         | test TMP2, TMP2;
@@ -938,7 +938,7 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
     case MVM_OP_sp_get_i32: {
         MVMint16 dst    = ins->operands[0].reg.orig;
         MVMint16 obj    = ins->operands[1].reg.orig;
-        MVMint16 offset = ins->operands[2].lit_i16;
+        MVMuint16 offset = ins->operands[2].lit_ui16;
         | mov TMP1, WORK[obj];            // object
         | mov RV, [TMP1+offset];   // get value from body
         if (op == MVM_OP_sp_get_i32) {
@@ -951,7 +951,7 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
     case MVM_OP_sp_deref_bind_n: {
         MVMint16 obj    = ins->operands[0].reg.orig;
         MVMint16 val    = ins->operands[1].reg.orig;
-        MVMint16 offset = ins->operands[2].lit_i16;
+        MVMuint16 offset = ins->operands[2].lit_ui16;
         | mov TMP1, WORK[obj];            // object
         | mov TMP2, WORK[val];            // value
         | mov TMP1, qword [TMP1+offset];  // find address of target
@@ -962,7 +962,7 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
     case MVM_OP_sp_deref_get_n: {
         MVMint16 dst    = ins->operands[0].reg.orig;
         MVMint16 obj    = ins->operands[1].reg.orig;
-        MVMint16 offset = ins->operands[2].lit_i16;
+        MVMuint16 offset = ins->operands[2].lit_ui16;
         | mov TMP1, WORK[obj];            // object
         | mov TMP3, qword [TMP1+offset];  // get value pointer from body
         | mov TMP2, qword [TMP3];         // deref the pointer
@@ -977,7 +977,7 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
     case MVM_OP_sp_p6obind_s:
     case MVM_OP_sp_p6obind_o: {
         MVMint16 obj    = ins->operands[0].reg.orig;
-        MVMint16 offset = ins->operands[1].lit_i16;
+        MVMuint16 offset = ins->operands[1].lit_ui16;
         MVMint16 val    = ins->operands[2].reg.orig;
         | mov TMP1, WORK[obj];            // object
         | mov TMP2, WORK[val];            // value
@@ -2439,7 +2439,7 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
         MVMint32 use_cache = op == MVM_OP_sp_fastbox_i_ic || op == MVM_OP_sp_fastbox_u_ic ||
             op == MVM_OP_sp_fastbox_bi_ic;
         MVMint16 dst = ins->operands[0].reg.orig;
-        MVMint16 offset = ins->operands[3].lit_i16;
+        MVMuint16 offset = ins->operands[3].lit_ui16;
         MVMint16 val = ins->operands[4].reg.orig;
         if (use_cache) {
             MVMObject **cache = tc->instance->int_const_cache->cache[ins->operands[5].lit_i16];
@@ -2502,8 +2502,8 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
         MVMint16 a = ins->operands[3].reg.orig;
         MVMint16 b = ins->operands[4].reg.orig;
         MVMint16 c = ins->operands[0].reg.orig;
-        MVMint16 offset = ins->operands[5].lit_i16;
-        MVMint16 val_offset = offset + 4;
+        MVMuint16 offset = ins->operands[5].lit_ui16;
+        MVMuint16 val_offset = offset + 4;
         MVMObject **cache = tc->instance->int_const_cache->cache[ins->operands[6].lit_i16];
 
         /* See if they're both smallint. */
@@ -2582,8 +2582,8 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
     case MVM_OP_sp_bool_I: {
         MVMint16 dst = ins->operands[0].reg.orig;
         MVMint16 a = ins->operands[1].reg.orig;
-        MVMint16 offset = ins->operands[2].lit_i16;
-        MVMint16 val_offset = offset + 4;
+        MVMuint16 offset = ins->operands[2].lit_ui16;
+        MVMuint16 val_offset = offset + 4;
         /* Is this a smallint? */
         | mov TMP1, WORK[a];
         | mov TMP4d, dword [TMP1 + offset];
