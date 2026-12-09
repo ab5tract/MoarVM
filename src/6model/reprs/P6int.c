@@ -352,7 +352,9 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
                            bits == 32 ? MVM_OP_sp_get_i32 :
                            bits == 16 ? MVM_OP_sp_get_i16 :
                            bits == 8  ? MVM_OP_sp_get_i8  : 0;
-            if (op > 0) {
+            /* Only an object known to be concrete has a value to read: the
+             * interpreter refuses a type object (OB183's sibling). */
+            if (op > 0 && (MVM_spesh_get_and_use_facts(tc, g, ins->operands[1])->flags & MVM_SPESH_FACT_CONCRETE)) {
                 /* Lower into a direct memory read. */
                 MVMSpeshOperand *orig_operands = ins->operands;
 
@@ -375,7 +377,9 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
                            bits == 32 ? MVM_OP_sp_get_u32 :
                            bits == 16 ? MVM_OP_sp_get_u16 :
                            bits == 8  ? MVM_OP_sp_get_u8  : 0;
-            if (op > 0) {
+            /* Only an object known to be concrete has a value to read: the
+             * interpreter refuses a type object (OB183's sibling). */
+            if (op > 0 && (MVM_spesh_get_and_use_facts(tc, g, ins->operands[1])->flags & MVM_SPESH_FACT_CONCRETE)) {
                 /* Lower into a direct memory read. */
                 MVMSpeshOperand *orig_operands = ins->operands;
 

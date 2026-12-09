@@ -428,9 +428,12 @@ pub fn boxSerializer(
 
 // ---- the specializer ---------------------------------------------------------
 
-/// The unbox rewrite of all three REPRs (P6int.c 321-333 and 344-356,
-/// P6num.c 233-244, P6str.c 104-114): turns `unbox_*` or `decont_*` of an
-/// object whose type is known into a direct read of the value,
+/// The unbox rewrite of all three REPRs (P6int.c 348-371 and 373-396,
+/// P6num.c 266-284, P6str.c 102-120): turns `unbox_*` or `decont_*` of an
+/// object whose type is known, and which is known to be concrete (its
+/// facts have `MVM_SPESH_FACT_CONCRETE`, read with
+/// `MVM_spesh_get_and_use_facts` after the caller's own conditions), into a
+/// direct read of the value,
 ///
 ///     <direct_read_op> target, object, offsetof(Instance, body.value)
 ///
@@ -438,7 +441,9 @@ pub fn boxSerializer(
 /// name is read before the instruction is changed). The caller decides
 /// whether the type is rewritten and with which `sp_get_*` instruction;
 /// `Instance` is the REPR's object struct, whose value offset is the
-/// literal.
+/// literal. An object not known to be concrete is left alone: a type
+/// object has no value to read, and the interpreter refuses it (OB183's
+/// sibling).
 pub inline fn lowerToDirectRead(
     comptime Instance: type,
     tc: Tc,
@@ -447,6 +452,7 @@ pub inline fn lowerToDirectRead(
     ins: Ins,
     direct_read_op: c.MVMuint16,
 ) void {
+    if ((c.MVM_spesh_get_and_use_facts(tc, graph, ins.*.operands[1]).*.flags & c.MVM_SPESH_FACT_CONCRETE) == 0) return;
     const orig_operands = ins.*.operands;
 
     c.MVM_spesh_graph_add_comment(tc, graph, ins, "%s from a %s", moar.opNameOf(ins.*.info), c.MVM_6model_get_stable_debug_name(tc, st));

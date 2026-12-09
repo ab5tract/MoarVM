@@ -194,14 +194,15 @@ pub fn serialize(tc: Tc, st: St, data: ?*anyopaque, writer: Writer) callconv(.c)
 
 // ---- the specializer ---------------------------------------------------------------
 
-/// The REPR's `spesh` (P6str.c 72-118), for every P6str type (there is no
+/// The REPR's `spesh` (P6str.c 72-123), for every P6str type (there is no
 /// width to go by; p6-differences.md D8):
 ///
 /// - `box_s` into a type without a finalizer becomes `sp_fastcreate` then
 ///   `sp_bind_s_nowb` (`shared.boxIntoNewObject`; no write barrier, the
 ///   object is new); a type with a finalizer is left alone;
 /// - `unbox_s` and `decont_s` become `sp_get_s`
-///   (`shared.lowerToDirectRead`), always;
+///   (`shared.lowerToDirectRead`) for every type, on an object known to be
+///   concrete (OB183's sibling);
 /// - every other instruction is left as it is.
 pub fn spesh(tc: Tc, st: St, graph: shared.Graph, basic_block: shared.BasicBlock, ins: shared.Ins) callconv(.c) void {
     switch (moar.opcodeOf(ins.*.info)) {

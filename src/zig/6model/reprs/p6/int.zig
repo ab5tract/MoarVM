@@ -661,7 +661,8 @@ inline fn directReadOpFor(comptime signedness: Signedness, bits: c.MVMint16) ?c.
 /// and for `unbox_u` and `decont_u` (`.unsigned`) (P6int.c 314-336 and
 /// 337-359): a type of exactly 64, 32, 16 or 8 bits gets
 /// `shared.lowerToDirectRead` with the `sp_get_*` of its width and that
-/// signedness; every other type is left alone. A finalizer does not
+/// signedness (which rewrites only an object known to be concrete, OB183's
+/// sibling); every other type is left alone. A finalizer does not
 /// matter here.
 fn unboxRewrite(comptime signedness: Signedness, tc: Tc, st: St, graph: shared.Graph, ins: shared.Ins) void {
     if (directReadOpFor(signedness, shared.reprDataOf(ReprData, st).*.bits)) |direct_read_op|
