@@ -2262,7 +2262,7 @@ static void stub_stable(MVMThreadContext *tc, MVMSerializationReader *reader, MV
     /* Set STable read position, and set current read buffer to the
      * location of the REPR data. */
     reader->stables_data_offset = read_int32(st_table_row, 8);
-    reader->stables_row_end = (MVMuint32)(i + 1) < reader->root.num_stables
+    reader->stables_row_end = (MVMuint32)(i + 1) < (MVMuint32)reader->root.num_stables
         ? read_int32(st_table_row + STABLES_TABLE_ENTRY_SIZE, 4)
         : (MVMint32)(reader->stables_data_end - reader->root.stables_data);
     reader->cur_read_buffer     = &(reader->root.stables_data);
@@ -2894,7 +2894,7 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
     reader->stables_data_offset = read_int32(st_table_row, 4);
     /* The rows are written one after another in index order, and the REPR
      * data is the last thing in a row (serialize_stable). */
-    reader->stables_row_end = (MVMuint32)(i + 1) < reader->root.num_stables
+    reader->stables_row_end = (MVMuint32)(i + 1) < (MVMuint32)reader->root.num_stables
         ? read_int32(st_table_row + STABLES_TABLE_ENTRY_SIZE, 4)
         : (MVMint32)(reader->stables_data_end - reader->root.stables_data);
     reader->cur_read_buffer     = &(reader->root.stables_data);

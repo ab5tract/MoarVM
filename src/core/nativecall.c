@@ -1439,7 +1439,10 @@ MVMObject * MVM_nativecall_inlined_get(MVMThreadContext *tc, MVMSTable *st, MVMO
     MVMObject *member_type, *view;
     MVMint64   array_length = 0;
 
-    native_struct_parts(st, data, &parts);
+    /* The callers are the three REPRs' own get_attribute, after their
+     * check for REPR data, so this cannot fail. */
+    if (!native_struct_parts(st, data, &parts))
+        MVM_oops(tc, "Internal error: an inlined get on a %s without its REPR data", st->REPR->name);
     child_index = parts.attribute_locations[slot] >> MVM_CSTRUCT_ATTR_SHIFT;
     view        = parts.child_objs[child_index];
     if (view)
@@ -1523,7 +1526,10 @@ void MVM_nativecall_inlined_bind(MVMThreadContext *tc, MVMSTable *st, MVMObject 
     MVMint32    child_index;
     char       *room;
 
-    native_struct_parts(st, data, &parts);
+    /* As in MVM_nativecall_inlined_get: the callers are the three REPRs'
+     * own bind_attribute, after their check for REPR data. */
+    if (!native_struct_parts(st, data, &parts))
+        MVM_oops(tc, "Internal error: an inlined bind on a %s without its REPR data", st->REPR->name);
     member_type = parts.member_types[slot];
     outer_name  = st->REPR->name;
     member_name = REPR(member_type)->name;
@@ -1584,7 +1590,12 @@ void MVM_nativecall_inlined_bind(MVMThreadContext *tc, MVMSTable *st, MVMObject 
     else {
         NativeStructParts value_parts;
         MVMObject *view;
-        native_struct_parts(STABLE(value), OBJECT_BODY(value), &value_parts);
+        /* The value has the member type's STable, so it is a struct when
+         * the member is; a damaged row can give an inlined member a type of
+         * another REPR (OB188), refused as the get refuses it. */
+        if (!native_struct_parts(STABLE(value), OBJECT_BODY(value), &value_parts))
+            MVM_exception_throw_adhoc(tc, "Internal error: an inlined member of a %s",
+                REPR(member_type)->name);
         memmove(room, value_parts.memory, value_parts.struct_size);
         view = parts.child_objs[child_index];
         if (!view) {
