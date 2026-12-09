@@ -410,3 +410,62 @@ test "an integer of the tail that would end past the row's end is no tail (OB151
     try cut.expectReturned();
     try cut.expectHas("dimensions: none\n");
 }
+
+/// `count` pointer attributes 8 bytes apart, each with the next child
+/// object slot; the last is an inlined CArray of int8 with room for 8
+/// elements when `last_inlined_array` is set.
+fn pointerAttributes(types: *const Types, count: usize, last_inlined_array: bool) []StructAttribute {
+    const attributes = std.heap.page_allocator.alloc(StructAttribute, count) catch unreachable;
+    for (attributes, 0..) |*attribute, index| {
+        attribute.* = .{ .location = location(attr_cptr, false, @intCast(index)), .offset = @intCast(8 * index) };
+    }
+    if (last_inlined_array) {
+        attributes[count - 1].location = location(attr_carray, true, @intCast(count - 1));
+        attributes[count - 1].member_type = types.carray_int8;
+    }
+    return attributes;
+}
+
+test "a read or a refusal after the first attribute leaves no block behind" {
+    // The review of Task 4, m1: the first pass allocated its arrays (whether
+    // each attribute has an STable, the offsets, the element sizes) at the
+    // first attribute and freed them only before its own refusals; a read
+    // that threw after that (a reference, a forced STable, a read past the
+    // row's end) left them allocated. Rows of 8,000 attributes, so that
+    // what a throw leaves shows in units of 16 KiB; the refusals that need
+    // the tables (an initialize slot, a dimension) come after the read.
+    if (liveAllocatedBytes() == null) return error.SkipZigTest;
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    const types = Types.make(tc);
+
+    const attribute_count = 8000;
+    const unreadable = pointerAttributes(&types, attribute_count, false);
+    unreadable[attribute_count - 1].unreadable_member_type = true;
+    const outside = pointerAttributes(&types, attribute_count, false);
+    outside[attribute_count - 1].offset = 64001;
+    const pointers = pointerAttributes(&types, attribute_count, false);
+    const with_array = pointerAttributes(&types, attribute_count, true);
+    const Case = struct { row: StructRow, message: []const u8 };
+    const cases = [_]Case{
+        .{ .row = .{ .struct_size = 64000, .attributes = unreadable, .num_child_objs = attribute_count }, .message = "Serialization Error: Unimplemented case of read_ref" },
+        .{ .row = .{ .struct_size = 64000, .attributes = outside, .num_child_objs = attribute_count }, .message = "Serialization error: CStruct's attribute 7999 lies outside the struct (offset 64001, struct size 64000)." },
+        .{ .row = .{ .struct_size = 64000, .attributes = pointers, .num_child_objs = attribute_count, .written_slot_count = 3 }, .message = "Read past end of serialization data buffer" },
+        .{ .row = .{ .struct_size = 64000, .attributes = pointers, .num_child_objs = attribute_count, .initialize_slots = &.{7998} }, .message = "Serialization error: CStruct's initialize slot 7998 is an attribute without a storage type." },
+        .{ .row = .{ .struct_size = 64000, .attributes = with_array, .num_child_objs = attribute_count, .tail = &.{9} }, .message = "Serialization error: CStruct's attribute 7999 has an inlined array dimension out of range (9)." },
+    };
+    for (cases, 0..) |case, case_index| {
+        errdefer std.debug.print("case {d}\n", .{case_index});
+        const result = try childRun(readStructRowInChild, .{ tc, @as(u32, c.MVM_REPR_ID_MVMCStruct), case.row, RowEnd{} });
+        try result.expectThrew(case.message);
+        try result.expectHas("state: no REPR data\n");
+        try result.expectHas("blocks left: about 0 KiB");
+    }
+    // The same rows sound are read.
+    const sound = try childRun(readStructRowInChild, .{ tc, @as(u32, c.MVM_REPR_ID_MVMCStruct), StructRow{ .struct_size = 64000, .attributes = with_array, .num_child_objs = attribute_count, .tail = &.{8} }, RowEnd{} });
+    try sound.expectReturned();
+    try sound.expectHas("state: 8000 attributes, size 64000\n");
+}
