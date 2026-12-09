@@ -433,20 +433,36 @@ static void set_ptr_at_offset(void *data, MVMint32 offset, void *value) {
 }
 
 /* Helper for finding a slot number. */
-static MVMint32 try_get_slot(MVMThreadContext *tc, MVMCStructREPRData *repr_data, MVMObject *class_key, MVMString *name) {
+/* The slot a name map gives is bounded where it is used (OB103): the map
+ * is an object, hand-built or from a file. A slot outside the attributes is
+ * refused with refuse_out_of_range set (get_attribute, bind_attribute) and
+ * is no slot otherwise (hint_for, the spesh hook, which runs while a frame
+ * is specialised and must not throw). */
+static MVMint32 try_get_slot_checked(MVMThreadContext *tc, MVMCStructREPRData *repr_data, MVMObject *class_key, MVMString *name, MVMint32 refuse_out_of_range) {
     if (repr_data->name_to_index_mapping) {
         MVMCStructNameMap *cur_map_entry = repr_data->name_to_index_mapping;
         while (cur_map_entry->class_key != NULL) {
             if (cur_map_entry->class_key == class_key) {
                 MVMObject *slot_obj = MVM_repr_at_key_o(tc, cur_map_entry->name_map, name);
-                if (slot_obj && IS_CONCRETE(slot_obj))
-                    return MVM_repr_get_int(tc, slot_obj);
+                if (slot_obj && IS_CONCRETE(slot_obj)) {
+                    MVMint64 slot = MVM_repr_get_int(tc, slot_obj);
+                    if (slot >= 0 && slot < repr_data->num_attributes)
+                        return (MVMint32)slot;
+                    if (refuse_out_of_range)
+                        MVM_exception_throw_adhoc(tc,
+                            "CStruct: attribute slot out of range (slot %"PRId64", %"PRId32" attributes)",
+                            slot, repr_data->num_attributes);
+                    return -1;
+                }
                 break;
             }
             cur_map_entry++;
         }
     }
     return -1;
+}
+static MVMint32 try_get_slot(MVMThreadContext *tc, MVMCStructREPRData *repr_data, MVMObject *class_key, MVMString *name) {
+    return try_get_slot_checked(tc, repr_data, class_key, name, 0);
 }
 
 /* Creates a new type object of this representation, and associates it with
@@ -554,7 +570,8 @@ static void get_attribute(MVMThreadContext *tc, MVMSTable *st, MVMObject *root,
     if (!repr_data)
         MVM_exception_throw_adhoc(tc, "CStruct: must compose before using get_attribute");
 
-    slot = hint >= 0 ? hint : try_get_slot(tc, repr_data, class_handle, name);
+    slot = hint >= 0 && hint < repr_data->num_attributes ? hint
+        : try_get_slot_checked(tc, repr_data, class_handle, name, 1);
     if (slot >= 0) {
         MVMSTable *attr_st = repr_data->flattened_stables[slot];
         switch (kind) {
@@ -665,7 +682,8 @@ static void bind_attribute(MVMThreadContext *tc, MVMSTable *st, MVMObject *root,
     if (!repr_data)
         MVM_exception_throw_adhoc(tc, "CStruct: must compose before using bind_attribute");
 
-    slot = hint >= 0 ? hint : try_get_slot(tc, repr_data, class_handle, name);
+    slot = hint >= 0 && hint < repr_data->num_attributes ? hint
+        : try_get_slot_checked(tc, repr_data, class_handle, name, 1);
     if (slot >= 0) {
         MVMSTable *attr_st = repr_data->flattened_stables[slot];
         switch (kind) {
