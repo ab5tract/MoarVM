@@ -39,7 +39,8 @@ comptime {
 
 /// `MVM_ALIGN_SIZE` (allocation.h:1-5): the identity where the config allows
 /// unaligned 64-bit integer and float access, else `MVM_ALIGN_SECTION`
-/// (moar.h:121-122, the mask from `ALIGNOF(MVMint64)`, `__alignof__`).
+/// (moar.h:132-133, the mask from `ALIGNOF(MVMint64)`, which is C11's
+/// `_Alignof` on GCC and Clang, the ABI alignment; `@alignOf` is its twin).
 pub inline fn alignSize(size: usize) usize {
     if (comptime @hasDecl(c, "MVM_CAN_UNALIGNED_INT64") and @hasDecl(c, "MVM_CAN_UNALIGNED_NUM64")) {
         return size;

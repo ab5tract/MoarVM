@@ -104,15 +104,26 @@ typedef uint64_t MVMuint64;
 typedef float    MVMnum32;
 typedef double   MVMnum64;
 
-/* Alignment. */
+/* Alignment: the ABI alignment of a type, which is the padding before it in
+ * struct { char c; t _h; }. */
 #if HAVE_ALIGNOF
-/* A GCC extension. */
+/* A GCC extension. HAVE_ALIGNOF is defined nowhere: __alignof__ gives the
+ * preferred alignment, which is 8 for 64-bit integers and doubles on 32-bit
+ * x86 where the ABI alignment is 4, and would change layouts there. */
 #define ALIGNOF(t) __alignof__(t)
 #elif defined _MSC_VER
 /* MSVC extension. */
 #define ALIGNOF(t) __alignof(t)
+#elif defined __GNUC__ || (defined __STDC_VERSION__ && __STDC_VERSION__ >= 201112L)
+/* C11's operator, which GCC, Clang and zig cc also accept in gnu99: a
+ * constant expression, so src/moar.c checks it against the padding at
+ * compile time. */
+#define ALIGNOF(t) _Alignof(t)
+#define MVM_ALIGNOF_IS_C11_ALIGNOF 1
 #else
-/* Alignment by measuring structure padding. */
+/* Alignment by measuring structure padding through a null pointer, which is
+ * undefined behaviour by the letter (OB35); for a compiler that is none of
+ * the above. */
 #define ALIGNOF(t) ((char *)(&((struct { char c; t _h; } *)0)->_h) - (char *)0)
 #endif
 

@@ -29,6 +29,33 @@
     } \
 } while (0)
 
+#if MVM_ALIGNOF_IS_C11_ALIGNOF
+/* ALIGNOF (moar.h) stands for the padding before a type in a struct, which
+ * is what the REPRs' storage specs, P6opaque's layouts and the nursery's
+ * section size (MVM_ALIGN_SECTION_MASK) were measured with. _Alignof gives
+ * the same on the compilers that build MoarVM; one that gave the preferred
+ * alignment instead (as GCC before 8 did for 64-bit types on 32-bit x86)
+ * stops here rather than changing those layouts. One check for each type
+ * src/ applies ALIGNOF to, each against a struct of its own (offsetof on a
+ * named struct; OB35). */
+#define MVM_CHECK_ALIGNOF(name, t) \
+    struct mvm_align_probe_##name { char c; t h; }; \
+    _Static_assert(ALIGNOF(t) == offsetof(struct mvm_align_probe_##name, h), \
+        "ALIGNOF(" #t ") is not the padding before " #t " in a struct")
+MVM_CHECK_ALIGNOF(pointer, void *);
+MVM_CHECK_ALIGNOF(object_pointer, MVMObject *);
+MVM_CHECK_ALIGNOF(int64, MVMint64);
+MVM_CHECK_ALIGNOF(int32, MVMint32);
+MVM_CHECK_ALIGNOF(int16, MVMint16);
+MVM_CHECK_ALIGNOF(int8, MVMint8);
+MVM_CHECK_ALIGNOF(num64, MVMnum64);
+MVM_CHECK_ALIGNOF(num32, MVMnum32);
+MVM_CHECK_ALIGNOF(ao_t, AO_t);
+MVM_CHECK_ALIGNOF(native_call_body, MVMNativeCallBody);
+MVM_CHECK_ALIGNOF(p6bigint_body, MVMP6bigintBody);
+#undef MVM_CHECK_ALIGNOF
+#endif
+
 static void setup_std_handles(MVMThreadContext *tc);
 
 static FILE *fopen_perhaps_with_pid(char *env_var, char *path, const char *mode) {

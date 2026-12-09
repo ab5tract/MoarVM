@@ -43,10 +43,10 @@ size_t moar_probe_sizeof_opinfo_name(void) { return sizeof(((MVMOpInfo *)0)->nam
 /* P6int's body, object and REPR data (P6int.h), which the Zig P6int
  * (src/zig/6model/reprs/p6/int.zig) uses through translate-c, and the
  * alignment mk_storage_spec gives each stored width. That is moar.h's
- * ALIGNOF, which, HAVE_ALIGNOF being defined nowhere, measures the padding
- * of struct { char c; t _h; } by arithmetic on a null pointer; the
- * sanitizer of a safe test build traps that here, so the probe asks for
- * the same padding with offsetof. */
+ * ALIGNOF, which until OB35's fix measured the padding of
+ * struct { char c; t _h; } by arithmetic on a null pointer (the sanitizer
+ * of a safe test build trapped that here), so the probe asks for the same
+ * padding with offsetof; ALIGNOF itself is checked against it below. */
 #define MOAR_PROBE_ALIGNOF(t) offsetof(struct { char c; t _h; }, _h)
 size_t moar_probe_sizeof_p6int_body(void) { return sizeof(MVMP6intBody); }
 size_t moar_probe_sizeof_p6int(void) { return sizeof(MVMP6int); }
@@ -101,3 +101,24 @@ void *moar_probe_calloc(size_t num, size_t size) { return MVM_calloc(num, size);
 void *moar_probe_realloc(void *p, size_t size) { return MVM_realloc(p, size); }
 void *moar_probe_recalloc(void *p, size_t old_size, size_t size) { return MVM_recalloc(p, old_size, size); }
 void moar_probe_free(void *p) { MVM_free(p); }
+/* moar.h's ALIGNOF for each type src/ applies it to, through moar.h as the
+ * REPRs see it, beside the padding before the type in a struct of its own
+ * (offsetof on a named struct), the value ALIGNOF stands for: alignof_test.zig
+ * compares the two, and both with Zig's @alignOf of the translated type
+ * (OB35). In the safe test build the sanitizer stopped at the first of
+ * these while ALIGNOF measured the padding through a null pointer. */
+#define MOAR_PROBE_ALIGNMENT(name, t) \
+    struct moar_probe_padding_##name { char c; t h; }; \
+    size_t moar_probe_alignof_macro_##name(void) { return ALIGNOF(t); } \
+    size_t moar_probe_alignof_padding_##name(void) { return offsetof(struct moar_probe_padding_##name, h); }
+MOAR_PROBE_ALIGNMENT(pointer, void *)
+MOAR_PROBE_ALIGNMENT(object_pointer, MVMObject *)
+MOAR_PROBE_ALIGNMENT(int64, MVMint64)
+MOAR_PROBE_ALIGNMENT(int32, MVMint32)
+MOAR_PROBE_ALIGNMENT(int16, MVMint16)
+MOAR_PROBE_ALIGNMENT(int8, MVMint8)
+MOAR_PROBE_ALIGNMENT(num64, MVMnum64)
+MOAR_PROBE_ALIGNMENT(num32, MVMnum32)
+MOAR_PROBE_ALIGNMENT(ao_t, AO_t)
+MOAR_PROBE_ALIGNMENT(native_call_body, MVMNativeCallBody)
+MOAR_PROBE_ALIGNMENT(p6bigint_body, MVMP6bigintBody)

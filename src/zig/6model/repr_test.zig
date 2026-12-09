@@ -22,4 +22,6 @@ test {
     // Not a REPR's either: the allocation wrappers of alloc.h, whose
     // panic is checked in a forked child as the throws above are.
     _ = @import("test/alloc_wrappers_test.zig");
+    // Nor moar.h's ALIGNOF, which the C REPRs' storage specs use.
+    _ = @import("test/alignof_test.zig");
 }
