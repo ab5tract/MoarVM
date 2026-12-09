@@ -821,13 +821,23 @@ void MVM_exception_throwobj(MVMThreadContext *tc, MVMuint8 mode, MVMObject *ex_o
      * object for the first time at once (a channel's failure received on
      * several threads), so the origin is set with a compare-and-swap and
      * only the throw that sets it walks its caller chain (run_handler). The
-     * barrier comes first, as in MVM_ASSIGN_REF; a throw that loses the
-     * swap has only put the exception in the remembered set. */
+     * write barrier runs only after a won swap: run before it, it would
+     * also mark the loser's frame as referenced from gen2 (when the
+     * exception is old and the frame young), and the next nursery
+     * collection would promote that frame though nothing old refers to it.
+     * Nothing between the swap and the barrier can reach a safepoint, so no
+     * collection sees the store before the barrier. The checks of
+     * MVM_ASSIGN_REF's debug form come before the swap. */
     MVMFrame *walk_from = NULL;
     if (!ex->body.origin) {
         MVMFrame *cur_frame = tc->cur_frame;
-        MVM_gc_write_barrier(tc, &(ex->common.header), (MVMCollectable *)cur_frame);
+#if MVM_GC_DEBUG
+        if (cur_frame && cur_frame->header.owner == 0)
+            MVM_panic(1, "Invalid assignment (maybe of heap frame to stack frame?)");
+#endif
+        MVM_ASSERT_NOT_FROMSPACE(tc, cur_frame);
         if (MVM_trycas(&(ex->body.origin), NULL, cur_frame)) {
+            MVM_gc_write_barrier(tc, &(ex->common.header), (MVMCollectable *)cur_frame);
             ex->body.throw_address = *(tc->interp_cur_op);
             walk_from = cur_frame;
         }
