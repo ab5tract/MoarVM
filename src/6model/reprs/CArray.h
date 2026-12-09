@@ -16,8 +16,14 @@ struct MVMCArrayBody {
     MVMint32 allocated;
 
     /* The number of elements we have, if known. Invalid if we
-     * are not managing the array. */
+     * are not managing the array, unless length_is_known is set. */
     MVMint32 elems;
+
+    /* Set for an array that does not manage its memory and yet has a
+     * length: the view of an inlined array member of a struct, whose
+     * length is the member's dimension. An index outside it is refused,
+     * and the array never grows. */
+    MVMint32 length_is_known;
 };
 
 struct MVMCArray {

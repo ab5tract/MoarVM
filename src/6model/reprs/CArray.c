@@ -141,6 +141,7 @@ static void copy_to(MVMThreadContext *tc, MVMSTable *st, void *src, MVMObject *d
     dest_body->managed = src_body->managed;
     dest_body->allocated = src_body->allocated;
     dest_body->elems = src_body->elems;
+    dest_body->length_is_known = src_body->length_is_known;
 }
 
 /* This is called to do any cleanup of resources when an object gets
@@ -264,10 +265,12 @@ static MVMObject * make_wrapper(MVMThreadContext *tc, MVMSTable *st, void *data)
             MVM_exception_throw_adhoc(tc, "Unknown element type in CArray");
     }
 }
-/* A managed array has no element below 0 (OB91). The index into memory
- * that came from C is C's to allow. */
+/* A managed array has no element below 0 (OB91), and the view of an
+ * inlined array member none outside its length. The index into memory that
+ * came from C is C's to allow. */
 static void check_index(MVMThreadContext *tc, MVMCArrayBody *body, MVMint64 index) {
-    if (index < 0 && body->managed)
+    if (index < 0 ? body->managed || body->length_is_known
+                  : body->length_is_known && index >= body->elems)
         MVM_exception_throw_adhoc(tc, "CArray: Index out of bounds");
 }
 static void at_pos(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data, MVMint64 index, MVMRegister *value, MVMuint16 kind) {
@@ -463,7 +466,7 @@ static void aslice(MVMThreadContext *tc, MVMSTable *st, MVMObject *src, void *da
 static MVMuint64 elems(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data) {
     MVMCArrayBody *body = (MVMCArrayBody *)data;
 
-    if (body->managed)
+    if (body->managed || body->length_is_known)
         return body->elems;
 
     MVM_exception_throw_adhoc(tc,
