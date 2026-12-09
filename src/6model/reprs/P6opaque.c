@@ -841,6 +841,12 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                     align = spec->align;
                     inlined = 1;
 
+                    /* Both passes align by it, as the readers do, which
+                     * refuse 0 too. */
+                    if (align == 0)
+                        MVM_exception_throw_adhoc(tc,
+                            "While composing %s: The type of attribute %"PRId64" has a storage spec with an alignment of 0", MVM_6model_get_stable_debug_name(tc, st), cur_slot);
+
                     /* A type has one target at most for each primitive it
                      * boxes. */
                     if (is_box_target) {
@@ -1037,7 +1043,8 @@ static void compose(MVMThreadContext *tc, MVMSTable *st, MVMObject *info_hash) {
                 /* Get the storage spec of the type and see what it wants. */
                 const MVMStorageSpec *spec = REPR(type)->get_storage_spec(tc, STABLE(type));
                 if (spec->inlineable == MVM_STORAGE_SPEC_INLINED) {
-                    /* Yes, it's something we'll flatten. */
+                    /* Yes, it's something we'll flatten. The first pass
+                     * refused an alignment of 0. */
                     bits = spec->bits;
                     align = spec->align;
                     MVM_ASSIGN_REF(tc, &(st->header), repr_data->flattened_stables[cur_slot], STABLE(type));

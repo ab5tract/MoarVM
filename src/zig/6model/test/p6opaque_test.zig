@@ -1206,6 +1206,24 @@ fn specWithoutAlignment(_: [*c]c.MVMThreadContext, _: [*c]c.MVMSTable) callconv(
 /// P6int's functions with `specWithoutAlignment` for the storage spec.
 var repr_without_alignment: c.MVMREPROps = undefined;
 
+/// A new type of P6int whose STable is given a table with
+/// `specWithoutAlignment` for `get_storage_spec`. The collector frees an
+/// STable through the table it has: a caller that goes on puts P6int's
+/// table back before it collects.
+fn typeWithoutAlignment(tc: *c.MVMThreadContext) *Object {
+    const integer_ops = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int);
+    spec_without_alignment = std.mem.zeroes(c.MVMStorageSpec);
+    spec_without_alignment.inlineable = c.MVM_STORAGE_SPEC_INLINED;
+    spec_without_alignment.bits = 64;
+    spec_without_alignment.@"align" = 0;
+    spec_without_alignment.boxed_primitive = c.MVM_STORAGE_SPEC_BP_INT;
+    repr_without_alignment = integer_ops.*;
+    repr_without_alignment.get_storage_spec = &specWithoutAlignment;
+    const odd_type: *Object = integer_ops.*.type_object_for.?(tc, null);
+    odd_type.st.*.REPR = &repr_without_alignment;
+    return odd_type;
+}
+
 test "the reader refuses a flattened type whose storage spec has an alignment of 0" {
     // Both functions that lay a row out divide by the alignment.
     // `deserialize_repr_data` refused 0; `deserialize_stable_size`, which
@@ -1218,18 +1236,8 @@ test "the reader refuses a flattened type whose storage spec has an alignment of
     c.MVM_gc_allocate_gen2_default_set(tc);
     defer c.MVM_gc_allocate_gen2_default_clear(tc);
 
-    const integer_ops = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int);
-    spec_without_alignment = std.mem.zeroes(c.MVMStorageSpec);
-    spec_without_alignment.inlineable = c.MVM_STORAGE_SPEC_INLINED;
-    spec_without_alignment.bits = 64;
-    spec_without_alignment.@"align" = 0;
-    spec_without_alignment.boxed_primitive = c.MVM_STORAGE_SPEC_BP_INT;
-    repr_without_alignment = integer_ops.*;
-    repr_without_alignment.get_storage_spec = &specWithoutAlignment;
-    const odd_type: *Object = integer_ops.*.type_object_for.?(tc, null);
-    odd_type.st.*.REPR = &repr_without_alignment;
-    // The collector frees the STable through the table it has.
-    defer odd_type.st.*.REPR = integer_ops;
+    const odd_type = typeWithoutAlignment(tc);
+    defer odd_type.st.*.REPR = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int);
 
     const row: ReprDataRow = .{ .attributes = &.{.{ .flattened = odd_type }}, .classes = &.{.{ .key = newOpaqueType(tc, "Key"), .names = &.{.{ .slot = 0 }} }} };
     for ([_]ReadSlot{ .stable_size, .repr_data }) |read_slot| {
@@ -1238,6 +1246,40 @@ test "the reader refuses a flattened type whose storage spec has an alignment of
         try result.expectThrew("Serialization error: Storage Spec of P6opaque must not have align set to 0.");
         try result.expectHas("state: no REPR data\n");
     }
+}
+
+/// In a child: a type `Composed` of a class with a reference attribute
+/// and an attribute of `typeWithoutAlignment`, and a parent class with a
+/// reference attribute, which takes slot 0. The exit report prints what
+/// the type holds.
+fn composeWithoutAlignmentInChild(tc: *c.MVMThreadContext) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    var types = Types.make(tc);
+    types.int64 = typeWithoutAlignment(tc);
+    const first: Attribute = .{ .name = "$!first" };
+    const without_alignment: Attribute = .{ .name = "$!without_alignment", .kind = .int64 };
+    const inherited: Attribute = .{ .name = "$!inherited" };
+    const composed_type = newOpaqueType(tc, "Composed");
+    const info = composeProtocol(tc, &types, &.{
+        .{ .key = newOpaqueType(tc, "ChildKey"), .attributes = &.{ first, without_alignment } },
+        .{ .key = newOpaqueType(tc, "ParentKey"), .attributes = &.{inherited} },
+    });
+    watched_st = composed_type.st;
+    int_test.child_exit_report = &reportWatchedType;
+    c.MVM_repr_compose(tc, composed_type, info);
+}
+
+test "compose refuses a flattened type whose storage spec has an alignment of 0" {
+    // OB82: compose divided by the alignment where the two readers refuse
+    // 0. The number is the attribute's slot: the parent's attribute has
+    // slot 0.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const result = try childRun(composeWithoutAlignmentInChild, .{tc});
+    try result.expectThrew("While composing Composed: The type of attribute 2 has a storage spec with an alignment of 0");
+    try result.expectHas("state: no REPR data\n");
 }
 
 // ---- the slot numbers of a row -----------------------------------------------------
