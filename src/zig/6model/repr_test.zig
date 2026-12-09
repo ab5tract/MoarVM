@@ -28,6 +28,6 @@ test {
     // reads go through the write barrier.
     _ = @import("test/nfa_deserialize_test.zig");
     // reprconv.c's MVM_repr_* functions, which JIT-compiled code calls:
-    // their refusal of a type object.
+    // their refusal of a type object, and box_uint's use of the int cache.
     _ = @import("test/reprconv_test.zig");
 }

@@ -1,5 +1,5 @@
 //! Tests of the `MVM_repr_*` functions of src/6model/reprconv.c on a booted
-//! VM, for an entry of Task 5 of "the other known bugs" (traces
+//! VM, for two entries of Task 5 of "the other known bugs" (traces
 //! llm/bench/kb-spesh.md):
 //!
 //! - OB23 and OB117: the positional and associative functions that
@@ -9,6 +9,9 @@
 //!   instead)"), before they call the REPR, whose function reads the body
 //!   of the object it is given. `MVM_repr_at_pos_o` and `MVM_repr_at_key_o`
 //!   hand a type object back as null, as the interpreter's ops do.
+//! - D9: `MVM_repr_box_uint` gives the int cache's object for 0 to 14, the
+//!   same object `MVM_repr_box_int` gives for the value, and tests the value
+//!   as unsigned (2**64-1 is not the cached -1).
 //!
 //! What throws runs in a forked child (`childRun` of p6int_test.zig).
 //! reprconv.c is C in every `-Dzig-reprs` selection; the array type's REPR
@@ -155,4 +158,30 @@ test "at_pos_o and at_key_o hand a type object back as null" {
 
     try expectEqual(tc.instance.*.VMNull, c.MVM_repr_at_pos_o(tc, boot_types.BOOTArray, 0));
     try expectEqual(tc.instance.*.VMNull, c.MVM_repr_at_key_o(tc, boot_types.BOOTHash, vmString(tc, "key")));
+}
+
+test "box_uint shares the int cache's object for 0 to 14, tested as unsigned" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    const int_type: *Object = tc.instance.*.boot_types.BOOTInt;
+
+    // 0 to 14: one object, the one box_int gives.
+    for (0..15) |value| {
+        errdefer std.debug.print("value {d}\n", .{value});
+        const first = c.MVM_repr_box_uint(tc, int_type, value);
+        const second = c.MVM_repr_box_uint(tc, int_type, value);
+        try expectEqual(first, second);
+        try expectEqual(c.MVM_repr_box_int(tc, int_type, @intCast(value)), first);
+        try expectEqual(@as(u64, value), c.MVM_repr_get_uint(tc, first));
+    }
+
+    // 15: a new object each time.
+    try expect(c.MVM_repr_box_uint(tc, int_type, 15) != c.MVM_repr_box_uint(tc, int_type, 15));
+
+    // 2**64-1 is not the cached -1 (whose bits it has), and keeps its value.
+    const all_ones: u64 = std.math.maxInt(u64);
+    const boxed_all_ones = c.MVM_repr_box_uint(tc, int_type, all_ones);
+    try expect(boxed_all_ones != c.MVM_repr_box_int(tc, int_type, -1));
+    try expectEqual(all_ones, c.MVM_repr_get_uint(tc, boxed_all_ones));
 }

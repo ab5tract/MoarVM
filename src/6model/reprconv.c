@@ -811,9 +811,15 @@ MVMObject * MVM_repr_box_str(MVMThreadContext *tc, MVMObject *type, MVMString *v
     return res;
 }
 
+/* A small value (0 to 14) gives the int cache's object, as MVM_repr_box_int
+ * does for the same value; the test is unsigned, so a value of 2**63 or more
+ * is never taken for a negative cached one. */
 MVMObject * MVM_repr_box_uint(MVMThreadContext *tc, MVMObject *type, MVMuint64 val) {
-    MVMObject *res = MVM_repr_alloc_init(tc, type);
-    MVM_repr_set_uint(tc, res, val);
+    MVMObject *res = val < 15 ? MVM_intcache_get(tc, type, (MVMint64)val) : NULL;
+    if (res == NULL) {
+        res = MVM_repr_alloc_init(tc, type);
+        MVM_repr_set_uint(tc, res, val);
+    }
     return res;
 }
 

@@ -2436,7 +2436,8 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
     case MVM_OP_sp_fastbox_u_ic:
     case MVM_OP_sp_fastbox_bi:
     case MVM_OP_sp_fastbox_bi_ic: {
-        MVMint32 use_cache = op == MVM_OP_sp_fastbox_i_ic || op == MVM_OP_sp_fastbox_bi_ic;
+        MVMint32 use_cache = op == MVM_OP_sp_fastbox_i_ic || op == MVM_OP_sp_fastbox_u_ic ||
+            op == MVM_OP_sp_fastbox_bi_ic;
         MVMint16 dst = ins->operands[0].reg.orig;
         MVMint16 offset = ins->operands[3].lit_i16;
         MVMint16 val = ins->operands[4].reg.orig;
@@ -2444,10 +2445,18 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
             MVMObject **cache = tc->instance->int_const_cache->cache[ins->operands[5].lit_i16];
             MVMint16 dst = ins->operands[0].reg.orig;
             | mov TMP1, WORK[val]
-            | cmp TMP1, 14
-            | jg >1
-            | cmp TMP1, -1
-            | jl >1
+            if (op == MVM_OP_sp_fastbox_u_ic) {
+                /* Unsigned: 0 to 14 are cached, and a value of 2**63 or
+                 * more is not the cached -1. */
+                | cmp TMP1, 14
+                | ja >1
+            }
+            else {
+                | cmp TMP1, 14
+                | jg >1
+                | cmp TMP1, -1
+                | jl >1
+            }
             | inc TMP1
             | mov64 TMP2, (MVMuint64)cache
             | mov TMP2, [TMP2 + TMP1 * 8]
