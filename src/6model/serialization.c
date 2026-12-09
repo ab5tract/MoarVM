@@ -1165,7 +1165,10 @@ static void serialize_stable(MVMThreadContext *tc, MVMSerializationWriter *write
     /* Store offset we save REPR data at. */
     write_int32(writer->root.stables_table, offset + 8, writer->stables_data_offset);
 
-    /* If the REPR has a function to serialize representation data, call it. */
+    /* If the REPR has a function to serialize representation data, call it.
+     * It is the last thing in the row, and the rows are written one after
+     * another in index order: a struct REPR's reader takes the bytes up to
+     * the next row as its row's tail (Q1g (i-b)). */
     if (st->REPR->serialize_repr_data)
         st->REPR->serialize_repr_data(tc, st, writer);
 }
@@ -2210,6 +2213,7 @@ static void resolve_dependencies(MVMThreadContext *tc, MVMSerializationReader *r
 static void stub_stable(MVMThreadContext *tc, MVMSerializationReader *reader, MVMuint32 i) {
     /* Save last read positions. */
     MVMint32   orig_stables_data_offset = reader->stables_data_offset;
+    MVMint32   orig_stables_row_end     = reader->stables_row_end;
     char     **orig_read_buffer         = reader->cur_read_buffer;
     MVMint32  *orig_read_offset         = reader->cur_read_offset;
     char     **orig_read_end            = reader->cur_read_end;
@@ -2239,6 +2243,9 @@ static void stub_stable(MVMThreadContext *tc, MVMSerializationReader *reader, MV
     /* Set STable read position, and set current read buffer to the
      * location of the REPR data. */
     reader->stables_data_offset = read_int32(st_table_row, 8);
+    reader->stables_row_end = (MVMuint32)(i + 1) < reader->root.num_stables
+        ? read_int32(st_table_row + STABLES_TABLE_ENTRY_SIZE, 4)
+        : (MVMint32)(reader->stables_data_end - reader->root.stables_data);
     reader->cur_read_buffer     = &(reader->root.stables_data);
     reader->cur_read_offset     = &(reader->stables_data_offset);
     reader->cur_read_end        = &(reader->stables_data_end);
@@ -2252,6 +2259,7 @@ static void stub_stable(MVMThreadContext *tc, MVMSerializationReader *reader, MV
 
     /* Restore original read positions. */
     reader->stables_data_offset = orig_stables_data_offset;
+    reader->stables_row_end     = orig_stables_row_end;
     reader->cur_read_buffer     = orig_read_buffer;
     reader->cur_read_offset     = orig_read_offset;
     reader->cur_read_end        = orig_read_end;
@@ -2832,6 +2840,7 @@ static void exchange_with_read_aside_stable(MVMThreadContext *tc, MVMSTable *st,
 static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *reader, MVMint32 i, MVMSTable *st) {
     /* Save last read positions. */
     MVMint32   orig_stables_data_offset = reader->stables_data_offset;
+    MVMint32   orig_stables_row_end     = reader->stables_row_end;
     char     **orig_read_buffer         = reader->cur_read_buffer;
     MVMint32  *orig_read_offset         = reader->cur_read_offset;
     char     **orig_read_end            = reader->cur_read_end;
@@ -2864,6 +2873,11 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
 
     /* Set STable read position, and set current read buffer to the correct thing. */
     reader->stables_data_offset = read_int32(st_table_row, 4);
+    /* The rows are written one after another in index order, and the REPR
+     * data is the last thing in a row (serialize_stable). */
+    reader->stables_row_end = (MVMuint32)(i + 1) < reader->root.num_stables
+        ? read_int32(st_table_row + STABLES_TABLE_ENTRY_SIZE, 4)
+        : (MVMint32)(reader->stables_data_end - reader->root.stables_data);
     reader->cur_read_buffer     = &(reader->root.stables_data);
     reader->cur_read_offset     = &(reader->stables_data_offset);
     reader->cur_read_end        = &(reader->stables_data_end);
@@ -3038,6 +3052,7 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
 
     /* Restore original read positions. */
     reader->stables_data_offset = orig_stables_data_offset;
+    reader->stables_row_end     = orig_stables_row_end;
     reader->cur_read_buffer     = orig_read_buffer;
     reader->cur_read_offset     = orig_read_offset;
     reader->cur_read_end        = orig_read_end;

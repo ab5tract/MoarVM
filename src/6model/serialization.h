@@ -80,6 +80,11 @@ struct MVMSerializationReader {
     MVMint32 contexts_data_offset;
     MVMint32 param_interns_data_offset;
 
+    /* Where the STable row being read ends: the start of the next row, or
+     * the end of the STables data for the last row. A struct REPR's row has
+     * a tail there that an earlier reader never reaches (Q1g (i-b)). */
+    MVMint32 stables_row_end;
+
     /* Limits up to where we can read stables, objects and contexts data. */
     char *stables_data_end;
     char *objects_data_end;

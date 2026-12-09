@@ -951,12 +951,24 @@ static void serialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializ
     for(i = 0; i < num_slots; i++){
         MVM_serialization_write_int(tc, writer, repr_data->initialize_slots[i]);
     }
+
+    /* The tail (Q1g (i-b)): the declared dimension of each inlined array,
+     * in attribute order. A reader of before it never reads it: the REPR
+     * data is the last thing in the row. A type read from a row without a
+     * tail has no dimensions and writes none. */
+    if (repr_data->inlined_array_dimensions) {
+        for (i = 0; i < repr_data->num_attributes; i++) {
+            MVMint32 location = repr_data->attribute_locations[i];
+            if ((location & MVM_CSTRUCT_ATTR_MASK) == MVM_CSTRUCT_ATTR_CARRAY && (location & MVM_CSTRUCT_ATTR_INLINED))
+                MVM_serialization_write_int(tc, writer, repr_data->inlined_array_dimensions[i]);
+        }
+    }
 }
 
 /* Deserializes the REPR data. */
 static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {
     MVM_nativecall_deserialize_struct_repr_data(tc, st, reader, "CStruct",
-        sizeof(MVMCStructREPRData), 1);
+        sizeof(MVMCStructREPRData), 1, 1);
 }
 
 static void deserialize_stable_size(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {

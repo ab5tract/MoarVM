@@ -93,7 +93,7 @@ MVMint16 MVM_nativecall_get_arg_type(MVMThreadContext *tc, MVMObject *info, MVMi
 void MVM_nativecall_fill_var_arg_types(MVMThreadContext *tc, MVMArgs args, MVMuint64 variadic_rw_bitfield, MVMint16 *arg_types, MVMint16 i, MVMint16 num_args, unsigned int interval_id);
 void MVM_nativecall_deserialize_struct_repr_data(MVMThreadContext *tc, MVMSTable *st,
     MVMSerializationReader *reader, const char *repr_name, size_t repr_data_size,
-    MVMint32 offsets_ordered);
+    MVMint32 offsets_ordered, MVMint32 has_inlined_array_dimensions);
 MVMint8 MVM_nativecall_build(MVMThreadContext *tc, MVMObject *site, MVMString *lib,
     MVMString *sym, MVMString *conv, MVMObject *arg_spec, MVMObject *ret_spec);
 void MVM_nativecall_setup(MVMThreadContext *tc, MVMNativeCallBody *body, unsigned int interval_id);

@@ -840,7 +840,7 @@ static void serialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializ
 /* Deserializes the REPR data. */
 static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {
     MVM_nativecall_deserialize_struct_repr_data(tc, st, reader, "CUnion",
-        sizeof(MVMCUnionREPRData), 0);
+        sizeof(MVMCUnionREPRData), 0, 0);
 }
 
 static void deserialize_stable_size(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {
