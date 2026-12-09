@@ -3238,6 +3238,26 @@ void MVM_serialization_unwind_reader_entries(MVMThreadContext *tc) {
     }
 }
 
+/* Throws for a demand of an empty slot of a serialization context that has
+ * no reader: a load of the context failed and the reader was removed, or
+ * the program made the context and stored nothing in that slot. The
+ * caller has released the context's mutex. slot_kind is "object",
+ * "STable" or "code object". A context made by the program may have no
+ * description; it is named by its handle then. */
+MVM_NO_RETURN static void throw_empty_slot_without_reader(MVMThreadContext *tc,
+        MVMSerializationContext *sc, const char *slot_kind, MVMint64 idx) MVM_NO_RETURN_ATTRIBUTE;
+MVM_NO_RETURN static void throw_empty_slot_without_reader(MVMThreadContext *tc,
+        MVMSerializationContext *sc, const char *slot_kind, MVMint64 idx) {
+    MVMString *context_name   = sc->body->description && IS_CONCRETE(sc->body->description)
+        ? sc->body->description
+        : sc->body->handle;
+    char      *c_context_name = MVM_string_utf8_encode_C_string(tc, context_name);
+    char      *waste[]        = { c_context_name, NULL };
+    MVM_exception_throw_adhoc_free(tc, waste,
+        "No %s at index %"PRId64" of serialization context '%s': the slot is empty and the context has no reader (a load of it failed, or nothing was stored there)",
+        slot_kind, idx, c_context_name);
+}
+
 /* Demands that we finish deserializing an object. */
 MVMObject * MVM_serialization_demand_object(MVMThreadContext *tc, MVMSerializationContext *sc, MVMint64 idx) {
     MVMSerializationReader      *sr;
@@ -3254,8 +3274,13 @@ MVMObject * MVM_serialization_demand_object(MVMThreadContext *tc, MVMSerializati
     }
 
     /* The reader is looked at with the lock held: a deserialization that
-     * failed on another thread while this one waited has freed it. */
+     * failed on another thread while this one waited has freed it. Without
+     * a reader nothing can fill the slot. */
     sr = sc->body->sr;
+    if (!sr) {
+        MVM_reentrantmutex_unlock(tc, (MVMReentrantMutex *)sc->body->mutex);
+        throw_empty_slot_without_reader(tc, sc, "object", idx);
+    }
     enter_reader(tc, &entry, sc, sr, 1);
 
     /* While repossessions are being processed, a slot may be the
@@ -3354,6 +3379,10 @@ MVMSTable * MVM_serialization_demand_stable(MVMThreadContext *tc, MVMSerializati
 
     /* The reader is looked at with the lock held, as for an object. */
     sr = sc->body->sr;
+    if (!sr) {
+        MVM_reentrantmutex_unlock(tc, (MVMReentrantMutex *)sc->body->mutex);
+        throw_empty_slot_without_reader(tc, sc, "STable", idx);
+    }
     enter_reader(tc, &entry, sc, sr, 1);
 
     if ((MVMuint64)idx < sr->root.sc->body->num_param_intern_st_lookup && sr->root.sc->body->param_intern_st_lookup[idx]) {
@@ -3415,6 +3444,19 @@ MVMObject * MVM_serialization_demand_code(MVMThreadContext *tc, MVMSerialization
         MVM_reentrantmutex_lock(tc, (MVMReentrantMutex *)sc->body->mutex);
     }
     sr = sc->body->sr;
+    if (!sr) {
+        /* Without a reader the context's own list is the one to look in
+         * (it is the reader's list while there is one), and nothing can
+         * fill an empty slot. */
+        MVMObject *root_codes = sc->body->root_codes;
+        MVMObject *found      = root_codes && (MVMuint64)idx < MVM_repr_elems(tc, root_codes)
+            ? MVM_repr_at_pos_o(tc, root_codes, idx)
+            : NULL;
+        MVM_reentrantmutex_unlock(tc, (MVMReentrantMutex *)sc->body->mutex);
+        if (!MVM_is_null(tc, found))
+            return found;
+        throw_empty_slot_without_reader(tc, sc, "code object", idx);
+    }
     enter_reader(tc, &entry, sc, sr, 1);
     if (!MVM_is_null(tc, MVM_repr_at_pos_o(tc, sr->codes_list, idx))) {
         leave_reader(tc, &entry);
