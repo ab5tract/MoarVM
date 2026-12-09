@@ -24,4 +24,7 @@ test {
     _ = @import("test/alloc_wrappers_test.zig");
     // Nor moar.h's ALIGNOF, which the C REPRs' storage specs use.
     _ = @import("test/alignof_test.zig");
+    // NFA's reader, a C REPR in every selection, whose stores of what it
+    // reads go through the write barrier.
+    _ = @import("test/nfa_deserialize_test.zig");
 }

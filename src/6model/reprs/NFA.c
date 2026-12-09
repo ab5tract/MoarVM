@@ -215,8 +215,9 @@ static void deserialize(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, vo
     MVMNFABody *body = (MVMNFABody *)data;
     MVMint64 i, j;
 
-    /* Read fates. */
-    body->fates = MVM_serialization_read_ref(tc, reader);
+    /* Read fates. Through the write barrier, as every other reference the
+     * readers store: the value need not be as old as the NFA (OB122). */
+    MVM_ASSIGN_REF(tc, &(root->header), body->fates, MVM_serialization_read_ref(tc, reader));
 
     /* Read number of states. */
     body->num_states = MVM_serialization_read_int(tc, reader);
