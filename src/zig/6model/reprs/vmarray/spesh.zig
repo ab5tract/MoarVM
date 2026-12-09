@@ -22,7 +22,7 @@ const Reg = c.MVMRegister;
 const array_size_lit: c.MVMint16 = @sizeOf(c.MVMArray);
 const elems_offset_lit: c.MVMint16 = @offsetOf(c.MVMArray, "body") + @offsetOf(c.MVMArrayBody, "elems");
 
-/// The REPR's `spesh` (VMArray.c:1722-1757, row 36), the same instructions
+/// The REPR's `spesh` (VMArray.c:1722-1763, row 36), the same instructions
 /// with the same operands:
 /// - `create` of a type without `MVM_FINALIZE_TYPE` becomes
 ///   `sp_fastcreate target, sizeof(MVMArray), <spesh slot of the STable>`;
@@ -30,8 +30,12 @@ const elems_offset_lit: c.MVMint16 = @offsetOf(c.MVMArray, "body") + @offsetOf(c
 ///   be a concrete object of the type. The type is noted as used
 ///   (`serial.noteTypeUsed`): the specialised code allocates without the
 ///   REPR's `allocate` slot.
-/// - `elems` becomes `sp_get_i64 target, obj, offsetof(MVMArray,
-///   body.elems)`, with the comment "specialized from elems on VMArray".
+/// - `elems` on an object known to be concrete (its facts have
+///   `MVM_SPESH_FACT_CONCRETE`, read with `MVM_spesh_get_and_use_facts`)
+///   becomes `sp_get_i64 target, obj, offsetof(MVMArray, body.elems)`, with
+///   the comment "specialized from elems on VMArray"; on any other object
+///   it is left as it is, so a type object is refused as the interpreter
+///   refuses it (OB183).
 /// Every other instruction is left as it is.
 pub fn spesh(tc: Tc, st: St, g: [*c]c.MVMSpeshGraph, bb: [*c]c.MVMSpeshBB, ins: [*c]c.MVMSpeshIns) callconv(.c) void {
     _ = bb;
@@ -52,7 +56,7 @@ pub fn spesh(tc: Tc, st: St, g: [*c]c.MVMSpeshGraph, bb: [*c]c.MVMSpeshBB, ins: 
             tgt_facts.*.flags |= c.MVM_SPESH_FACT_KNOWN_TYPE | c.MVM_SPESH_FACT_CONCRETE;
             tgt_facts.*.type = st.*.WHAT;
         },
-        c.MVM_OP_elems => {
+        c.MVM_OP_elems => if ((c.MVM_spesh_get_and_use_facts(tc, g, ins.*.operands[1]).*.flags & c.MVM_SPESH_FACT_CONCRETE) != 0) {
             const target = ins.*.operands[0];
             const obj = ins.*.operands[1];
 
@@ -69,7 +73,7 @@ pub fn spesh(tc: Tc, st: St, g: [*c]c.MVMSpeshGraph, bb: [*c]c.MVMSpeshBB, ins: 
 }
 
 /// The C types of the two static functions the JIT calls directly
-/// (VMArray.c:1804 `vmarray_bind_pos_int64`, 1829 `vmarray_at_pos_int64`):
+/// (VMArray.c:1810 `vmarray_bind_pos_int64`, 1835 `vmarray_at_pos_int64`):
 /// the positional functions without the root and, for at_pos, without the
 /// register kind. The JIT builds its call from these (src/jit/graph.c).
 pub const JitAtPos = fn (Tc, St, ?*anyopaque, c.MVMint64, [*c]Reg) callconv(.c) void;
@@ -95,7 +99,7 @@ fn fastImpls(comptime E: type) [4]FastImpl {
     };
 }
 
-/// The function `MVM_VMArray_find_fast_impl_for_jit` (VMArray.c:1850-1890)
+/// The function `MVM_VMArray_find_fast_impl_for_jit` (VMArray.c:1856-1896)
 /// over the element operations `E` (`elements.Elements(S)`). The `inline
 /// for` generates, per entry of `fastImpls(E)`, the C's `case` for that
 /// op: a register kind other than the entry's gives NULL before the REPR

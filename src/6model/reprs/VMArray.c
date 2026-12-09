@@ -1742,6 +1742,10 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
         break;
     }
     case MVM_OP_elems: {
+        /* Only on an object known to be concrete: a type object has no
+         * body, and the interpreter refuses elems on it (OB183). */
+        MVMSpeshFacts *obj_facts = MVM_spesh_get_and_use_facts(tc, g, ins->operands[1]);
+        if (obj_facts->flags & MVM_SPESH_FACT_CONCRETE) {
             MVMSpeshOperand target   = ins->operands[0];
             MVMSpeshOperand obj      = ins->operands[1];
 
@@ -1752,6 +1756,8 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
             ins->operands[0]          = target;
             ins->operands[1]          = obj;
             ins->operands[2].lit_i16 = offsetof(MVMArray, body.elems);
+        }
+        break;
     }
     }
 }
