@@ -107,8 +107,46 @@ static MVMObject * index_mapping_and_flat_list(MVMThreadContext *tc, MVMObject *
     return flat_list;
 }
 
-static MVMint32 round_up_to_multi(MVMint32 i, MVMint32 m) {
-    return (MVMint32)((i + m - 1) / m) * m;
+static MVMint64 round_up_to_multi(MVMint64 i, MVMint64 m) {
+    return ((i + m - 1) / m) * m;
+}
+
+/* The largest struct: its size and every offset are MVMint32 (Q3b). */
+#define MVM_NATIVE_STRUCT_MAX_SIZE 2147483647
+
+MVM_NO_RETURN static void struct_too_large(MVMThreadContext *tc, MVMSTable *st,
+        MVMCStructREPRData *repr_data, MVMuint64 size) MVM_NO_RETURN_ATTRIBUTE;
+static void struct_too_large(MVMThreadContext *tc, MVMSTable *st,
+        MVMCStructREPRData *repr_data, MVMuint64 size) {
+    MVM_gc_allocate_gen2_default_clear(tc);
+    free_repr_data(repr_data);
+    MVM_exception_throw_adhoc(tc,
+        "While composing %s: struct too large (%"PRIu64" bytes); a CStruct can have %d at most",
+        MVM_6model_get_stable_debug_name(tc, st), size, MVM_NATIVE_STRUCT_MAX_SIZE);
+}
+
+/* The width in bits of an inlined array of `dimension` elements of
+ * `element_bits` each, from offset `offset`; refused when the struct would
+ * pass the largest size. */
+static MVMint64 inlined_array_bits(MVMThreadContext *tc, MVMSTable *st, MVMCStructREPRData *repr_data,
+        MVMint64 offset, MVMint64 element_bits, MVMint64 dimension) {
+    MVMuint64 element_bytes = (MVMuint64)element_bits / 8;
+    if (dimension > 0 && element_bytes > 0
+            && (MVMuint64)dimension > (MVM_NATIVE_STRUCT_MAX_SIZE - (MVMuint64)offset) / element_bytes) {
+        MVMuint64 array_bytes = (MVMuint64)dimension > UINT64_MAX / element_bytes
+            ? UINT64_MAX : (MVMuint64)dimension * element_bytes;
+        struct_too_large(tc, st, repr_data,
+            array_bytes > UINT64_MAX - (MVMuint64)offset ? UINT64_MAX : array_bytes + (MVMuint64)offset);
+    }
+    return element_bits * dimension;
+}
+
+/* The number of dimensions an attribute's "dimensions" object gives: its
+ * elements, as of any positional; a type object or a null gives none. */
+static MVMint64 attribute_dimension_count(MVMThreadContext *tc, MVMObject *dimensions) {
+    if (MVM_is_null(tc, dimensions) || !IS_CONCRETE(dimensions))
+        return 0;
+    return MVM_repr_elems(tc, dimensions);
 }
 
 /* This works out an allocation strategy for the object. It takes care of
@@ -131,8 +169,8 @@ static void compute_allocation_strategy(MVMThreadContext *tc, MVMObject *repr_in
     /* Otherwise, we need to compute the allocation strategy.  */
     else {
         /* We track the size of the struct, which is what we'll want offsets into. */
-        MVMint32 cur_size    = 0;
-        MVMint32 struct_size = 0;
+        MVMint64 cur_size    = 0;
+        MVMint64 struct_size = 0;
 
         /* Get number of attributes and set up various counters. */
         MVMint32 num_attrs        = MVM_repr_elems(tc, flat_list);
@@ -164,11 +202,8 @@ static void compute_allocation_strategy(MVMThreadContext *tc, MVMObject *repr_in
             MVMObject *inlined_val = MVM_repr_at_key_o(tc, attr, tc->instance->str_consts.inlined);
             MVMint64 inlined = !MVM_is_null(tc, inlined_val) && MVM_repr_get_int(tc, inlined_val);
             MVMObject *dimensions         = MVM_repr_at_key_o(tc, attr, tc->instance->str_consts.dimensions);
-            MVMP6opaqueREPRData *dim_repr = (MVMP6opaqueREPRData *)STABLE(dimensions)->REPR_data;
-            MVMint64 num_dimensions       = dim_repr && dim_repr->pos_del_slot >= 0
-                                          ? MVM_repr_elems(tc, dimensions)
-                                          : 0;
-            MVMint32   bits  = sizeof(void *) * 8;
+            MVMint64 num_dimensions       = attribute_dimension_count(tc, dimensions);
+            MVMint64   bits  = sizeof(void *) * 8;
             MVMint32   align = ALIGNOF(void *);
 
             repr_data->inlined_array_dimensions[i] = -1;
@@ -238,6 +273,12 @@ static void compute_allocation_strategy(MVMThreadContext *tc, MVMObject *repr_in
                         repr_data->inlined_array_dimensions[i] = 1;
                         if (num_dimensions > 0) {
                             MVMint64 dim_one     =  MVM_repr_at_pos_i(tc, dimensions, 0);
+                            if (dim_one < 0) {
+                                MVM_gc_allocate_gen2_default_clear(tc);
+                                free_repr_data(repr_data);
+                                MVM_exception_throw_adhoc(tc,
+                                    "CStruct: an inlined CArray attribute cannot have a negative dimension (%"PRId64")", dim_one);
+                            }
                             MVMObject *elem_type = carray_repr_data->elem_type;
                             repr_data->inlined_array_dimensions[i] = (MVMint32)dim_one;
 
@@ -246,16 +287,16 @@ static void compute_allocation_strategy(MVMThreadContext *tc, MVMObject *repr_in
                             // b) struct *foo [32] alias;
                             if (carray_repr_data->elem_kind == MVM_CARRAY_ELEM_KIND_CSTRUCT) {
                                 MVMCStructREPRData *cstruct_repr_data = (MVMCStructREPRData *)STABLE(elem_type)->REPR_data;
-                                bits                                  = cstruct_repr_data->struct_size * 8 * dim_one;
+                                bits                                  = inlined_array_bits(tc, st, repr_data, cur_size, (MVMint64)cstruct_repr_data->struct_size * 8, dim_one);
                                 align                                 = cstruct_repr_data->struct_align;
                             }
                             else if (carray_repr_data->elem_kind == MVM_CARRAY_ELEM_KIND_NUMERIC) {
                                 const MVMStorageSpec *spec = REPR(elem_type)->get_storage_spec(tc, STABLE(elem_type));
-                                bits  = bits * dim_one;
+                                bits  = inlined_array_bits(tc, st, repr_data, cur_size, bits, dim_one);
                                 align = spec->align;
                             }
                             else {
-                                bits  = bits * dim_one;
+                                bits  = inlined_array_bits(tc, st, repr_data, cur_size, bits, dim_one);
                             }
                         }
                     }
@@ -340,7 +381,7 @@ static void compute_allocation_strategy(MVMThreadContext *tc, MVMObject *repr_in
                 MVM_gc_allocate_gen2_default_clear(tc);
                 free_repr_data(repr_data);
                 MVM_exception_throw_adhoc(tc,
-                    "CStruct only supports native types that are a multiple of 8 bits wide (was passed: %"PRId32")", bits);
+                    "CStruct only supports native types that are a multiple of 8 bits wide (was passed: %"PRId64")", bits);
             }
 
             /* Do allocation. */
@@ -354,7 +395,9 @@ static void compute_allocation_strategy(MVMThreadContext *tc, MVMObject *repr_in
             if (align > repr_data->struct_align)
                 repr_data->struct_align = align;
 
-            repr_data->struct_offsets[i] = cur_size;
+            if (cur_size + bits / 8 > MVM_NATIVE_STRUCT_MAX_SIZE)
+                struct_too_large(tc, st, repr_data, (MVMuint64)(cur_size + bits / 8));
+            repr_data->struct_offsets[i] = (MVMint32)cur_size;
             cur_size += bits / 8;
 
             struct_size = round_up_to_multi(struct_size, align) + bits/8;
@@ -362,7 +405,10 @@ static void compute_allocation_strategy(MVMThreadContext *tc, MVMObject *repr_in
 
         /* Finally, put computed allocation size in place; it's body size plus
          * header size. Also number of markables and sentinels. */
-        repr_data->struct_size = round_up_to_multi(struct_size, repr_data->struct_align);
+        struct_size = round_up_to_multi(struct_size, repr_data->struct_align);
+        if (struct_size > MVM_NATIVE_STRUCT_MAX_SIZE)
+            struct_too_large(tc, st, repr_data, (MVMuint64)struct_size);
+        repr_data->struct_size = (MVMint32)struct_size;
         if (repr_data->initialize_slots)
             repr_data->initialize_slots[cur_init_slot] = -1;
     }
