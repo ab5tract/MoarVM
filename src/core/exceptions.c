@@ -345,11 +345,13 @@ static LocatedHandler search_for_handler_from(MVMThreadContext *tc, MVMFrame *f,
  * so that when we return to the runloop, we're in the handler). If there is
  * an exception object already, it will be used; NULL can be passed if there
  * is not one, meaning it will be created if needed (based on the category
- * parameter; if ex_obj is passed, the category is not used). */
+ * parameter; if ex_obj is passed, the category is not used). throw_set_origin
+ * is true when the throw that called this set the exception's origin to its
+ * current frame: only that throw marks the origin's caller chain (below). */
 static void unwind_after_handler(MVMThreadContext *tc, void *sr_data);
 static void cleanup_active_handler(MVMThreadContext *tc, void *sr_data);
 static void run_handler(MVMThreadContext *tc, LocatedHandler lh, MVMObject *ex_obj,
-                        MVMuint32 category, MVMObject *payload) {
+                        MVMuint32 category, MVMObject *payload, MVMuint32 throw_set_origin) {
     switch (lh.handler->action) {
     case MVM_EX_ACTION_GOTO_WITH_PAYLOAD:
         if (payload)
@@ -394,8 +396,14 @@ static void run_handler(MVMThreadContext *tc, LocatedHandler lh, MVMObject *ex_o
             MVM_ASSIGN_REF(tc, &(ex_obj->header), ((MVMException *)ex_obj)->body.payload, payload);
         }
 
-        /* Preserve the frame caller chain, so we can do backtraces. */
-        MVMFrame *pres_frame = ((MVMException *)ex_obj)->body.origin;
+        /* Preserve the frame caller chain, so we can do backtraces. Only the
+         * throw that set the origin does so: it runs on the thread that runs
+         * the whole chain, while every frame of it is live. A later throw of
+         * the same exception (a rethrow, perhaps on another thread, such as
+         * an await of a broken promise) does not: the frames may belong to
+         * a thread that is leaving them, and freeing their extra blocks as it
+         * goes (OB56). */
+        MVMFrame *pres_frame = throw_set_origin ? ((MVMException *)ex_obj)->body.origin : NULL;
         while (pres_frame) {
             MVMFrameExtra *extra = MVM_frame_extra(tc, pres_frame);
             extra->caller_info_needed = 1;
@@ -753,7 +761,7 @@ void MVM_exception_throwcat(MVMThreadContext *tc, MVMuint8 mode, MVMuint32 cat, 
         }
         panic_unhandled_cat(tc, cat);
     }
-    run_handler(tc, lh, NULL, cat, NULL);
+    run_handler(tc, lh, NULL, cat, NULL, 0);
 }
 
 void MVM_exception_die(MVMThreadContext *tc, MVMString *str, MVMRegister *rr) {
@@ -804,12 +812,14 @@ void MVM_exception_throwobj(MVMThreadContext *tc, MVMuint8 mode, MVMObject *ex_o
         panic_unhandled_ex(tc, ex);
     }
 
+    MVMuint32 throw_set_origin = 0;
     if (!ex->body.origin) {
         MVM_ASSIGN_REF(tc, &(ex->common.header), ex->body.origin, tc->cur_frame);
         ex->body.throw_address = *(tc->interp_cur_op);
+        throw_set_origin = 1;
     }
 
-    run_handler(tc, lh, ex_obj, 0, NULL);
+    run_handler(tc, lh, ex_obj, 0, NULL, throw_set_origin);
 }
 
 /* Throws an exception of the specified category and with the specified payload.
@@ -823,7 +833,7 @@ void MVM_exception_throwpayload(MVMThreadContext *tc, MVMuint8 mode, MVMuint32 c
         }
         panic_unhandled_cat(tc, cat);
     }
-    run_handler(tc, lh, NULL, cat, payload);
+    run_handler(tc, lh, NULL, cat, payload, 0);
 }
 
 void MVM_exception_resume(MVMThreadContext *tc, MVMObject *ex_obj) {
@@ -1011,7 +1021,7 @@ MVM_NO_RETURN void MVM_exception_throw_adhoc_free_va(MVMThreadContext *tc, char 
 
     /* Run the handler, which doesn't actually run it but rather sets up the
      * interpreter so that when we return to it, we'll be at the handler. */
-    run_handler(tc, lh, (MVMObject *)ex, MVM_EX_CAT_CATCH, NULL);
+    run_handler(tc, lh, (MVMObject *)ex, MVM_EX_CAT_CATCH, NULL, 1);
 
     /* Clear any C stack temporaries that code may have pushed before throwing
      * the exception, release any needed mutex, and put back what the
