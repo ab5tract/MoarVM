@@ -12,6 +12,9 @@
 //! - D9: `MVM_repr_box_uint` gives the int cache's object for 0 to 14, the
 //!   same object `MVM_repr_box_int` gives for the value, and tests the value
 //!   as unsigned (2**64-1 is not the cached -1).
+//! - OB182 (the last wave): `MVM_coerce_u_s` (src/core/coerce.c), which the
+//!   interpreter's, the JIT's and the specialiser's `coerce_us` call, gives
+//!   the unsigned decimal form (2**64-1 is not "-1"), cached or not.
 //!
 //! What throws runs in a forked child (`childRun` of p6int_test.zig).
 //! reprconv.c is C in every `-Dzig-reprs` selection; the array type's REPR
@@ -184,4 +187,31 @@ test "box_uint shares the int cache's object for 0 to 14, tested as unsigned" {
     const boxed_all_ones = c.MVM_repr_box_uint(tc, int_type, all_ones);
     try expect(boxed_all_ones != c.MVM_repr_box_int(tc, int_type, -1));
     try expectEqual(all_ones, c.MVM_repr_get_uint(tc, boxed_all_ones));
+}
+
+test "coerce_u_s gives the unsigned decimal form" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const Case = struct { value: u64, text: []const u8 };
+    const cases = [_]Case{
+        .{ .value = std.math.maxInt(u64), .text = "18446744073709551615" },
+        .{ .value = @as(u64, 1) << 63, .text = "9223372036854775808" },
+        .{ .value = (@as(u64, 1) << 63) - 1, .text = "9223372036854775807" },
+        .{ .value = 0, .text = "0" },
+        .{ .value = 5, .text = "5" },
+        .{ .value = 12345678, .text = "12345678" },
+        .{ .value = 123456789, .text = "123456789" },
+    };
+    // Twice: the second round of the small values reads the int cache.
+    for (0..2) |round| {
+        for (cases) |case| {
+            errdefer std.debug.print("round {d}, value {d}\n", .{ round, case.value });
+            const string = c.MVM_coerce_u_s(tc, case.value);
+            const encoded = c.MVM_string_utf8_encode_C_string(tc, string);
+            defer c.MVM_free(encoded);
+            try std.testing.expectEqualStrings(case.text, std.mem.span(encoded));
+        }
+    }
 }

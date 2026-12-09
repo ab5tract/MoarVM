@@ -196,7 +196,7 @@ MVMString * MVM_coerce_u_s(MVMThreadContext *tc, MVMuint64 i) {
     else {
         buffer = MVM_malloc(max_size);
     }
-    const int len = i64toa_jeaiii(i, buffer) - buffer;
+    const int len = u64toa_jeaiii(i, buffer) - buffer;
     if (0 <= len) {
         if (max_size > 8)
             result = MVM_string_ascii_from_buf_nocheck(tc, (MVMGrapheme8 *)buffer, len);
@@ -209,7 +209,7 @@ MVMString * MVM_coerce_u_s(MVMThreadContext *tc, MVMuint64 i) {
     else {
         if (max_size > 8)
             MVM_free(buffer);
-        MVM_exception_throw_adhoc(tc, "Could not stringify integer (%"PRId64")", i);
+        MVM_exception_throw_adhoc(tc, "Could not stringify integer (%"PRIu64")", i);
     }
 }
 
