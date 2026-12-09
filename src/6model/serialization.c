@@ -3082,8 +3082,31 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
     }
 }
 
-/* Deserializes a single object. */
+/* Deserializes a single object.
+ *
+ * The object, and the body pointers the REPR's deserialize derives from it,
+ * are held in C locals that are not rooted, across calls that can allocate
+ * and, when a reference leads into another serialization context, block on
+ * that context's mutex, where another thread's collection can run. That is
+ * sound because the object is never moved or swept here (OB24, struck):
+ * - this is called only from work_loop, and every entry into work_loop (the
+ *   three demands and MVM_serialization_deserialize) raises
+ *   allocate_in_gen2 first, so every object the reader allocates, stubs
+ *   included, is in the old generation, which a collection does not move;
+ * - the object is root_objects[i] of the reader's context, which each entry
+ *   roots for the whole read, and the context's gc_mark marks root_objects,
+ *   so a full collection does not sweep it either;
+ * - a repossessed object is the one object here the reader did not
+ *   allocate: MVM_serialization_deserialize refuses a load whose
+ *   repossession table names one that is not in the old generation
+ *   (refuse_young_repossession_targets, OB121) before anything is
+ *   repossessed.
+ * What the reader allocates beside the objects it reads (the arrays and
+ * hashes of read_array_var and read_hash_str_var, the STable read aside,
+ * a repossession's backup) is rooted where it is held. */
 static void deserialize_object(MVMThreadContext *tc, MVMSerializationReader *reader, MVMint32 i, MVMObject *obj) {
+    assert(obj->header.flags2 & MVM_CF_SECOND_GEN);
+
     /* We've no more to do for type objects. */
     if (IS_CONCRETE(obj)) {
         /* Calculate location of object's table row. */
@@ -3561,6 +3584,56 @@ void MVM_serialization_force_stable(MVMThreadContext *tc, MVMSerializationReader
     }
 }
 
+/* Refuses a load whose repossession table names an object or an STable that
+ * is not in the old generation (OB121). A repossessed object or STable is
+ * read like one the reader made (deserialize_object, the REPRs'
+ * deserialize, deserialize_stable), through C locals that are not rooted,
+ * which is sound only for what a collection does not move. The reader
+ * allocates in the old generation, so the originals a unit loaded earlier
+ * are old; but a program can put a fresh object (and, with a new type, its
+ * STable) into a context's slot itself (nqp::scsetobj), and a young one is
+ * moved by the next collection. This pass runs before the first
+ * repossession: a refusal leaves every slot, object and STable as it was.
+ * Only what a slot already holds is looked at, without a demand: an empty
+ * slot is filled by a demand, which allocates in the old generation, or
+ * refused there, and a row whose dependency index is out of range is
+ * refused by repossess as before. */
+static void refuse_young_repossession_targets(MVMThreadContext *tc, MVMSerializationReader *reader) {
+    MVMint32 i;
+    for (i = 0; i < reader->root.num_repos; i++) {
+        char *table_row = reader->root.repos_table + i * REPOS_TABLE_ENTRY_SIZE;
+        MVMint32  repo_type  = read_int32(table_row, 0);
+        MVMuint32 slot       = read_int32(table_row, 4);
+        MVMuint32 orig_sc_id = read_int32(table_row, 8);
+        MVMuint32 orig_idx   = read_int32(table_row, 12);
+        MVMSerializationContextBody *orig_body;
+
+        /* Context 0 is the one being read, whose slots are still empty. */
+        if (orig_sc_id == 0 || orig_sc_id - 1 >= reader->root.num_dependencies)
+            continue;
+        orig_body = reader->root.dependent_scs[orig_sc_id - 1]->body;
+
+        if (repo_type == 0) {
+            MVMObject *orig_obj = orig_idx < orig_body->num_objects
+                ? orig_body->root_objects[orig_idx]
+                : NULL;
+            if (orig_obj && !(orig_obj->header.flags2 & MVM_CF_SECOND_GEN))
+                fail_deserialize(tc, NULL, reader,
+                    "Object repossession slot %u targets an object that is not in the old generation",
+                    slot);
+        }
+        else if (repo_type == 1) {
+            MVMSTable *orig_st = orig_idx < orig_body->num_stables
+                ? orig_body->root_stables[orig_idx]
+                : NULL;
+            if (orig_st && !(orig_st->header.flags2 & MVM_CF_SECOND_GEN))
+                fail_deserialize(tc, NULL, reader,
+                    "STable repossession slot %u targets an STable that is not in the old generation",
+                    slot);
+        }
+    }
+}
+
 /* Repossess an object or STable. Ignores those not matching the specified
  * type (where 0 = object, 1 = STable). */
 static void repossess(MVMThreadContext *tc, MVMSerializationReader *reader, MVMint64 i,
@@ -3807,6 +3880,10 @@ void MVM_serialization_deserialize(MVMThreadContext *tc, MVMSerializationContext
     /* Handle any type parameterization interning, meaning we should not
      * deserialize our own versions of things. */
     collect_param_interns(tc, reader);
+
+    /* Refuse the load before anything is repossessed if a repossession
+     * target is young (OB121). */
+    refuse_young_repossession_targets(tc, reader);
 
     /* If we're repossessing STables and objects from other SCs, then first
       * get those raw objects into our root set. Note we do all the STables,
