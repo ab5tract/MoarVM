@@ -508,6 +508,349 @@ test "a row with an inlined array whose type has no element size reads no tail" 
     try both_result.expectHas("dimensions: 4 2\n");
 }
 
+test "each refusal of a struct row has its text, and leaves the STable without REPR data" {
+    // P4's texts (section 4 of the proposal), each reached by a row with
+    // one damage of the sound row. Task 4 ran three damages only.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    const types = Types.make(tc);
+
+    const sound = soundRow(&types);
+    var struct_size = sound;
+    struct_size.struct_size = -1;
+    var struct_size_large = sound;
+    struct_size_large.struct_size = 2147483648;
+    var struct_align = sound;
+    struct_align.struct_align = -1;
+    var struct_align_zero = sound;
+    struct_align_zero.struct_align = 0;
+    var attribute_count = sound;
+    attribute_count.written_attribute_count = -1;
+    var attribute_count_large = sound;
+    attribute_count_large.written_attribute_count = 134217728;
+    var child_count = sound;
+    child_count.num_child_objs = 5;
+    var child_count_short = sound;
+    child_count_short.num_child_objs = 2;
+    var class_count = sound;
+    class_count.class_count = -1;
+    var slot_count = sound;
+    slot_count.written_slot_count = 5;
+    var slot = sound;
+    slot.initialize_slots = &.{ 0, 4 };
+    var slot_negative = sound;
+    slot_negative.initialize_slots = &.{-1};
+    var slot_without_stable = sound;
+    slot_without_stable.initialize_slots = &.{ 0, 2 };
+    var dimension = sound;
+    dimension.tail = &.{5};
+    var dimension_negative = sound;
+    dimension_negative.tail = &.{-1};
+
+    const Case = struct { row: StructRow, message: []const u8 };
+    const cases = [_]Case{
+        .{ .row = struct_size, .message = "Serialization error: CStruct's struct size out of range (-1 bytes)." },
+        .{ .row = struct_size_large, .message = "Serialization error: CStruct's struct size out of range (2147483648 bytes)." },
+        .{ .row = struct_align, .message = "Serialization error: CStruct's struct alignment out of range (-1)." },
+        .{ .row = struct_align_zero, .message = "Serialization error: CStruct's struct alignment out of range (0)." },
+        .{ .row = attribute_count, .message = "Serialization error: CStruct's number of attributes out of range (-1)." },
+        .{ .row = attribute_count_large, .message = "Serialization error: CStruct's number of attributes out of range (134217728)." },
+        .{ .row = child_count, .message = "Serialization error: CStruct's number of child objects out of range (5)." },
+        .{ .row = withAttribute(sound, 3, .{ .location = location(7, false, 2), .offset = 24, .member_type = types.carray_int8 }), .message = "Serialization error: CStruct's attribute 3 has an unknown kind (7)." },
+        .{ .row = withAttribute(sound, 0, .{ .location = location(attr_in_struct, true, 32), .offset = 0, .flattened = types.int32 }), .message = "Serialization error: CStruct's attribute 0 is marked inlined with a kind that cannot be (0)." },
+        .{ .row = withAttribute(sound, 2, .{ .location = location(attr_cptr, true, 1), .offset = 16 }), .message = "Serialization error: CStruct's attribute 2 is marked inlined with a kind that cannot be (3)." },
+        .{ .row = withAttribute(sound, 0, .{ .location = location(attr_in_struct, false, 16), .offset = 0, .flattened = types.int32 }), .message = "Serialization error: CStruct's attribute 0 has a width that is not its type's (16 bits)." },
+        .{ .row = withAttribute(sound, 0, .{ .location = location(attr_in_struct, false, 24), .offset = 0, .flattened = types.int32 }), .message = "Serialization error: CStruct's attribute 0 has a width that is not its type's (24 bits)." },
+        .{ .row = withAttribute(sound, 0, .{ .location = location(attr_in_struct, false, 32), .offset = 0 }), .message = "Serialization error: CStruct's attribute 0 is a flattened number without a storage type." },
+        .{ .row = withAttribute(sound, 1, .{ .location = location(attr_string, false, 1), .offset = 8, .flattened = types.str, .member_type = types.str }), .message = "Serialization error: CStruct's attribute 1 has child object slot 1 where slot 0 is expected." },
+        .{ .row = child_count_short, .message = "Serialization error: CStruct's number of child objects (2) is not the number its attributes need (3)." },
+        .{ .row = withAttribute(sound, 2, .{ .location = location(attr_cptr, false, 1), .offset = 40 }), .message = "Serialization error: CStruct's attribute 2 lies outside the struct (offset 40, struct size 28)." },
+        .{ .row = withAttribute(sound, 2, .{ .location = location(attr_cptr, false, 1), .offset = 24 }), .message = "Serialization error: CStruct's attribute 2 lies outside the struct (offset 24, struct size 28)." },
+        .{ .row = withAttribute(sound, 2, .{ .location = location(attr_cptr, false, 1), .offset = 4 }), .message = "Serialization error: CStruct's attribute 2 lies before the attribute before it (offset 4 after 8)." },
+        .{ .row = withAttribute(sound, 2, .{ .location = location(attr_cstruct, true, 1), .offset = 16, .member_type = types.cstruct_uncomposed }), .message = "Serialization error: CStruct's attribute 2 inlines a type that is not composed." },
+        .{ .row = withAttribute(sound, 2, .{ .location = location(attr_cstruct, true, 1), .offset = 16, .member_type = types.int32 }), .message = "Serialization error: CStruct's attribute 2 inlines a type that is not composed." },
+        .{ .row = class_count, .message = "Serialization error: CStruct's number of classes out of range (-1)." },
+        .{ .row = slot_count, .message = "Serialization error: CStruct's number of initialize slots out of range (5)." },
+        .{ .row = slot, .message = "Serialization error: CStruct's initialize slot out of range (slot 4, 4 attributes)." },
+        .{ .row = slot_negative, .message = "Serialization error: CStruct's initialize slot out of range (slot -1, 4 attributes)." },
+        .{ .row = slot_without_stable, .message = "Serialization error: CStruct's initialize slot 2 is an attribute without a storage type." },
+        .{ .row = dimension, .message = "Serialization error: CStruct's attribute 3 has an inlined array dimension out of range (5)." },
+        .{ .row = dimension_negative, .message = "Serialization error: CStruct's attribute 3 has an inlined array dimension out of range (-1)." },
+    };
+    for (cases, 0..) |case, case_index| {
+        errdefer std.debug.print("case {d}\n", .{case_index});
+        const result = try childRun(readStructRowInChild, .{ tc, @as(u32, c.MVM_REPR_ID_MVMCStruct), case.row, RowEnd{} });
+        try result.expectThrew(case.message);
+        try result.expectHas("state: no REPR data\n");
+    }
+    // The two other struct REPRs read the same row with their own names;
+    // a CUnion's offsets may go down, and it has no tail.
+    var union_row = withAttribute(sound, 2, .{ .location = location(attr_cptr, false, 1), .offset = 4 });
+    union_row.tail = &.{};
+    const union_result = try childRun(readStructRowInChild, .{ tc, @as(u32, c.MVM_REPR_ID_MVMCUnion), union_row, RowEnd{} });
+    try union_result.expectReturned();
+    try union_result.expectHas("state: 4 attributes, size 28\n");
+    const repr_cases = [_]struct { repr_id: u32, message: []const u8 }{
+        .{ .repr_id = c.MVM_REPR_ID_MVMCPPStruct, .message = "Serialization error: CPPStruct's struct size out of range (-1 bytes)." },
+        .{ .repr_id = c.MVM_REPR_ID_MVMCUnion, .message = "Serialization error: CUnion's struct size out of range (-1 bytes)." },
+    };
+    for (repr_cases) |repr_case| {
+        const result = try childRun(readStructRowInChild, .{ tc, repr_case.repr_id, struct_size, RowEnd{} });
+        try result.expectThrew(repr_case.message);
+        try result.expectHas("state: no REPR data\n");
+    }
+    const cpp_result = try childRun(readStructRowInChild, .{ tc, @as(u32, c.MVM_REPR_ID_MVMCPPStruct), sound, RowEnd{} });
+    try cpp_result.expectReturned();
+    try cpp_result.expectHas("dimensions: -1 -1 -1 3\n");
+}
+
+// ---- the rows of CArray, MultiDimArray and NativeRef --------------------------------
+
+/// What a three-number row's reader is given: integers, and the
+/// references between them where the REPR's writer writes one.
+const ThreeRow = struct { repr_id: u32, numbers: [3]i64 = .{ 0, 0, 0 }, reference: ?*Object = null };
+
+/// In a child: `row` written as its REPR's `serialize_repr_data` writes
+/// it (CArray: size, type, kind; MultiDimArray: count, type when the count
+/// is positive; NativeRef: three integers) and read by its
+/// `deserialize_repr_data` into an STable without REPR data.
+fn readThreeRowInChild(tc: *c.MVMThreadContext, row: ThreeRow) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    var row_writer: RowWriter = undefined;
+    row_writer.init(tc);
+    const writer = row_writer.serializationWriter();
+    switch (row.repr_id) {
+        c.MVM_REPR_ID_MVMCArray => {
+            c.MVM_serialization_write_int(tc, writer, row.numbers[0]);
+            c.MVM_serialization_write_ref(tc, writer, row.reference);
+            c.MVM_serialization_write_int(tc, writer, row.numbers[1]);
+        },
+        c.MVM_REPR_ID_MultiDimArray => {
+            c.MVM_serialization_write_int(tc, writer, row.numbers[0]);
+            if (row.numbers[0] > 0) c.MVM_serialization_write_ref(tc, writer, row.reference);
+        },
+        else => for (row.numbers) |number| c.MVM_serialization_write_int(tc, writer, number),
+    }
+    const bytes = rowBytes(&row_writer, .{});
+    var row_reader: RowReader = undefined;
+    row_reader.init(&row_writer, bytes, bytes.len);
+    child_read_st = std.mem.zeroes(c.MVMSTable);
+    child_read_st.REPR = opsOf(tc, row.repr_id);
+    int_test.child_exit_report = &reportReprDataHeld;
+    opsOf(tc, row.repr_id).deserialize_repr_data.?(tc, &child_read_st, row_reader.reader);
+}
+
+fn reportReprDataHeld() void {
+    childPrint("state: {s}\n", .{if (child_read_st.REPR_data == null) "no REPR data" else "REPR data"});
+}
+
+test "each refusal of a CArray, MultiDimArray or NativeRef row has its text" {
+    // P4's texts for the three readers whose row is a few numbers: read
+    // into locals, checked, then allocated. Task 4 wrote no damaged row of
+    // these (the review's "not checked").
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    const types = Types.make(tc);
+
+    const carray = c.MVM_REPR_ID_MVMCArray;
+    const multidim = c.MVM_REPR_ID_MultiDimArray;
+    const nativeref = c.MVM_REPR_ID_NativeRef;
+    // CArray's numbers are size, kind; kind 1 is numeric, 2 string.
+    const Case = struct { row: ThreeRow, message: ?[]const u8, state: []const u8 = "state: no REPR data\n" };
+    const cases = [_]Case{
+        .{ .row = .{ .repr_id = carray, .numbers = .{ 1, 1, 0 }, .reference = types.int8 }, .message = null, .state = "state: REPR data\n" },
+        .{ .row = .{ .repr_id = carray, .numbers = .{ 8, 2, 0 }, .reference = types.str }, .message = null, .state = "state: REPR data\n" },
+        .{ .row = .{ .repr_id = carray, .numbers = .{ 1, 0, 0 }, .reference = types.int8 }, .message = "Serialization error: CArray's element kind out of range (0)." },
+        .{ .row = .{ .repr_id = carray, .numbers = .{ 1, 8, 0 }, .reference = types.int8 }, .message = "Serialization error: CArray's element kind out of range (8)." },
+        .{ .row = .{ .repr_id = carray, .numbers = .{ 3, 1, 0 }, .reference = types.int8 }, .message = "Serialization error: CArray's element size out of range (3 bytes)." },
+        .{ .row = .{ .repr_id = carray, .numbers = .{ 4, 2, 0 }, .reference = types.str }, .message = "Serialization error: CArray's element size out of range (4 bytes)." },
+        .{ .row = .{ .repr_id = carray, .numbers = .{ 1, 1, 0 } }, .message = "Serialization error: CArray has no element type." },
+        .{ .row = .{ .repr_id = multidim, .numbers = .{ 0, 0, 0 } }, .message = null },
+        .{ .row = .{ .repr_id = multidim, .numbers = .{ 2, 0, 0 }, .reference = types.int8 }, .message = null, .state = "state: REPR data\n" },
+        .{ .row = .{ .repr_id = multidim, .numbers = .{ -1, 0, 0 } }, .message = "Serialization error: MultiDimArray's number of dimensions out of range (-1)." },
+        .{ .row = .{ .repr_id = nativeref, .numbers = .{ 0, 0, 0 } }, .message = null },
+        .{ .row = .{ .repr_id = nativeref, .numbers = .{ 1, 1, 0 } }, .message = null, .state = "state: REPR data\n" },
+        .{ .row = .{ .repr_id = nativeref, .numbers = .{ 4, 1, 0 } }, .message = "Serialization error: NativeRef's primitive type out of range (4)." },
+        .{ .row = .{ .repr_id = nativeref, .numbers = .{ 1, 0, 0 } }, .message = "Serialization error: NativeRef's reference kind out of range (0)." },
+        .{ .row = .{ .repr_id = nativeref, .numbers = .{ 1, 5, 0 } }, .message = "Serialization error: NativeRef's reference kind out of range (5)." },
+        .{ .row = .{ .repr_id = nativeref, .numbers = .{ 1, 1, 2 } }, .message = "Serialization error: NativeRef's unsigned flag out of range (2)." },
+    };
+    for (cases, 0..) |case, case_index| {
+        errdefer std.debug.print("case {d}\n", .{case_index});
+        const result = try childRun(readThreeRowInChild, .{ tc, case.row });
+        if (case.message) |message| try result.expectThrew(message) else try result.expectReturned();
+        try result.expectHas(case.state);
+    }
+}
+
+// ---- the body of a NativeCall site ---------------------------------------------------
+
+/// A NativeCall body as `serialize` writes it, number by number.
+const CallRow = struct {
+    convention: i64 = 0,
+    /// The count written; that of `arg_types` when null.
+    written_arg_count: ?i64 = null,
+    ret_type: i64 = c.MVM_NATIVECALL_ARG_INT,
+    arg_types: []const i64 = &.{c.MVM_NATIVECALL_ARG_INT},
+    variadic: i64 = 0,
+};
+
+/// The site the child reads a body into.
+var child_site: ?*Object = null;
+
+fn reportSite() void {
+    const site = child_site orelse return;
+    const body: *const c.MVMNativeCallBody = @ptrCast(@alignCast(bodyOf(site)));
+    childPrint("site: {d} arguments, {s}\n", .{ body.num_args, if (body.sym_name == null) "no symbol" else "a symbol" });
+}
+
+/// In a child: `row` written and read by NativeCall's `deserialize` into
+/// a new site.
+fn readCallRowInChild(tc: *c.MVMThreadContext, types: Types, row: CallRow) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    var row_writer: RowWriter = undefined;
+    row_writer.init(tc);
+    const writer = row_writer.serializationWriter();
+    c.MVM_serialization_write_cstr(tc, writer, "libkb");
+    c.MVM_serialization_write_cstr(tc, writer, "kb_symbol");
+    c.MVM_serialization_write_int(tc, writer, row.convention);
+    c.MVM_serialization_write_int(tc, writer, row.written_arg_count orelse @as(i64, @intCast(row.arg_types.len)));
+    c.MVM_serialization_write_int(tc, writer, row.ret_type);
+    for (row.arg_types) |arg_type| c.MVM_serialization_write_int(tc, writer, arg_type);
+    for (row.arg_types) |_| c.MVM_serialization_write_ref(tc, writer, null);
+    c.MVM_serialization_write_ref(tc, writer, null);
+    c.MVM_serialization_write_ref(tc, writer, null);
+    c.MVM_serialization_write_int(tc, writer, row.variadic);
+    const bytes = rowBytes(&row_writer, .{});
+    var row_reader: RowReader = undefined;
+    row_reader.init(&row_writer, bytes, bytes.len);
+    const site = c.MVM_repr_alloc_init(tc, types.native_call);
+    child_site = site;
+    int_test.child_exit_report = &reportSite;
+    site.*.st.*.REPR.*.deserialize.?(tc, site.*.st, site, bodyOf(site), row_reader.reader);
+}
+
+test "each refusal of a NativeCall body has its text, and leaves the site empty" {
+    // P4's texts for the NativeCall REPR's reader (two passes; the first
+    // keeps nothing). Task 4 wrote no damaged body.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    const types = Types.make(tc);
+
+    const Case = struct { row: CallRow, message: ?[]const u8, state: []const u8 = "site: 0 arguments, no symbol\n" };
+    const cases = [_]Case{
+        .{ .row = .{}, .message = null, .state = "site: 1 arguments, a symbol\n" },
+        .{ .row = .{ .convention = -1 }, .message = "Serialization error: NativeCall's calling convention out of range (-1)." },
+        .{ .row = .{ .convention = 32768 }, .message = "Serialization error: NativeCall's calling convention out of range (32768)." },
+        .{ .row = .{ .written_arg_count = -1, .arg_types = &.{} }, .message = "Serialization error: NativeCall's number of arguments out of range (-1)." },
+        .{ .row = .{ .written_arg_count = 32768, .arg_types = &.{} }, .message = "Serialization error: NativeCall's number of arguments out of range (32768)." },
+        .{ .row = .{ .ret_type = 46 }, .message = "Serialization error: NativeCall's return type out of range (46)." },
+        .{ .row = .{ .ret_type = 512 }, .message = "Serialization error: NativeCall's return type out of range (512)." },
+        .{ .row = .{ .arg_types = &.{ c.MVM_NATIVECALL_ARG_INT, c.MVM_NATIVECALL_ARG_VOID } }, .message = "Serialization error: NativeCall's argument 1 has a type out of range (0)." },
+        .{ .row = .{ .variadic = 2 }, .message = "Serialization error: NativeCall's variadic flag out of range (2)." },
+    };
+    for (cases, 0..) |case, case_index| {
+        errdefer std.debug.print("case {d}\n", .{case_index});
+        const result = try childRun(readCallRowInChild, .{ tc, types, case.row });
+        if (case.message) |message| try result.expectThrew(message) else try result.expectReturned();
+        try result.expectHas(case.state);
+    }
+}
+
+// ---- the slot a name map gives (OB103) ------------------------------------------------
+
+/// In a child: a type of the struct REPR `repr_id` read from a row of two
+/// int32 attributes `$!a` (at 0) and `$!b` (at 4) of one class, whose name
+/// map is then made by hand: `$!a` gives `a_slot`, `$!b` slot 1. An object
+/// of it has `$!b` bound to 42 by name; then `$!a` is got by name, and
+/// `$!b` is got with the hint `b_hint`.
+fn slotInChild(tc: *c.MVMThreadContext, types: Types, repr_id: u32, a_slot: i64, b_hint: i64) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const boot_types = &tc.instance.*.boot_types;
+    var row_writer: RowWriter = undefined;
+    row_writer.init(tc);
+    writeStructRow(tc, &row_writer, .{
+        .struct_size = 8,
+        .struct_align = 4,
+        .attributes = &.{
+            .{ .location = location(attr_in_struct, false, 32), .offset = 0, .flattened = types.int32 },
+            .{ .location = location(attr_in_struct, false, 32), .offset = if (repr_id == c.MVM_REPR_ID_MVMCUnion) 0 else 4, .flattened = types.int32 },
+        },
+        .num_child_objs = 0,
+        .class_count = 1,
+        .class_key = types.key,
+    });
+    const bytes = rowBytes(&row_writer, .{});
+    var row_reader: RowReader = undefined;
+    row_reader.init(&row_writer, bytes, bytes.len);
+    const struct_type: *Object = opsOf(tc, repr_id).type_object_for.?(tc, null);
+    const st: *c.MVMSTable = struct_type.st;
+    opsOf(tc, repr_id).deserialize_repr_data.?(tc, st, row_reader.reader);
+    const repr_data: *StructReprData = @ptrCast(@alignCast(st.REPR_data));
+    const name_map = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    c.MVM_repr_bind_key_o(tc, name_map, vmString(tc, "$!a"), c.MVM_repr_box_int(tc, boot_types.BOOTInt, a_slot));
+    c.MVM_repr_bind_key_o(tc, name_map, vmString(tc, "$!b"), c.MVM_repr_box_int(tc, boot_types.BOOTInt, 1));
+    repr_data.name_to_index_mapping[0].name_map = name_map;
+
+    const object = c.MVM_repr_alloc_init(tc, struct_type);
+    const attr_funcs = &st.REPR.*.attr_funcs;
+    attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), types.key, vmString(tc, "$!b"), c.MVM_NO_HINT, .{ .i64 = 42 }, c.MVM_reg_int64);
+    var value: c.MVMRegister = undefined;
+    attr_funcs.get_attribute.?(tc, st, object, bodyOf(object), types.key, vmString(tc, "$!b"), b_hint, &value, c.MVM_reg_int64);
+    childPrint("$!b with hint {d}: {d}\n", .{ b_hint, value.i64 });
+    attr_funcs.get_attribute.?(tc, st, object, bodyOf(object), types.key, vmString(tc, "$!a"), c.MVM_NO_HINT, &value, c.MVM_reg_int64);
+    childPrint("$!a: {d}\n", .{value.i64});
+    attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), types.key, vmString(tc, "$!a"), c.MVM_NO_HINT, .{ .i64 = 7 }, c.MVM_reg_int64);
+    childPrint("$!a bound\n", .{});
+}
+
+test "a slot a name map gives outside the attributes is refused, and a hint outside them is looked up (OB103)" {
+    // P4 (I3): the slot is bounded where it is used, as the 64-bit value
+    // the map answers, in the three struct REPRs; a hint that is no slot
+    // is looked up by name. Task 4 ran no program against it.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    const types = Types.make(tc);
+
+    const ReprCase = struct { repr_id: u32, name: []const u8 };
+    const repr_cases = [_]ReprCase{
+        .{ .repr_id = c.MVM_REPR_ID_MVMCStruct, .name = "CStruct" },
+        .{ .repr_id = c.MVM_REPR_ID_MVMCPPStruct, .name = "CPPStruct" },
+        .{ .repr_id = c.MVM_REPR_ID_MVMCUnion, .name = "CUnion" },
+    };
+    var message_buffer: [160]u8 = undefined;
+    for (repr_cases) |repr_case| {
+        errdefer std.debug.print("{s}\n", .{repr_case.name});
+        // A sound map, and a hint of the number of attributes: `$!b` is
+        // looked up by name.
+        const sound = try childRun(slotInChild, .{ tc, types, repr_case.repr_id, 0, 2 });
+        try sound.expectReturned();
+        try sound.expectHas("$!b with hint 2: 42\n");
+        try sound.expectHas("$!a bound\n");
+        // The hint 1 is the slot.
+        const hinted = try childRun(slotInChild, .{ tc, types, repr_case.repr_id, 0, 1 });
+        try hinted.expectHas("$!b with hint 1: 42\n");
+        for ([_]i64{ 2, 1 << 32, -1 }) |a_slot| {
+            errdefer std.debug.print("slot {d}\n", .{a_slot});
+            const result = try childRun(slotInChild, .{ tc, types, repr_case.repr_id, a_slot, c.MVM_NO_HINT });
+            try result.expectHas("$!b with hint -1: 42\n");
+            try result.expectThrew(try std.fmt.bufPrint(&message_buffer, "{s}: attribute slot out of range (slot {d}, 2 attributes)", .{ repr_case.name, a_slot }));
+        }
+    }
+}
+
 // ---- the cast ----------------------------------------------------------------------
 
 /// An integer storage spec of a width no case of the cast is for (24 bits),
