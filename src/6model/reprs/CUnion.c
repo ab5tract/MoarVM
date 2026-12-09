@@ -176,6 +176,12 @@ static void compute_allocation_strategy(MVMThreadContext *tc, MVMObject *repr_in
                     repr_data->num_child_objs++;
                     repr_data->attribute_locations[i] = (cur_obj_attr++ << MVM_CUNION_ATTR_SHIFT) | MVM_CUNION_ATTR_CARRAY;
                     repr_data->member_types[i] = type;
+                    if (inlined) {
+                        MVM_gc_allocate_gen2_default_clear(tc);
+                        free_repr_data(repr_data);
+                        MVM_exception_throw_adhoc(tc,
+                            "CUnion: can't inline a CArray attribute");
+                    }
                 }
                 else if (type_id == MVM_REPR_ID_MVMCStruct) {
                     /* It's a CStruct. */
