@@ -3,8 +3,9 @@
 //! in src/core/nativecall.c), the rows of CArray, MultiDimArray and
 //! NativeRef, and the body of a NativeCall site; and the bound of a slot a
 //! struct's name map gives (OB103); and the cast of `nqp::nativecast` to an
-//! integer box of a width it has no case for (P3). These REPRs are C in every
-//! `-Dzig-reprs` selection, so the tests call the linked library's tables.
+//! integer or num box of a width it has no case for (P3). These REPRs are C
+//! in every `-Dzig-reprs` selection, so the tests call the linked library's
+//! tables.
 //!
 //! A row is written number by number as the REPR's `serialize_repr_data`
 //! writes it, so that a test can write what that function never would: a
@@ -864,7 +865,7 @@ fn specOfOddWidth(_: [*c]c.MVMThreadContext, _: [*c]c.MVMSTable) callconv(.c) [*
 /// P6int's functions with `specOfOddWidth` for the storage spec.
 var repr_of_odd_width: c.MVMREPROps = undefined;
 
-/// In a child: a cast of a CPointer to 8 bytes to a P6opaque type through
+/// In a child: a cast of a CPointer to 8 bytes to `target_type` through
 /// the spec of `target_spec`.
 fn castInChild(tc: *c.MVMThreadContext, target_spec: *Object, target_type: *Object) void {
     c.MVM_gc_allocate_gen2_default_set(tc);
@@ -911,4 +912,55 @@ test "a cast to an integer box of a width the cast has no case for is an interna
         const result = try childRun(castInChild, .{ tc, odd_type, box_type });
         try result.expectThrew("Internal error: unhandled target type");
     }
+}
+
+/// P6num's functions with `specOfOddWidth` for the storage spec.
+var repr_of_odd_num_width: c.MVMREPROps = undefined;
+
+test "a cast to a num box of a width the cast has no case for is an internal error (P3)" {
+    // The review of Task 4's fix wave, m1: the num switches of the P6opaque
+    // and P6num arms kept "case 64: default:", so a num of any width but 32
+    // read 8 bytes. P6num composes 32 and 64 only, so the spec here is one
+    // of P6num whose STable is given a table with another get_storage_spec
+    // (16 bits). The box of the P6num arm is a P6num type composed to 64.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    const str_consts = &tc.instance.*.str_consts;
+    const boot_types = &tc.instance.*.boot_types;
+
+    const num_ops = opsOf(tc, c.MVM_REPR_ID_P6num);
+    repr_of_odd_num_width = num_ops.*;
+    repr_of_odd_num_width.get_storage_spec = &specOfOddWidth;
+    const odd_num_type: *Object = num_ops.*.type_object_for.?(tc, null);
+    odd_num_type.st.*.REPR = &repr_of_odd_num_width;
+    // The collector frees the STable through the table it has.
+    defer odd_num_type.st.*.REPR = num_ops;
+
+    const num_box_type: *Object = num_ops.*.type_object_for.?(tc, null);
+    const float_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    c.MVM_repr_bind_key_o(tc, float_info, str_consts.bits, c.MVM_repr_box_int(tc, boot_types.BOOTInt, 64));
+    const info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    c.MVM_repr_bind_key_o(tc, info, str_consts.float_str, float_info);
+    c.MVM_repr_compose(tc, num_box_type, info);
+    const opaque_box_type: *Object = opsOf(tc, c.MVM_REPR_ID_P6opaque).type_object_for.?(tc, null);
+
+    spec_of_odd_width = std.mem.zeroes(c.MVMStorageSpec);
+    spec_of_odd_width.inlineable = c.MVM_STORAGE_SPEC_INLINED;
+    spec_of_odd_width.bits = 16;
+    spec_of_odd_width.@"align" = 2;
+    spec_of_odd_width.boxed_primitive = c.MVM_STORAGE_SPEC_BP_NUM;
+    spec_of_odd_width.can_box = c.MVM_STORAGE_SPEC_CAN_BOX_NUM;
+    // Both arms run, so that a failure names each arm that fails.
+    var failed_arms: usize = 0;
+    for ([_]*Object{ opaque_box_type, num_box_type }, [_][]const u8{ "P6opaque", "P6num" }) |box_type, arm_name| {
+        const result = try childRun(castInChild, .{ tc, odd_num_type, box_type });
+        result.expectThrew("Internal error: unhandled target type") catch {
+            std.debug.print("arm {s}\n", .{arm_name});
+            failed_arms += 1;
+        };
+    }
+    try expectEqual(@as(usize, 0), failed_arms);
 }

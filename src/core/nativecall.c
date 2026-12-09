@@ -1112,8 +1112,10 @@ static MVMObject * nativecall_cast(MVMThreadContext *tc, MVMObject *target_spec,
                             value = *(MVMnum32 *)cpointer_body;
                             break;
                         case 64:
-                        default:
                             value = *(MVMnum64 *)cpointer_body;
+                            break;
+                        default:
+                            MVM_exception_throw_adhoc(tc, "Internal error: unhandled target type");
                     }
 
                     result = MVM_nativecall_make_num(tc, target_type, value);
@@ -1178,8 +1180,10 @@ static MVMObject * nativecall_cast(MVMThreadContext *tc, MVMObject *target_spec,
                         value = *(MVMnum32 *)cpointer_body;
                         break;
                     case 64:
-                    default:
                         value = *(MVMnum64 *)cpointer_body;
+                        break;
+                    default:
+                        MVM_exception_throw_adhoc(tc, "Internal error: unhandled target type");
                 }
 
                 result = MVM_nativecall_make_num(tc, target_type, value);
