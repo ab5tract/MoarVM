@@ -226,7 +226,13 @@ pub fn addShimTests(
     moar.linkAsanRuntime(b, test_mod, opts);
     test_mod.linkLibrary(libmoar);
     moar.addAsanRuntimeRPath(b, test_mod, opts);
-    return b.addTest(.{ .name = name, .root_module = test_mod });
+    // LLVM in every mode (OB27). With -Doptimize=debug Zig would pick its
+    // self-hosted x86_64 backend, which addresses an extern thread-local
+    // defined in a shared library (libmoar.so's MVM_running_threads_context,
+    // written by the translated MVM_set_running_threads_context) as if the
+    // test binary defined it, so the write lands outside the thread's TLS
+    // block and segfaults; the other modes use LLVM already.
+    return b.addTest(.{ .name = name, .root_module = test_mod, .use_llvm = true });
 }
 
 /// `zig build hash-bench`: the C-API microbenchmark executable, its root

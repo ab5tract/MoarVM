@@ -105,7 +105,11 @@ imports the translate-c output of `src/zig/moar_c.h` (a wrapper around
 which defines Zig equivalents of the macros translate-c cannot handle:
 `stable`, `repr`, `objectBody`, `isConcrete`, `assignRef`, `root`/`rootN`.
 `zig build unit-test` checks the translated struct layouts against the C
-compiler and runs the shim tests against a real instance.
+compiler and runs the shim tests against a real instance. The test binaries
+linked against libmoar are compiled by LLVM in every mode: with
+`-Doptimize=debug` Zig 0.17 would pick its self-hosted x86_64 backend, which
+writes an extern thread-local of a shared library (libmoar's
+`MVM_running_threads_context`) at the wrong address.
 
 The translation is done by the `translate_c` package
 (`codeberg.org/ziglang/translate-c`, branch `zig-0.17.x`, pinned in
