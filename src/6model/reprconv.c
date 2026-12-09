@@ -1,5 +1,16 @@
 #include "moar.h"
 
+/* The positional and associative functions below refuse a type object with
+ * the interpreter's text for the op that calls them (its CHECK_CONC), before
+ * they call the REPR: JIT-compiled code calls them for an op whose operand
+ * is not known to be concrete, and a REPR's function reads the body of the
+ * object it is given (OB23). MVM_repr_at_pos_o and MVM_repr_at_key_o hand a
+ * type object back as null instead, as the interpreter's ops do. */
+#define CHECK_CONCRETE(obj, op_name) do { \
+    if (MVM_UNLIKELY(!IS_CONCRETE(obj))) \
+        MVM_exception_throw_not_concrete(tc, op_name, obj); \
+} while (0)
+
 /* Representation function convenience accessors. Could potentially be made into
  * macros in the future, but hopefully the compiler is smart enough to inline
  * them anyway. */
@@ -44,6 +55,7 @@ void MVM_repr_compose(MVMThreadContext *tc, MVMObject *type, MVMObject *obj) {
 }
 
 MVM_PUBLIC void MVM_repr_pos_set_elems(MVMThreadContext *tc, MVMObject *obj, MVMint64 elems) {
+    CHECK_CONCRETE(obj, "setelemspos");
     REPR(obj)->pos_funcs.set_elems(tc, STABLE(obj), obj,
         OBJECT_BODY(obj), elems);
 }
@@ -80,12 +92,14 @@ MVM_PUBLIC MVMObject * MVM_repr_pos_slice(MVMThreadContext *tc, MVMObject *src, 
 }
 
 MVM_PUBLIC void MVM_repr_pos_splice(MVMThreadContext *tc, MVMObject *obj, MVMObject *replacement, MVMint64 offset, MVMint64 count) {
+    CHECK_CONCRETE(obj, "splice");
     REPR(obj)->pos_funcs.splice(tc, STABLE(obj), obj,
         OBJECT_BODY(obj), replacement,
         offset, count);
 }
 
 MVM_PUBLIC MVMint64 MVM_repr_exists_pos(MVMThreadContext *tc, MVMObject *obj, MVMint64 index) {
+    CHECK_CONCRETE(obj, "existspos");
     MVMint64 elems = REPR(obj)->elems(tc, STABLE(obj), obj, OBJECT_BODY(obj));
     if (index < 0)
         index += elems;
@@ -93,6 +107,7 @@ MVM_PUBLIC MVMint64 MVM_repr_exists_pos(MVMThreadContext *tc, MVMObject *obj, MV
 }
 
 MVMint64 MVM_repr_at_pos_i(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx) {
+    CHECK_CONCRETE(obj, "atpos_i");
     MVMRegister value;
     if (REPR(obj)->ID == MVM_REPR_ID_VMArray) {
         if (((MVMArrayREPRData *)STABLE(obj)->REPR_data)->slot_type == MVM_ARRAY_I64) {
@@ -110,6 +125,7 @@ MVMint64 MVM_repr_at_pos_i(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx) {
 }
 
 MVMuint64 MVM_repr_at_pos_u(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx) {
+    CHECK_CONCRETE(obj, "atpos_u");
     MVMRegister value;
     if (REPR(obj)->ID == MVM_REPR_ID_VMArray) {
         if (((MVMArrayREPRData *)STABLE(obj)->REPR_data)->slot_type == MVM_ARRAY_U64) {
@@ -127,6 +143,7 @@ MVMuint64 MVM_repr_at_pos_u(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx) 
 }
 
 MVMnum64 MVM_repr_at_pos_n(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx) {
+    CHECK_CONCRETE(obj, "atpos_n");
     MVMRegister value;
     if (REPR(obj)->ID == MVM_REPR_ID_VMArray) {
         if (((MVMArrayREPRData *)STABLE(obj)->REPR_data)->slot_type == MVM_ARRAY_N64) {
@@ -144,6 +161,7 @@ MVMnum64 MVM_repr_at_pos_n(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx) {
 }
 
 MVMString * MVM_repr_at_pos_s(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx) {
+    CHECK_CONCRETE(obj, "atpos_s");
     MVMRegister value;
     if (REPR(obj)->ID == MVM_REPR_ID_VMArray) {
         MVM_VMArray_at_pos_s(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -286,6 +304,7 @@ MVMObject * MVM_repr_at_pos_3d_o(MVMThreadContext *tc, MVMObject *obj, MVMint64 
 }
 
 void MVM_repr_bind_pos_i(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx, MVMint64 value) {
+    CHECK_CONCRETE(obj, "bindpos_i");
     MVMRegister val;
     val.i64 = value;
     REPR(obj)->pos_funcs.bind_pos(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -293,6 +312,7 @@ void MVM_repr_bind_pos_i(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx, MVM
 }
 
 void MVM_repr_bind_pos_u(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx, MVMuint64 value) {
+    CHECK_CONCRETE(obj, "bindpos_u");
     MVMRegister val;
     val.u64 = value;
     REPR(obj)->pos_funcs.bind_pos(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -300,6 +320,7 @@ void MVM_repr_bind_pos_u(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx, MVM
 }
 
 void MVM_repr_bind_pos_n(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx, MVMnum64 value) {
+    CHECK_CONCRETE(obj, "bindpos_n");
     MVMRegister val;
     val.n64 = value;
     REPR(obj)->pos_funcs.bind_pos(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -307,6 +328,7 @@ void MVM_repr_bind_pos_n(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx, MVM
 }
 
 void MVM_repr_bind_pos_s(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx, MVMString *value) {
+    CHECK_CONCRETE(obj, "bindpos_s");
     MVMRegister val;
     val.s = value;
     REPR(obj)->pos_funcs.bind_pos(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -314,6 +336,7 @@ void MVM_repr_bind_pos_s(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx, MVM
 }
 
 void MVM_repr_bind_pos_o(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx, MVMObject *value) {
+    CHECK_CONCRETE(obj, "bindpos_o");
     MVMRegister val;
     val.o = value;
     REPR(obj)->pos_funcs.bind_pos(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -433,6 +456,7 @@ void MVM_repr_bind_pos_3d_o(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1,
 }
 
 void MVM_repr_push_i(MVMThreadContext *tc, MVMObject *obj, MVMint64 pushee) {
+    CHECK_CONCRETE(obj, "push_i");
     MVMRegister value;
     value.i64 = pushee;
     REPR(obj)->pos_funcs.push(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -440,6 +464,7 @@ void MVM_repr_push_i(MVMThreadContext *tc, MVMObject *obj, MVMint64 pushee) {
 }
 
 void MVM_repr_push_n(MVMThreadContext *tc, MVMObject *obj, MVMnum64 pushee) {
+    CHECK_CONCRETE(obj, "push_n");
     MVMRegister value;
     value.n64 = pushee;
     REPR(obj)->pos_funcs.push(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -447,6 +472,7 @@ void MVM_repr_push_n(MVMThreadContext *tc, MVMObject *obj, MVMnum64 pushee) {
 }
 
 void MVM_repr_push_s(MVMThreadContext *tc, MVMObject *obj, MVMString *pushee) {
+    CHECK_CONCRETE(obj, "push_s");
     MVMRegister value;
     value.s = pushee;
     REPR(obj)->pos_funcs.push(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -454,6 +480,7 @@ void MVM_repr_push_s(MVMThreadContext *tc, MVMObject *obj, MVMString *pushee) {
 }
 
 void MVM_repr_push_o(MVMThreadContext *tc, MVMObject *obj, MVMObject *pushee) {
+    CHECK_CONCRETE(obj, "push_o");
     MVMRegister value;
     value.o = pushee;
     REPR(obj)->pos_funcs.push(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -461,6 +488,7 @@ void MVM_repr_push_o(MVMThreadContext *tc, MVMObject *obj, MVMObject *pushee) {
 }
 
 void MVM_repr_unshift_i(MVMThreadContext *tc, MVMObject *obj, MVMint64 unshiftee) {
+    CHECK_CONCRETE(obj, "unshift_i");
     MVMRegister value;
     value.i64 = unshiftee;
     REPR(obj)->pos_funcs.unshift(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -468,6 +496,7 @@ void MVM_repr_unshift_i(MVMThreadContext *tc, MVMObject *obj, MVMint64 unshiftee
 }
 
 void MVM_repr_unshift_n(MVMThreadContext *tc, MVMObject *obj, MVMnum64 unshiftee) {
+    CHECK_CONCRETE(obj, "unshift_n");
     MVMRegister value;
     value.n64 = unshiftee;
     REPR(obj)->pos_funcs.unshift(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -475,6 +504,7 @@ void MVM_repr_unshift_n(MVMThreadContext *tc, MVMObject *obj, MVMnum64 unshiftee
 }
 
 void MVM_repr_unshift_s(MVMThreadContext *tc, MVMObject *obj, MVMString *unshiftee) {
+    CHECK_CONCRETE(obj, "unshift_s");
     MVMRegister value;
     value.s = unshiftee;
     REPR(obj)->pos_funcs.unshift(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -482,6 +512,7 @@ void MVM_repr_unshift_s(MVMThreadContext *tc, MVMObject *obj, MVMString *unshift
 }
 
 void MVM_repr_unshift_o(MVMThreadContext *tc, MVMObject *obj, MVMObject *unshiftee) {
+    CHECK_CONCRETE(obj, "unshift_o");
     MVMRegister value;
     value.o = unshiftee;
     REPR(obj)->pos_funcs.unshift(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -489,6 +520,7 @@ void MVM_repr_unshift_o(MVMThreadContext *tc, MVMObject *obj, MVMObject *unshift
 }
 
 MVMint64 MVM_repr_pop_i(MVMThreadContext *tc, MVMObject *obj) {
+    CHECK_CONCRETE(obj, "pop_i");
     MVMRegister value;
     REPR(obj)->pos_funcs.pop(tc, STABLE(obj), obj, OBJECT_BODY(obj),
         &value, MVM_reg_int64);
@@ -496,6 +528,7 @@ MVMint64 MVM_repr_pop_i(MVMThreadContext *tc, MVMObject *obj) {
 }
 
 MVMnum64 MVM_repr_pop_n(MVMThreadContext *tc, MVMObject *obj) {
+    CHECK_CONCRETE(obj, "pop_n");
     MVMRegister value;
     REPR(obj)->pos_funcs.pop(tc, STABLE(obj), obj, OBJECT_BODY(obj),
         &value, MVM_reg_num64);
@@ -503,6 +536,7 @@ MVMnum64 MVM_repr_pop_n(MVMThreadContext *tc, MVMObject *obj) {
 }
 
 MVMString * MVM_repr_pop_s(MVMThreadContext *tc, MVMObject *obj) {
+    CHECK_CONCRETE(obj, "pop_s");
     MVMRegister value;
     REPR(obj)->pos_funcs.pop(tc, STABLE(obj), obj, OBJECT_BODY(obj),
         &value, MVM_reg_str);
@@ -510,6 +544,7 @@ MVMString * MVM_repr_pop_s(MVMThreadContext *tc, MVMObject *obj) {
 }
 
 MVMObject * MVM_repr_pop_o(MVMThreadContext *tc, MVMObject *obj) {
+    CHECK_CONCRETE(obj, "pop_o");
     MVMRegister value;
     REPR(obj)->pos_funcs.pop(tc, STABLE(obj), obj, OBJECT_BODY(obj),
         &value, MVM_reg_obj);
@@ -517,6 +552,7 @@ MVMObject * MVM_repr_pop_o(MVMThreadContext *tc, MVMObject *obj) {
 }
 
 MVMint64 MVM_repr_shift_i(MVMThreadContext *tc, MVMObject *obj) {
+    CHECK_CONCRETE(obj, "shift_i");
     MVMRegister value;
     REPR(obj)->pos_funcs.shift(tc, STABLE(obj), obj, OBJECT_BODY(obj),
         &value, MVM_reg_int64);
@@ -524,6 +560,7 @@ MVMint64 MVM_repr_shift_i(MVMThreadContext *tc, MVMObject *obj) {
 }
 
 MVMnum64 MVM_repr_shift_n(MVMThreadContext *tc, MVMObject *obj) {
+    CHECK_CONCRETE(obj, "shift_n");
     MVMRegister value;
     REPR(obj)->pos_funcs.shift(tc, STABLE(obj), obj, OBJECT_BODY(obj),
         &value, MVM_reg_num64);
@@ -531,6 +568,7 @@ MVMnum64 MVM_repr_shift_n(MVMThreadContext *tc, MVMObject *obj) {
 }
 
 MVMString * MVM_repr_shift_s(MVMThreadContext *tc, MVMObject *obj) {
+    CHECK_CONCRETE(obj, "shift_s");
     MVMRegister value;
     REPR(obj)->pos_funcs.shift(tc, STABLE(obj), obj, OBJECT_BODY(obj),
         &value, MVM_reg_str);
@@ -538,6 +576,7 @@ MVMString * MVM_repr_shift_s(MVMThreadContext *tc, MVMObject *obj) {
 }
 
 MVMObject * MVM_repr_shift_o(MVMThreadContext *tc, MVMObject *obj) {
+    CHECK_CONCRETE(obj, "shift_o");
     MVMRegister value;
     REPR(obj)->pos_funcs.shift(tc, STABLE(obj), obj, OBJECT_BODY(obj),
         &value, MVM_reg_obj);
@@ -545,6 +584,7 @@ MVMObject * MVM_repr_shift_o(MVMThreadContext *tc, MVMObject *obj) {
 }
 
 MVMint64 MVM_repr_at_key_i(MVMThreadContext *tc, MVMObject *obj, MVMString *key) {
+    CHECK_CONCRETE(obj, "atkey_i");
     MVMRegister value;
     if (REPR(obj)->ID == MVM_REPR_ID_MVMHash) {
         MVMHash_at_key(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -558,6 +598,7 @@ MVMint64 MVM_repr_at_key_i(MVMThreadContext *tc, MVMObject *obj, MVMString *key)
 }
 
 MVMuint64 MVM_repr_at_key_u(MVMThreadContext *tc, MVMObject *obj, MVMString *key) {
+    CHECK_CONCRETE(obj, "atkey_u");
     MVMRegister value;
     if (REPR(obj)->ID == MVM_REPR_ID_MVMHash) {
         MVMHash_at_key(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -571,6 +612,7 @@ MVMuint64 MVM_repr_at_key_u(MVMThreadContext *tc, MVMObject *obj, MVMString *key
 }
 
 MVMnum64 MVM_repr_at_key_n(MVMThreadContext *tc, MVMObject *obj, MVMString *key) {
+    CHECK_CONCRETE(obj, "atkey_n");
     MVMRegister value;
     if (REPR(obj)->ID == MVM_REPR_ID_MVMHash) {
         MVMHash_at_key(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -584,6 +626,7 @@ MVMnum64 MVM_repr_at_key_n(MVMThreadContext *tc, MVMObject *obj, MVMString *key)
 }
 
 MVMString * MVM_repr_at_key_s(MVMThreadContext *tc, MVMObject *obj, MVMString *key) {
+    CHECK_CONCRETE(obj, "atkey_s");
     MVMRegister value;
     if (REPR(obj)->ID == MVM_REPR_ID_MVMHash) {
         MVMHash_at_key(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -613,6 +656,7 @@ MVMObject * MVM_repr_at_key_o(MVMThreadContext *tc, MVMObject *obj, MVMString *k
 }
 
 void MVM_repr_bind_key_i(MVMThreadContext *tc, MVMObject *obj, MVMString *key, MVMint64 val) {
+    CHECK_CONCRETE(obj, "bindkey_i");
     MVMRegister value;
     value.i64 = val;
     REPR(obj)->ass_funcs.bind_key(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -620,6 +664,7 @@ void MVM_repr_bind_key_i(MVMThreadContext *tc, MVMObject *obj, MVMString *key, M
 }
 
 void MVM_repr_bind_key_n(MVMThreadContext *tc, MVMObject *obj, MVMString *key, MVMnum64 val) {
+    CHECK_CONCRETE(obj, "bindkey_n");
     MVMRegister value;
     value.n64 = val;
     REPR(obj)->ass_funcs.bind_key(tc, STABLE(obj), obj, OBJECT_BODY(obj),
@@ -627,6 +672,7 @@ void MVM_repr_bind_key_n(MVMThreadContext *tc, MVMObject *obj, MVMString *key, M
 }
 
 void MVM_repr_bind_key_s(MVMThreadContext *tc, MVMObject *obj, MVMString *key, MVMString *val) {
+    CHECK_CONCRETE(obj, "bindkey_s");
     MVMRegister value;
     value.s = val;
     if (REPR(obj)->ID == MVM_REPR_ID_MVMHash) {
@@ -640,6 +686,7 @@ void MVM_repr_bind_key_s(MVMThreadContext *tc, MVMObject *obj, MVMString *key, M
 }
 
 void MVM_repr_bind_key_o(MVMThreadContext *tc, MVMObject *obj, MVMString *key, MVMObject *val) {
+    CHECK_CONCRETE(obj, "bindkey_o");
     MVMRegister value;
     value.o = val;
     if (REPR(obj)->ID == MVM_REPR_ID_MVMHash) {
@@ -653,16 +700,19 @@ void MVM_repr_bind_key_o(MVMThreadContext *tc, MVMObject *obj, MVMString *key, M
 }
 
 MVMint64 MVM_repr_exists_key(MVMThreadContext *tc, MVMObject *obj, MVMString *key) {
+    CHECK_CONCRETE(obj, "existskey");
     return REPR(obj)->ass_funcs.exists_key(tc, STABLE(obj), obj,
         OBJECT_BODY(obj), (MVMObject *)key);
 }
 
 void MVM_repr_delete_key(MVMThreadContext *tc, MVMObject *obj, MVMString *key) {
+    CHECK_CONCRETE(obj, "deletekey");
     REPR(obj)->ass_funcs.delete_key(tc, STABLE(obj), obj,
         OBJECT_BODY(obj), (MVMObject *)key);
 }
 
 MVMuint64 MVM_repr_elems(MVMThreadContext *tc, MVMObject *obj) {
+    CHECK_CONCRETE(obj, "elems");
     return REPR(obj)->elems(tc, STABLE(obj), obj, OBJECT_BODY(obj));
 }
 

@@ -27,4 +27,7 @@ test {
     // NFA's reader, a C REPR in every selection, whose stores of what it
     // reads go through the write barrier.
     _ = @import("test/nfa_deserialize_test.zig");
+    // reprconv.c's MVM_repr_* functions, which JIT-compiled code calls:
+    // their refusal of a type object.
+    _ = @import("test/reprconv_test.zig");
 }

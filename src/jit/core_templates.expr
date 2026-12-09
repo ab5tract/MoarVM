@@ -1141,49 +1141,69 @@
       (carg $1 ptr)
       (carg (^body $1) ptr)) int_sz))
 
+# The positional and associative ops below refuse a type object with the
+# interpreter's text (its CHECK_CONC), as markcodestatic does, before they
+# call the REPR's function, which reads the body of the object it is given
+# (OB23). atpos_o and atkey_o hand a type object back as null instead.
+(macro: ^throw_if_type_obj (,obj ,op_name)
+  (when (^is_type_obj ,obj)
+    (callv (^func &MVM_exception_throw_not_concrete)
+      (arglist
+        (carg (tc) ptr)
+        (carg (const_ptr ,op_name) ptr)
+        (carg ,obj ptr)))))
+
 (template: atpos_i!
-  (callv (^getf (^repr $1) MVMREPROps pos_funcs.at_pos)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $1) ptr)
-      (carg $1 ptr)
-      (carg (^body $1) ptr)
-      (carg $2 int)
-      (carg \$0 ptr)
-      (carg (^reg_int) int))))
+  (dov
+    (^throw_if_type_obj $1 "atpos_i")
+    (callv (^getf (^repr $1) MVMREPROps pos_funcs.at_pos)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $1) ptr)
+        (carg $1 ptr)
+        (carg (^body $1) ptr)
+        (carg $2 int)
+        (carg \$0 ptr)
+        (carg (^reg_int) int)))))
 
 (template: atpos_u!
-  (callv (^getf (^repr $1) MVMREPROps pos_funcs.at_pos)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $1) ptr)
-      (carg $1 ptr)
-      (carg (^body $1) ptr)
-      (carg $2 int)
-      (carg \$0 ptr)
-      (carg (^reg_uint) int))))
+  (dov
+    (^throw_if_type_obj $1 "atpos_u")
+    (callv (^getf (^repr $1) MVMREPROps pos_funcs.at_pos)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $1) ptr)
+        (carg $1 ptr)
+        (carg (^body $1) ptr)
+        (carg $2 int)
+        (carg \$0 ptr)
+        (carg (^reg_uint) int)))))
 
 (template: atpos_n!
-  (callv (^getf (^repr $1) MVMREPROps pos_funcs.at_pos)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $1) ptr)
-      (carg $1 ptr)
-      (carg (^body $1) ptr)
-      (carg $2 int)
-      (carg \$0 ptr)
-      (carg (^reg_num) int))))
+  (dov
+    (^throw_if_type_obj $1 "atpos_n")
+    (callv (^getf (^repr $1) MVMREPROps pos_funcs.at_pos)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $1) ptr)
+        (carg $1 ptr)
+        (carg (^body $1) ptr)
+        (carg $2 int)
+        (carg \$0 ptr)
+        (carg (^reg_num) int)))))
 
 (template: atpos_s!
-  (callv (^getf (^repr $1) MVMREPROps pos_funcs.at_pos)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $1) ptr)
-      (carg $1 ptr)
-      (carg (^body $1) ptr)
-      (carg $2 int)
-      (carg \$0 ptr)
-      (carg (^reg_str) int))))
+  (dov
+    (^throw_if_type_obj $1 "atpos_s")
+    (callv (^getf (^repr $1) MVMREPROps pos_funcs.at_pos)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $1) ptr)
+        (carg $1 ptr)
+        (carg (^body $1) ptr)
+        (carg $2 int)
+        (carg \$0 ptr)
+        (carg (^reg_str) int)))))
 
 #  REPR(obj)->pos_funcs.at_pos(tc, STABLE(obj), obj,
 #       OBJECT_BODY(obj), GET_REG(cur_op, 4).i64,
@@ -1203,284 +1223,330 @@
 
 (template: bindpos_i
   (dov
-    (callv (^getf (^repr $0) MVMREPROps pos_funcs.bind_pos)
-      (arglist
-        (carg (tc) ptr)
-        (carg (^stable $0) ptr)
-        (carg $0 ptr)
-        (carg (^body $0) ptr)
-        (carg $1 ptr)
-        (carg $2 ptr)
-        (carg (^reg_int) int)))
-    (callv (^func &MVM_SC_WB_OBJ)
-      (arglist
-        (carg (tc) ptr)
-        (carg $0 ptr)))))
+    (^throw_if_type_obj $0 "bindpos_i")
+    (dov
+      (callv (^getf (^repr $0) MVMREPROps pos_funcs.bind_pos)
+        (arglist
+          (carg (tc) ptr)
+          (carg (^stable $0) ptr)
+          (carg $0 ptr)
+          (carg (^body $0) ptr)
+          (carg $1 ptr)
+          (carg $2 ptr)
+          (carg (^reg_int) int)))
+      (callv (^func &MVM_SC_WB_OBJ)
+        (arglist
+          (carg (tc) ptr)
+          (carg $0 ptr))))))
 
 (template: bindpos_u
   (dov
-    (callv (^getf (^repr $0) MVMREPROps pos_funcs.bind_pos)
-      (arglist
-        (carg (tc) ptr)
-        (carg (^stable $0) ptr)
-        (carg $0 ptr)
-        (carg (^body $0) ptr)
-        (carg $1 ptr)
-        (carg $2 ptr)
-        (carg (^reg_uint) int)))
-    (callv (^func &MVM_SC_WB_OBJ)
-      (arglist
-        (carg (tc) ptr)
-        (carg $0 ptr)))))
+    (^throw_if_type_obj $0 "bindpos_u")
+    (dov
+      (callv (^getf (^repr $0) MVMREPROps pos_funcs.bind_pos)
+        (arglist
+          (carg (tc) ptr)
+          (carg (^stable $0) ptr)
+          (carg $0 ptr)
+          (carg (^body $0) ptr)
+          (carg $1 ptr)
+          (carg $2 ptr)
+          (carg (^reg_uint) int)))
+      (callv (^func &MVM_SC_WB_OBJ)
+        (arglist
+          (carg (tc) ptr)
+          (carg $0 ptr))))))
 
 (template: bindpos_n
   (dov
-    (callv (^getf (^repr $0) MVMREPROps pos_funcs.bind_pos)
-      (arglist
-        (carg (tc) ptr)
-        (carg (^stable $0) ptr)
-        (carg $0 ptr)
-        (carg (^body $0) ptr)
-        (carg $1 ptr)
-        (carg $2 ptr)
-        (carg (^reg_num) int)))
-    (callv (^func &MVM_SC_WB_OBJ)
-      (arglist
-        (carg (tc) ptr)
-        (carg $0 ptr)))))
+    (^throw_if_type_obj $0 "bindpos_n")
+    (dov
+      (callv (^getf (^repr $0) MVMREPROps pos_funcs.bind_pos)
+        (arglist
+          (carg (tc) ptr)
+          (carg (^stable $0) ptr)
+          (carg $0 ptr)
+          (carg (^body $0) ptr)
+          (carg $1 ptr)
+          (carg $2 ptr)
+          (carg (^reg_num) int)))
+      (callv (^func &MVM_SC_WB_OBJ)
+        (arglist
+          (carg (tc) ptr)
+          (carg $0 ptr))))))
 
 (template: bindpos_s
   (dov
-    (callv (^getf (^repr $0) MVMREPROps pos_funcs.bind_pos)
-      (arglist
-        (carg (tc) ptr)
-        (carg (^stable $0) ptr)
-        (carg $0 ptr)
-        (carg (^body $0) ptr)
-        (carg $1 ptr)
-        (carg $2 ptr)
-        (carg (^reg_str) int)))
-    (callv (^func &MVM_SC_WB_OBJ)
-      (arglist
-        (carg (tc) ptr)
-        (carg $0 ptr)))))
+    (^throw_if_type_obj $0 "bindpos_s")
+    (dov
+      (callv (^getf (^repr $0) MVMREPROps pos_funcs.bind_pos)
+        (arglist
+          (carg (tc) ptr)
+          (carg (^stable $0) ptr)
+          (carg $0 ptr)
+          (carg (^body $0) ptr)
+          (carg $1 ptr)
+          (carg $2 ptr)
+          (carg (^reg_str) int)))
+      (callv (^func &MVM_SC_WB_OBJ)
+        (arglist
+          (carg (tc) ptr)
+          (carg $0 ptr))))))
 
 (template: bindpos_o
   (dov
-    (callv (^getf (^repr $0) MVMREPROps pos_funcs.bind_pos)
-      (arglist
-        (carg (tc) ptr)
-        (carg (^stable $0) ptr)
-        (carg $0 ptr)
-        (carg (^body $0) ptr)
-        (carg $1 ptr)
-        (carg $2 ptr)
-        (carg (^reg_obj) int)))
-    (callv (^func &MVM_SC_WB_OBJ)
-      (arglist
-        (carg (tc) ptr)
-        (carg $0 ptr)))))
+    (^throw_if_type_obj $0 "bindpos_o")
+    (dov
+      (callv (^getf (^repr $0) MVMREPROps pos_funcs.bind_pos)
+        (arglist
+          (carg (tc) ptr)
+          (carg (^stable $0) ptr)
+          (carg $0 ptr)
+          (carg (^body $0) ptr)
+          (carg $1 ptr)
+          (carg $2 ptr)
+          (carg (^reg_obj) int)))
+      (callv (^func &MVM_SC_WB_OBJ)
+        (arglist
+          (carg (tc) ptr)
+          (carg $0 ptr))))))
 
 (template: push_i
   (dov
-    (callv (^getf (^repr $0) MVMREPROps pos_funcs.push)
-      (arglist
-        (carg (tc) ptr)
-        (carg (^stable $0) ptr)
-        (carg $0 ptr)
-        (carg (^body $0) ptr)
-        (carg $1 ptr)
-        (carg (^reg_int) int)))
-    (callv (^func &MVM_SC_WB_OBJ)
-      (arglist
-        (carg (tc) ptr)
-        (carg $0 ptr)))))
+    (^throw_if_type_obj $0 "push_i")
+    (dov
+      (callv (^getf (^repr $0) MVMREPROps pos_funcs.push)
+        (arglist
+          (carg (tc) ptr)
+          (carg (^stable $0) ptr)
+          (carg $0 ptr)
+          (carg (^body $0) ptr)
+          (carg $1 ptr)
+          (carg (^reg_int) int)))
+      (callv (^func &MVM_SC_WB_OBJ)
+        (arglist
+          (carg (tc) ptr)
+          (carg $0 ptr))))))
 
 (template: push_n
   (dov
-    (callv (^getf (^repr $0) MVMREPROps pos_funcs.push)
-      (arglist
-        (carg (tc) ptr)
-        (carg (^stable $0) ptr)
-        (carg $0 ptr)
-        (carg (^body $0) ptr)
-        (carg $1 ptr)
-        (carg (^reg_num) int)))
-    (callv (^func &MVM_SC_WB_OBJ)
-      (arglist
-        (carg (tc) ptr)
-        (carg $0 ptr)))))
+    (^throw_if_type_obj $0 "push_n")
+    (dov
+      (callv (^getf (^repr $0) MVMREPROps pos_funcs.push)
+        (arglist
+          (carg (tc) ptr)
+          (carg (^stable $0) ptr)
+          (carg $0 ptr)
+          (carg (^body $0) ptr)
+          (carg $1 ptr)
+          (carg (^reg_num) int)))
+      (callv (^func &MVM_SC_WB_OBJ)
+        (arglist
+          (carg (tc) ptr)
+          (carg $0 ptr))))))
 
 (template: push_s
   (dov
-    (callv (^getf (^repr $0) MVMREPROps pos_funcs.push)
-      (arglist
-        (carg (tc) ptr)
-        (carg (^stable $0) ptr)
-        (carg $0 ptr)
-        (carg (^body $0) ptr)
-        (carg $1 ptr)
-        (carg (^reg_str) int)))
-    (callv (^func &MVM_SC_WB_OBJ)
-      (arglist
-        (carg (tc) ptr)
-        (carg $0 ptr)))))
+    (^throw_if_type_obj $0 "push_s")
+    (dov
+      (callv (^getf (^repr $0) MVMREPROps pos_funcs.push)
+        (arglist
+          (carg (tc) ptr)
+          (carg (^stable $0) ptr)
+          (carg $0 ptr)
+          (carg (^body $0) ptr)
+          (carg $1 ptr)
+          (carg (^reg_str) int)))
+      (callv (^func &MVM_SC_WB_OBJ)
+        (arglist
+          (carg (tc) ptr)
+          (carg $0 ptr))))))
 
 (template: push_o
   (dov
-    (callv (^getf (^repr $0) MVMREPROps pos_funcs.push)
+    (^throw_if_type_obj $0 "push_o")
+    (dov
+      (callv (^getf (^repr $0) MVMREPROps pos_funcs.push)
+        (arglist
+          (carg (tc) ptr)
+          (carg (^stable $0) ptr)
+          (carg $0 ptr)
+          (carg (^body $0) ptr)
+          (carg $1 ptr)
+          (carg (^reg_obj) int)))
+      (callv (^func &MVM_SC_WB_OBJ)
+        (arglist
+          (carg (tc) ptr)
+          (carg $0 ptr))))))
+
+(template: pop_i!
+  (dov
+    (^throw_if_type_obj $1 "pop_i")
+    (callv (^getf (^repr $1) MVMREPROps pos_funcs.pop)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $1) ptr)
+        (carg $1 ptr)
+        (carg (^body $1) ptr)
+        (carg \$0 ptr)
+        (carg (^reg_int) int)))))
+
+(template: pop_n!
+  (dov
+    (^throw_if_type_obj $1 "pop_n")
+    (callv (^getf (^repr $1) MVMREPROps pos_funcs.pop)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $1) ptr)
+        (carg $1 ptr)
+        (carg (^body $1) ptr)
+        (carg \$0 ptr)
+        (carg (^reg_num) int)))))
+
+(template: pop_s!
+  (dov
+    (^throw_if_type_obj $1 "pop_s")
+    (callv (^getf (^repr $1) MVMREPROps pos_funcs.pop)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $1) ptr)
+        (carg $1 ptr)
+        (carg (^body $1) ptr)
+        (carg \$0 ptr)
+        (carg (^reg_str) int)))))
+
+(template: pop_o!
+  (dov
+    (^throw_if_type_obj $1 "pop_o")
+    (callv (^getf (^repr $1) MVMREPROps pos_funcs.pop)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $1) ptr)
+        (carg $1 ptr)
+        (carg (^body $1) ptr)
+        (carg \$0 ptr)
+        (carg (^reg_obj) int)))))
+
+(template: shift_i!
+  (dov
+    (^throw_if_type_obj $1 "shift_i")
+    (callv (^getf (^repr $1) MVMREPROps pos_funcs.shift)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $1) ptr)
+        (carg $1 ptr)
+        (carg (^body $1) ptr)
+        (carg \$0 ptr)
+        (carg (^reg_int) int)))))
+
+(template: shift_n!
+  (dov
+    (^throw_if_type_obj $1 "shift_n")
+    (callv (^getf (^repr $1) MVMREPROps pos_funcs.shift)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $1) ptr)
+        (carg $1 ptr)
+        (carg (^body $1) ptr)
+        (carg \$0 ptr)
+        (carg (^reg_num) int)))))
+
+(template: shift_s!
+  (dov
+    (^throw_if_type_obj $1 "shift_s")
+    (callv (^getf (^repr $1) MVMREPROps pos_funcs.shift)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $1) ptr)
+        (carg $1 ptr)
+        (carg (^body $1) ptr)
+        (carg \$0 ptr)
+        (carg (^reg_str) int)))))
+
+(template: shift_o!
+  (dov
+    (^throw_if_type_obj $1 "shift_o")
+    (callv (^getf (^repr $1) MVMREPROps pos_funcs.shift)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $1) ptr)
+        (carg $1 ptr)
+        (carg (^body $1) ptr)
+        (carg \$0 ptr)
+        (carg (^reg_obj) int)))))
+
+(template: unshift_i
+  (dov
+    (^throw_if_type_obj $0 "unshift_i")
+    (callv (^getf (^repr $0) MVMREPROps pos_funcs.unshift)
       (arglist
         (carg (tc) ptr)
         (carg (^stable $0) ptr)
         (carg $0 ptr)
         (carg (^body $0) ptr)
         (carg $1 ptr)
-        (carg (^reg_obj) int)))
-    (callv (^func &MVM_SC_WB_OBJ)
-      (arglist
-        (carg (tc) ptr)
-        (carg $0 ptr)))))
-
-(template: pop_i!
-  (callv (^getf (^repr $1) MVMREPROps pos_funcs.pop)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $1) ptr)
-      (carg $1 ptr)
-      (carg (^body $1) ptr)
-      (carg \$0 ptr)
-      (carg (^reg_int) int))))
-
-(template: pop_n!
-  (callv (^getf (^repr $1) MVMREPROps pos_funcs.pop)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $1) ptr)
-      (carg $1 ptr)
-      (carg (^body $1) ptr)
-      (carg \$0 ptr)
-      (carg (^reg_num) int))))
-
-(template: pop_s!
-  (callv (^getf (^repr $1) MVMREPROps pos_funcs.pop)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $1) ptr)
-      (carg $1 ptr)
-      (carg (^body $1) ptr)
-      (carg \$0 ptr)
-      (carg (^reg_str) int))))
-
-(template: pop_o!
-  (callv (^getf (^repr $1) MVMREPROps pos_funcs.pop)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $1) ptr)
-      (carg $1 ptr)
-      (carg (^body $1) ptr)
-      (carg \$0 ptr)
-      (carg (^reg_obj) int))))
-
-(template: shift_i!
-  (callv (^getf (^repr $1) MVMREPROps pos_funcs.shift)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $1) ptr)
-      (carg $1 ptr)
-      (carg (^body $1) ptr)
-      (carg \$0 ptr)
-      (carg (^reg_int) int))))
-
-(template: shift_n!
-  (callv (^getf (^repr $1) MVMREPROps pos_funcs.shift)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $1) ptr)
-      (carg $1 ptr)
-      (carg (^body $1) ptr)
-      (carg \$0 ptr)
-      (carg (^reg_num) int))))
-
-(template: shift_s!
-  (callv (^getf (^repr $1) MVMREPROps pos_funcs.shift)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $1) ptr)
-      (carg $1 ptr)
-      (carg (^body $1) ptr)
-      (carg \$0 ptr)
-      (carg (^reg_str) int))))
-
-(template: shift_o!
-  (callv (^getf (^repr $1) MVMREPROps pos_funcs.shift)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $1) ptr)
-      (carg $1 ptr)
-      (carg (^body $1) ptr)
-      (carg \$0 ptr)
-      (carg (^reg_obj) int))))
-
-(template: unshift_i
-  (callv (^getf (^repr $0) MVMREPROps pos_funcs.unshift)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $0) ptr)
-      (carg $0 ptr)
-      (carg (^body $0) ptr)
-      (carg $1 ptr)
-      (carg (^reg_int) int))))
+        (carg (^reg_int) int)))))
 
 (template: unshift_n
-  (callv (^getf (^repr $0) MVMREPROps pos_funcs.unshift)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $0) ptr)
-      (carg $0 ptr)
-      (carg (^body $0) ptr)
-      (carg $1 ptr)
-      (carg (^reg_num) int))))
+  (dov
+    (^throw_if_type_obj $0 "unshift_n")
+    (callv (^getf (^repr $0) MVMREPROps pos_funcs.unshift)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $0) ptr)
+        (carg $0 ptr)
+        (carg (^body $0) ptr)
+        (carg $1 ptr)
+        (carg (^reg_num) int)))))
 
 (template: unshift_s
-  (callv (^getf (^repr $0) MVMREPROps pos_funcs.unshift)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $0) ptr)
-      (carg $0 ptr)
-      (carg (^body $0) ptr)
-      (carg $1 ptr)
-      (carg (^reg_str) int))))
+  (dov
+    (^throw_if_type_obj $0 "unshift_s")
+    (callv (^getf (^repr $0) MVMREPROps pos_funcs.unshift)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $0) ptr)
+        (carg $0 ptr)
+        (carg (^body $0) ptr)
+        (carg $1 ptr)
+        (carg (^reg_str) int)))))
 
 (template: unshift_o
-  (callv (^getf (^repr $0) MVMREPROps pos_funcs.unshift)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $0) ptr)
-      (carg $0 ptr)
-      (carg (^body $0) ptr)
-      (carg $1 ptr)
-      (carg (^reg_obj) int))))
+  (dov
+    (^throw_if_type_obj $0 "unshift_o")
+    (callv (^getf (^repr $0) MVMREPROps pos_funcs.unshift)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $0) ptr)
+        (carg $0 ptr)
+        (carg (^body $0) ptr)
+        (carg $1 ptr)
+        (carg (^reg_obj) int)))))
 
 
 (template: splice
-  (callv (^getf (^repr $0) MVMREPROps pos_funcs.splice)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $0) ptr)
-      (carg $0 ptr)
-      (carg (^body $0) ptr)
-      (carg $1 ptr)
-      (carg $2 int)
-      (carg $3 int))))
+  (dov
+    (^throw_if_type_obj $0 "splice")
+    (callv (^getf (^repr $0) MVMREPROps pos_funcs.splice)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $0) ptr)
+        (carg $0 ptr)
+        (carg (^body $0) ptr)
+        (carg $1 ptr)
+        (carg $2 int)
+        (carg $3 int)))))
 
 (template: setelemspos
-  (callv (^getf (^repr $0) MVMREPROps pos_funcs.set_elems)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $0) ptr)
-      (carg $0 ptr)
-      (carg (^body $0) ptr)
-      (carg $1 int))))
+  (dov
+    (^throw_if_type_obj $0 "setelemspos")
+    (callv (^getf (^repr $0) MVMREPROps pos_funcs.set_elems)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $0) ptr)
+        (carg $0 ptr)
+        (carg (^body $0) ptr)
+        (carg $1 int)))))
 
 (template: existspos
   (call (^func &MVM_repr_exists_pos)
@@ -1490,38 +1556,44 @@
       (carg $2   int)) int_sz))
 
 (template: atkey_i!
-  (callv (^getf (^repr $1) MVMREPROps ass_funcs.at_key)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $1) ptr)
-      (carg $1 ptr)
-      (carg (^body $1) ptr)
-      (carg $2 ptr)
-      (carg \$0 ptr)
-      (carg (^reg_int) int))))
+  (dov
+    (^throw_if_type_obj $1 "atkey_i")
+    (callv (^getf (^repr $1) MVMREPROps ass_funcs.at_key)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $1) ptr)
+        (carg $1 ptr)
+        (carg (^body $1) ptr)
+        (carg $2 ptr)
+        (carg \$0 ptr)
+        (carg (^reg_int) int)))))
 
 
 (template: atkey_n!
-  (callv (^getf (^repr $1) MVMREPROps ass_funcs.at_key)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $1) ptr)
-      (carg $1 ptr)
-      (carg (^body $1) ptr)
-      (carg $2 ptr)
-      (carg \$0 ptr)
-      (carg (^reg_num) int))))
+  (dov
+    (^throw_if_type_obj $1 "atkey_n")
+    (callv (^getf (^repr $1) MVMREPROps ass_funcs.at_key)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $1) ptr)
+        (carg $1 ptr)
+        (carg (^body $1) ptr)
+        (carg $2 ptr)
+        (carg \$0 ptr)
+        (carg (^reg_num) int)))))
 
 (template: atkey_s!
-  (callv (^getf (^repr $1) MVMREPROps ass_funcs.at_key)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $1) ptr)
-      (carg $1 ptr)
-      (carg (^body $1) ptr)
-      (carg $2 ptr)
-      (carg \$0 ptr)
-      (carg (^reg_str) int))))
+  (dov
+    (^throw_if_type_obj $1 "atkey_s")
+    (callv (^getf (^repr $1) MVMREPROps ass_funcs.at_key)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $1) ptr)
+        (carg $1 ptr)
+        (carg (^body $1) ptr)
+        (carg $2 ptr)
+        (carg \$0 ptr)
+        (carg (^reg_str) int)))))
 
 #  REPR(obj)->ass_funcs.at_key(tc, STABLE(obj), obj, OBJECT_BODY(obj),
 #       (MVMObject *)GET_REG(cur_op, 4).s, &GET_REG(cur_op, 0), MVM_reg_obj);
@@ -1540,85 +1612,89 @@
 
 (template: bindkey_i
   (dov
-    (callv (^getf (^repr $0) MVMREPROps ass_funcs.bind_key)
-      (arglist
-        (carg (tc) ptr)
-        (carg (^stable $0) ptr)
-        (carg $0 ptr)
-        (carg (^body $0) ptr)
-        (carg $1 ptr)
-        (carg $2 ptr)
-        (carg (^reg_int) int)))
-    (callv (^func &MVM_SC_WB_OBJ)
-      (arglist
-        (carg (tc) ptr)
-        (carg $0 ptr)))))
+    (^throw_if_type_obj $0 "bindkey_i")
+    (dov
+      (callv (^getf (^repr $0) MVMREPROps ass_funcs.bind_key)
+        (arglist
+          (carg (tc) ptr)
+          (carg (^stable $0) ptr)
+          (carg $0 ptr)
+          (carg (^body $0) ptr)
+          (carg $1 ptr)
+          (carg $2 ptr)
+          (carg (^reg_int) int)))
+      (callv (^func &MVM_SC_WB_OBJ)
+        (arglist
+          (carg (tc) ptr)
+          (carg $0 ptr))))))
 
 (template: bindkey_n
   (dov
-    (callv (^getf (^repr $0) MVMREPROps ass_funcs.bind_key)
-      (arglist
-        (carg (tc) ptr)
-        (carg (^stable $0) ptr)
-        (carg $0 ptr)
-        (carg (^body $0) ptr)
-        (carg $1 ptr)
-        (carg $2 ptr)
-        (carg (^reg_num) int)))
-    (callv (^func &MVM_SC_WB_OBJ)
-      (arglist
-        (carg (tc) ptr)
-        (carg $0 ptr)))))
+    (^throw_if_type_obj $0 "bindkey_n")
+    (dov
+      (callv (^getf (^repr $0) MVMREPROps ass_funcs.bind_key)
+        (arglist
+          (carg (tc) ptr)
+          (carg (^stable $0) ptr)
+          (carg $0 ptr)
+          (carg (^body $0) ptr)
+          (carg $1 ptr)
+          (carg $2 ptr)
+          (carg (^reg_num) int)))
+      (callv (^func &MVM_SC_WB_OBJ)
+        (arglist
+          (carg (tc) ptr)
+          (carg $0 ptr))))))
 
 (template: bindkey_s
   (dov
-    (callv (^getf (^repr $0) MVMREPROps ass_funcs.bind_key)
-      (arglist
-        (carg (tc) ptr)
-        (carg (^stable $0) ptr)
-        (carg $0 ptr)
-        (carg (^body $0) ptr)
-        (carg $1 ptr)
-        (carg $2 ptr)
-        (carg (^reg_str) int)))
-    (callv (^func &MVM_SC_WB_OBJ)
-      (arglist
-        (carg (tc) ptr)
-        (carg $0 ptr)))))
+    (^throw_if_type_obj $0 "bindkey_s")
+    (dov
+      (callv (^getf (^repr $0) MVMREPROps ass_funcs.bind_key)
+        (arglist
+          (carg (tc) ptr)
+          (carg (^stable $0) ptr)
+          (carg $0 ptr)
+          (carg (^body $0) ptr)
+          (carg $1 ptr)
+          (carg $2 ptr)
+          (carg (^reg_str) int)))
+      (callv (^func &MVM_SC_WB_OBJ)
+        (arglist
+          (carg (tc) ptr)
+          (carg $0 ptr))))))
 
 (template: bindkey_o
   (dov
-    (callv (^getf (^repr $0) MVMREPROps ass_funcs.bind_key)
-      (arglist
-        (carg (tc) ptr)
-        (carg (^stable $0) ptr)
-        (carg $0 ptr)
-        (carg (^body $0) ptr)
-        (carg $1 ptr)
-        (carg $2 ptr)
-        (carg (^reg_obj) int)))
-    (callv (^func &MVM_SC_WB_OBJ)
-      (arglist
-        (carg (tc) ptr)
-        (carg $0 ptr)))))
+    (^throw_if_type_obj $0 "bindkey_o")
+    (dov
+      (callv (^getf (^repr $0) MVMREPROps ass_funcs.bind_key)
+        (arglist
+          (carg (tc) ptr)
+          (carg (^stable $0) ptr)
+          (carg $0 ptr)
+          (carg (^body $0) ptr)
+          (carg $1 ptr)
+          (carg $2 ptr)
+          (carg (^reg_obj) int)))
+      (callv (^func &MVM_SC_WB_OBJ)
+        (arglist
+          (carg (tc) ptr)
+          (carg $0 ptr))))))
 
 (template: existskey
-  (call (^getf (^repr $1) MVMREPROps ass_funcs.exists_key)
+  (call (^func &MVM_repr_exists_key)
     (arglist
       (carg (tc) ptr)
-      (carg (^stable $1) ptr)
       (carg $1 ptr)
-      (carg (^body $1) ptr)
       (carg $2 ptr)) int_sz))
 
 #  GET_REG(cur_op, 0).i64 = (MVMint64)REPR(obj)->elems(tc, STABLE(obj), obj, OBJECT_BODY(obj));
 (template: elems
-  (call (^getf (^repr $1) MVMREPROps elems)
+  (call (^func &MVM_repr_elems)
     (arglist
       (carg (tc) ptr)
-      (carg (^stable $1) ptr)
-      (carg $1 ptr)
-      (carg (^body $1) ptr)) int_sz))
+      (carg $1 ptr)) int_sz))
 
 (template: knowhow     (^get_instance_field KnowHOW))
 (template: knowhowattr (^get_instance_field KnowHOWAttribute))
@@ -2876,15 +2952,17 @@
           (carg $3           int))))))
 
 (template: atkey_u!
-  (callv (^getf (^repr $1) MVMREPROps ass_funcs.at_key)
-    (arglist
-      (carg (tc) ptr)
-      (carg (^stable $1) ptr)
-      (carg $1 ptr)
-      (carg (^body $1) ptr)
-      (carg $2 ptr)
-      (carg \$0 ptr)
-      (carg (^reg_uint) int))))
+  (dov
+    (^throw_if_type_obj $1 "atkey_u")
+    (callv (^getf (^repr $1) MVMREPROps ass_funcs.at_key)
+      (arglist
+        (carg (tc) ptr)
+        (carg (^stable $1) ptr)
+        (carg $1 ptr)
+        (carg (^body $1) ptr)
+        (carg $2 ptr)
+        (carg \$0 ptr)
+        (carg (^reg_uint) int)))))
 
 (template: coerce_us
   (call (^func &MVM_coerce_u_s)
