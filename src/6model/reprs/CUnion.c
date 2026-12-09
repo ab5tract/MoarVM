@@ -512,6 +512,23 @@ static void get_attribute(MVMThreadContext *tc, MVMSTable *st, MVMObject *root,
 }
 
 /* Binds the given value to the specified attribute. */
+/* A union's members overlap: once one was written, the cached child of
+ * every other pointer or string member may stand for bytes that are no
+ * longer there, so it is dropped and the next get reads the memory (OB106).
+ * A view of an inlined member stays a view of its room. */
+static void drop_overlapped_children(MVMCUnionREPRData *repr_data, MVMCUnionBody *body, MVMint64 written_slot) {
+    MVMint64 i;
+    if (!body->child_objs)
+        return;
+    for (i = 0; i < repr_data->num_attributes; i++) {
+        MVMint32 location = repr_data->attribute_locations[i];
+        if (i == written_slot || (location & MVM_CUNION_ATTR_MASK) == MVM_CUNION_ATTR_IN_STRUCT
+                || (location & MVM_CUNION_ATTR_INLINED))
+            continue;
+        body->child_objs[location >> MVM_CUNION_ATTR_SHIFT] = NULL;
+    }
+}
+
 static void bind_attribute(MVMThreadContext *tc, MVMSTable *st, MVMObject *root,
         void *data, MVMObject *class_handle, MVMString *name, MVMint64 hint,
         MVMRegister value_reg, MVMuint16 kind) {
@@ -627,6 +644,7 @@ static void bind_attribute(MVMThreadContext *tc, MVMSTable *st, MVMObject *root,
         default:
             MVM_exception_throw_adhoc(tc, "CUnion: invalid kind in attribute bind");
         }
+        drop_overlapped_children(repr_data, body, slot);
     }
     else {
         no_such_attribute(tc, "bind", class_handle, name);
