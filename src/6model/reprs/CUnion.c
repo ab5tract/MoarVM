@@ -557,6 +557,18 @@ static void bind_attribute(MVMThreadContext *tc, MVMSTable *st, MVMObject *root,
                                 "Can only store CStruct attribute in CStruct slot in CUnion");
                         cobj = ((MVMCStruct *)value)->body.cstruct;
                     }
+                    else if (type == MVM_CUNION_ATTR_CPPSTRUCT) {
+                        if (REPR(value)->ID != MVM_REPR_ID_MVMCPPStruct)
+                            MVM_exception_throw_adhoc(tc,
+                                "Can only store CPPStruct attribute in CPPStruct slot in CUnion");
+                        cobj = ((MVMCPPStruct *)value)->body.cppstruct;
+                    }
+                    else if (type == MVM_CUNION_ATTR_CUNION) {
+                        if (REPR(value)->ID != MVM_REPR_ID_MVMCUnion)
+                            MVM_exception_throw_adhoc(tc,
+                                "Can only store CUnion attribute in CUnion slot in CUnion");
+                        cobj = ((MVMCUnion *)value)->body.cunion;
+                    }
                     else if (type == MVM_CUNION_ATTR_CPTR) {
                         if (REPR(value)->ID != MVM_REPR_ID_MVMCPointer)
                             MVM_exception_throw_adhoc(tc,
