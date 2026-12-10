@@ -348,8 +348,10 @@ void MVM_sc_push_stable(MVMThreadContext *tc, MVMSerializationContext *sc, MVMST
 
 /* Given an SC and an index, fetch the code ref stored there. */
 MVMObject * MVM_sc_get_code(MVMThreadContext *tc, MVMSerializationContext *sc, MVMint64 idx) {
+    /* A disclaimed context has no code list, so no codes: a lookup is
+     * refused as one past the end (OB141, OB199). */
     MVMObject *roots = sc->body->root_codes;
-    MVMuint64   count = MVM_repr_elems(tc, roots);
+    MVMuint64   count = roots ? MVM_repr_elems(tc, roots) : 0;
     if ((MVMuint64)idx < count) {
         MVMObject *found = MVM_repr_at_pos_o(tc, roots, idx);
         return MVM_is_null(tc, found) || sc_working(sc)
@@ -383,7 +385,8 @@ MVMSerializationContext * MVM_sc_find_by_handle(MVMThreadContext *tc, MVMString 
 }
 
 /* Marks all objects, stables and codes that belong to this SC as free to be taken by another.
- * Empty slots are skipped; nothing is demanded. */
+ * Empty slots are skipped; nothing is demanded. A context already disclaimed (no
+ * objects, no STables, no code list) is left as it is. */
 void MVM_sc_disclaim(MVMThreadContext *tc, MVMSerializationContext *sc) {
     MVMObject **root_objects, *root_codes, *obj;
     MVMSTable **root_stables, *stable;
@@ -428,8 +431,10 @@ void MVM_sc_disclaim(MVMThreadContext *tc, MVMSerializationContext *sc) {
     }
     sc->body->num_stables = 0;
 
+    /* A disclaimed context has no code list: a second disclaim has no codes
+     * to clear (OB141). */
     root_codes = sc->body->root_codes;
-    count      = MVM_repr_elems(tc, root_codes);
+    count      = root_codes ? MVM_repr_elems(tc, root_codes) : 0;
     for (i = 0; i < count; i++) {
         obj = MVM_repr_at_pos_o(tc, root_codes, i);
         /* An empty code slot is not demanded: a closure not read yet has

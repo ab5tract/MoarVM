@@ -266,12 +266,21 @@ test "a refused demand leaves no stub in its slot, nor its closure in the code l
 // demanded each empty code slot, which a context without a reader refuses,
 // so it threw partway through and left the context half disclaimed. An
 // empty slot holds nothing to disclaim, and is now skipped.
+//
+// OB141: a disclaim drops the code list, and a second disclaim of the
+// context read the NULL list and crashed (in `MVM_repr_elems`), as did a
+// code lookup after a disclaim (OB199's code half). A disclaimed context
+// is now disclaimed again without effect, and a code lookup is refused as
+// one past the end of the list: the context has no codes left.
+
+/// What a child does with the context after disclaiming it.
+const AfterDisclaim = enum { nothing, disclaim_again, look_up_code };
 
 /// In a child: a new context, without a reader, that holds something of
 /// `slot_kind` in slot 2, its slots 0 and 1 empty, is disclaimed. The child
 /// reports whether what slot 2 held is still tagged with the context, and
-/// what the context is left with.
-fn disclaimEmptySlotsInChild(tc: *c.MVMThreadContext, slot_kind: SlotKind) void {
+/// what the context is left with; then does `after_disclaim`.
+fn disclaimEmptySlotsInChild(tc: *c.MVMThreadContext, slot_kind: SlotKind, after_disclaim: AfterDisclaim) void {
     c.MVM_gc_allocate_gen2_default_set(tc);
     const boot_types = &tc.instance.*.boot_types;
     const opaque_ops = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6opaque);
@@ -309,6 +318,18 @@ fn disclaimEmptySlotsInChild(tc: *c.MVMThreadContext, slot_kind: SlotKind) void 
         sc.body.*.num_stables,
         if (sc.body.*.root_codes == null) "dropped" else "kept",
     });
+    switch (after_disclaim) {
+        .nothing => {},
+        .disclaim_again => {
+            c.MVM_sc_disclaim(tc, sc);
+            childPrint("disclaimed again: objects {d}, STables {d}, code list {s}\n", .{
+                sc.body.*.num_objects,
+                sc.body.*.num_stables,
+                if (sc.body.*.root_codes == null) "dropped" else "kept",
+            });
+        },
+        .look_up_code => _ = c.MVM_sc_get_code(tc, sc, 2),
+    }
 }
 
 test "a context without a reader is disclaimed past its empty slots (OB198)" {
@@ -316,11 +337,28 @@ test "a context without a reader is disclaimed past its empty slots (OB198)" {
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    for ([_]SlotKind{ .object, .stable, .code }, 0..) |slot_kind, row_index| {
+    const Row = struct { slot_kind: SlotKind, after_disclaim: AfterDisclaim };
+    const rows = [_]Row{
+        .{ .slot_kind = .object, .after_disclaim = .nothing },
+        .{ .slot_kind = .stable, .after_disclaim = .nothing },
+        .{ .slot_kind = .code, .after_disclaim = .nothing },
+        // OB141: disclaimed twice.
+        .{ .slot_kind = .code, .after_disclaim = .disclaim_again },
+        // OB199's code half: a code lookup after the disclaim.
+        .{ .slot_kind = .code, .after_disclaim = .look_up_code },
+    };
+    for (rows, 0..) |row, row_index| {
         errdefer std.debug.print("row {d}\n", .{row_index});
-        const result = try childRun(disclaimEmptySlotsInChild, .{ tc, slot_kind });
+        const result = try childRun(disclaimEmptySlotsInChild, .{ tc, row.slot_kind, row.after_disclaim });
         try result.expectHas("slot 2 tagged: yes\n");
         try result.expectHas("disclaimed: slot 2's tag cleared; objects 0, STables 0, code list dropped\n");
-        try result.expectReturned();
+        switch (row.after_disclaim) {
+            .nothing => try result.expectReturned(),
+            .disclaim_again => {
+                try result.expectHas("disclaimed again: objects 0, STables 0, code list dropped\n");
+                try result.expectReturned();
+            },
+            .look_up_code => try result.expectThrew("Probable version skew in pre-compiled '" ++ context_description ++ "' (cause: no code ref at index 2)"),
+        }
     }
 }
