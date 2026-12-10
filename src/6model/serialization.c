@@ -1499,8 +1499,49 @@ static MVMnum64 read_double(const char *buffer, size_t offset) {
     return value;
 }
 
+static void worklist_add_index(MVMThreadContext *tc, MVMDeserializeWorklist *wl, MVMuint32 index);
+
+/* Empties the slots of the reader's context that the reader's current run
+ * stubbed (run_stubbed_objects, run_stubbed_stables), for a refusal: the
+ * run did not finish, and a stub it leaves in a slot (a type object whose
+ * STable has no WHAT, an object with its body half read) would be handed
+ * back by a lookup once the reader is gone (OB78). The slots are empty
+ * again, as before the run; a later lookup of one is refused, as for any
+ * empty slot of a context without a reader. What holds a stub already (an
+ * object the run read that refers to it) keeps it. The slots a repossession
+ * filled are left as they are: they hold the original object or STable,
+ * which is in use elsewhere, not a stub. Called before the reader is freed;
+ * a reader that has no context yet stubbed nothing. */
+static void empty_run_stubbed_slots(MVMThreadContext *tc, MVMSerializationReader *reader) {
+    MVMSerializationContextBody *sc_body;
+    MVMuint32 i;
+    if (!reader->root.sc)
+        return;
+    sc_body = reader->root.sc->body;
+    for (i = 0; i < reader->run_stubbed_objects.num_indexes; i++) {
+        MVMuint32 slot = reader->run_stubbed_objects.indexes[i];
+        if (slot < sc_body->num_objects)
+            sc_body->root_objects[slot] = NULL;
+    }
+    for (i = 0; i < reader->run_stubbed_stables.num_indexes; i++) {
+        MVMuint32 slot = reader->run_stubbed_stables.indexes[i];
+        if (slot < sc_body->num_stables)
+            sc_body->root_stables[slot] = NULL;
+    }
+    reader->run_stubbed_objects.num_indexes = 0;
+    reader->run_stubbed_stables.num_indexes = 0;
+}
+
+/* Ends a run of the work lists that returned: every slot it stubbed is read,
+ * and a later refusal leaves them alone. */
+static void end_run(MVMSerializationReader *reader) {
+    reader->run_stubbed_objects.num_indexes = 0;
+    reader->run_stubbed_stables.num_indexes = 0;
+}
+
 /* Frees a reader and the blocks it owns. The caller has taken it off its
- * serialization context.
+ * serialization context. The slots the reader's unfinished run stubbed are
+ * emptied first (empty_run_stubbed_slots).
  *
  * The reader itself is freed at the next safe point, not now: sc_working
  * (sc.c) loads a context's reader and then the reader's working count
@@ -1521,6 +1562,7 @@ static void free_reader(MVMThreadContext *tc, MVMSerializationReader *reader) {
     for (entry = tc->serialization_reader_entries; entry; entry = entry->outer_entry)
         if (entry->reader == reader)
             entry->reader = NULL;
+    empty_run_stubbed_slots(tc, reader);
     if (reader->data_needs_free && reader->data)
         MVM_free(reader->data);
     if (reader->contexts)
@@ -1529,6 +1571,8 @@ static void free_reader(MVMThreadContext *tc, MVMSerializationReader *reader) {
         MVM_free(reader->root.dependent_scs);
     MVM_free(reader->wl_objects.indexes);
     MVM_free(reader->wl_stables.indexes);
+    MVM_free(reader->run_stubbed_objects.indexes);
+    MVM_free(reader->run_stubbed_stables.indexes);
     MVM_free_at_safepoint(tc, reader);
 }
 
@@ -2250,9 +2294,10 @@ static void stub_stable(MVMThreadContext *tc, MVMSerializationReader *reader, MV
         const MVMREPROps *repr = MVM_repr_get_by_name(tc,
             read_string_from_heap(tc, reader, read_int32(st_table_row, 0)));
 
-        /* Allocate and store stub STable. */
+        /* Allocate and store stub STable; the run notes the slot. */
         st = MVM_gc_allocate_stable(tc, repr, NULL);
         MVM_sc_set_stable(tc, reader->root.sc, i, st);
+        worklist_add_index(tc, &(reader->run_stubbed_stables), i);
     }
 
     /* Set the STable's SC. */
@@ -2331,6 +2376,7 @@ static void stub_object(MVMThreadContext *tc, MVMSerializationReader *reader, MV
         else
             obj = MVM_gc_allocate_type_object(tc, st);
         MVM_sc_set_object(tc, reader->root.sc, i, obj);
+        worklist_add_index(tc, &(reader->run_stubbed_objects), i);
     }
 
     /* Set the object's SC. */
@@ -3272,15 +3318,18 @@ static void leave_reader(MVMThreadContext *tc, MVMSerializationReaderEntry *entr
  * and the context's mutex is released, after the reader is gone, so that a
  * demand waiting for it finds no reader.
  *
- * So every exception that leaves the reader removes it: a load that throws
- * is refused whole, whatever threw, and later lookups of empty slots in that
- * context throw (MVM_serialization_demand_object and the others). What the
- * reader had stubbed or begun to read stays in the context's slots as it
- * was, as after fail_deserialize. A reader that fail_deserialize or an inner
- * entry has removed already is not looked at: free_reader cleared it in the
- * entries further out (two entries of one reader, a demand inside a load of
- * the same context, remove it once), and a context whose reader is gone
- * has a null one or another one.
+ * So every exception that leaves the reader removes it, whatever threw, and
+ * later lookups of empty slots in that context throw
+ * (MVM_serialization_demand_object and the others). The slots the failed
+ * run stubbed are emptied when the reader is freed (free_reader, here and in
+ * fail_deserialize), so their lookups throw too (OB78). What the run did not
+ * stub stays as the run left it: a repossession's slot, which holds the
+ * original object or STable; the code objects and contexts the run read;
+ * the objects and STables of the runs that returned before it. A reader
+ * that fail_deserialize or an inner entry has removed already is not looked
+ * at: free_reader cleared it in the entries further out (two entries of one
+ * reader, a demand inside a load of the same context, remove it once), and
+ * a context whose reader is gone has a null one or another one.
  *
  * The entry of MVM_serialization_deserialize holds no mutex: a demand of
  * the same context that another thread makes while the load runs would
@@ -3418,8 +3467,10 @@ MVMObject * MVM_serialization_demand_object(MVMThreadContext *tc, MVMSerializati
 
         /* Add to worklist and process as needed. */
         worklist_add_index(tc, &(sr->wl_objects), idx);
-        if (MVM_load(&sr->working) == 1)
-                work_loop(tc, sr);
+        if (MVM_load(&sr->working) == 1) {
+            work_loop(tc, sr);
+            end_run(sr);
+        }
     }
 
     /* Clear up. */
@@ -3488,8 +3539,10 @@ MVMSTable * MVM_serialization_demand_stable(MVMThreadContext *tc, MVMSerializati
 
         /* Add to worklist and process as needed. */
         worklist_add_index(tc, &(sr->wl_stables), idx);
-        if (MVM_load(&sr->working) == 1)
+        if (MVM_load(&sr->working) == 1) {
             work_loop(tc, sr);
+            end_run(sr);
+        }
     }
 
     /* Clear up. */
@@ -3542,8 +3595,10 @@ MVMObject * MVM_serialization_demand_code(MVMThreadContext *tc, MVMSerialization
         deserialize_closure(tc, sr, idx - sr->num_static_codes);
 
         /* Add to worklist and process as needed. */
-        if (MVM_load(&sr->working) == 1)
+        if (MVM_load(&sr->working) == 1) {
             work_loop(tc, sr);
+            end_run(sr);
+        }
     }
 
     /* Clear up. */
@@ -3904,6 +3959,7 @@ void MVM_serialization_deserialize(MVMThreadContext *tc, MVMSerializationContext
      * handle in order to complete repossession object deserialization. */
     MVM_store(&reader->working, 1);
     work_loop(tc, reader);
+    end_run(reader);
     MVM_store(&reader->working, 0);
 
     /* Clear serialized data reference in CU. */

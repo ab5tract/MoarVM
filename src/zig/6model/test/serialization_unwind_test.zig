@@ -254,6 +254,63 @@ test "a removed reader is freed at the next collection, the blocks it owns at on
     try expectEqual(@as(usize, 0), queuedForSafepoint(instance, reader));
 }
 
+// OB78 (traces llm/bench/cfix-open-bugs.md): a throw that is not the
+// reader's own (a REPR's, a lookup's in another context) reaches the
+// unwinder, which removes the reader; the slots the reader's run stubbed are
+// emptied with it, and the other slots of the context are left alone.
+test "a removed reader empties the slots its run stubbed, and only those" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    const boot_types = &instance.*.boot_types;
+
+    // Nothing in the slots is looked at: any objects and STables will do.
+    const earlier_object: *c.MVMObject = boot_types.BOOTInt;
+    const stubbed_object: *c.MVMObject = boot_types.BOOTNum;
+    const repossessed_object: *c.MVMObject = boot_types.BOOTStr;
+    var root_objects = [_][*c]c.MVMObject{ earlier_object, stubbed_object, repossessed_object, stubbed_object };
+    var root_stables = [_][*c]c.MVMSTable{ earlier_object.st, stubbed_object.st };
+    var sc_body = std.mem.zeroes(c.MVMSerializationContextBody);
+    sc_body.root_objects = &root_objects;
+    sc_body.num_objects = root_objects.len;
+    sc_body.root_stables = &root_stables;
+    sc_body.num_stables = root_stables.len;
+    var sc = std.mem.zeroes(c.MVMSerializationContext);
+    sc.body = &sc_body;
+
+    // The run stubbed objects 1 and 3 and STable 1; object 0 and STable 0
+    // are of a run that returned, object 2 is a repossession's. An index
+    // behind the end of the slots is left alone.
+    const reader = newReader();
+    reader.root.sc = &sc;
+    const stubbed_object_slots = [_]c.MVMuint32{ 1, 3, 9 };
+    reader.run_stubbed_objects.indexes = @ptrCast(@alignCast(c.MVM_malloc(work_list_bytes)));
+    reader.run_stubbed_objects.alloc_indexes = 128;
+    for (stubbed_object_slots, 0..) |slot, i| reader.run_stubbed_objects.indexes[i] = slot;
+    reader.run_stubbed_objects.num_indexes = stubbed_object_slots.len;
+    reader.run_stubbed_stables.indexes = @ptrCast(@alignCast(c.MVM_malloc(work_list_bytes)));
+    reader.run_stubbed_stables.alloc_indexes = 128;
+    reader.run_stubbed_stables.indexes[0] = 1;
+    reader.run_stubbed_stables.num_indexes = 1;
+    sc_body.sr = reader;
+
+    var demand: c.MVMSerializationReaderEntry = undefined;
+    enterReader(tc, &demand, &sc_body, reader, false);
+    reader.working = 1;
+
+    c.MVM_serialization_unwind_reader_entries(tc);
+
+    try expect(tc.serialization_reader_entries == null);
+    try expect(sc_body.sr == null);
+    try expect(root_objects[0] == earlier_object);
+    try expect(root_objects[1] == null);
+    try expect(root_objects[2] == repossessed_object);
+    try expect(root_objects[3] == null);
+    try expect(root_stables[0] == earlier_object.st);
+    try expect(root_stables[1] == null);
+    c.MVM_alloc_safepoint(tc);
+}
+
 test "without an entry the unwinder changes nothing" {
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);

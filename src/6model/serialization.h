@@ -116,6 +116,17 @@ struct MVMSerializationReader {
     MVMDeserializeWorklist wl_objects;
     MVMDeserializeWorklist wl_stables;
 
+    /* The slots of the context's objects and STables that the current run
+     * of the work lists stubbed (stub_object, stub_stable). A run begins
+     * when an entry raises the working count from 0 and ends when the work
+     * loop that entry runs returns, with every slot it stubbed read; these
+     * are emptied then. A slot a repossession filled is not in them: it
+     * holds what another context had. A refusal empties the slots in them
+     * (free_reader), so that no lookup is handed a stub the run did not
+     * finish (OB78). */
+    MVMDeserializeWorklist run_stubbed_objects;
+    MVMDeserializeWorklist run_stubbed_stables;
+
     /* The current object we're deserializing. */
     MVMObject *current_object;
 
