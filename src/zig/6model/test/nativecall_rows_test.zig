@@ -3,9 +3,10 @@
 //! in src/core/nativecall.c), the rows of CArray, MultiDimArray and
 //! NativeRef, and the body of a NativeCall site; and the bound of a slot a
 //! struct's name map gives (OB103); and the cast of `nqp::nativecast` to an
-//! integer or num box of a width it has no case for (P3). These REPRs are C
-//! in every `-Dzig-reprs` selection, so the tests call the linked library's
-//! tables.
+//! integer or num box of a width it has no case for (P3); and the two
+//! properties of the writer that Q1g (i-b) rests on, on a context written
+//! and read back whole. These REPRs are C in every `-Dzig-reprs` selection,
+//! so the tests call the linked library's tables.
 //!
 //! A row is written number by number as the REPR's `serialize_repr_data`
 //! writes it, so that a test can write what that function never would: a
@@ -1042,4 +1043,212 @@ test "a cast to a num box of a width the cast has no case for is an internal err
         };
     }
     try expectEqual(@as(usize, 0), failed_arms);
+}
+
+// ---- the rows the writer writes: Q1g (i-b)'s condition -----------------------------
+
+/// The instance's REPR tables, and the copies the reader of the round trip
+/// below reads through, whose `deserialize_repr_data` notes where each read
+/// of an STable row ends (`notedDeserializeReprData`).
+var library_tables: [c.MVM_REPR_MAX_COUNT]?*const c.MVMREPROps = @splat(null);
+var noting_tables: [c.MVM_REPR_MAX_COUNT]c.MVMREPROps = undefined;
+
+/// One read of an STable row's REPR data: where it ended, and where the row
+/// ends as the reader sees it (`stables_row_end`: the next row's start, or
+/// the end of the STables data for the last row of a file).
+const RowRead = struct {
+    stable_index: i64,
+    repr_id: u32,
+    read_end: i32,
+    row_end: i32,
+    /// Every byte from the read's end to the row's end is zero.
+    rest_is_zero: bool,
+};
+var row_reads: [64]RowRead = undefined;
+var row_read_count: usize = 0;
+
+fn notedDeserializeReprData(tc: [*c]c.MVMThreadContext, st: [*c]c.MVMSTable, reader: [*c]c.MVMSerializationReader) callconv(.c) void {
+    const repr_id: u32 = st.*.REPR.*.ID;
+    library_tables[repr_id].?.deserialize_repr_data.?(tc, st, reader);
+    // Only a read of an STable row is noted.
+    if (@intFromPtr(reader.*.cur_read_buffer) != @intFromPtr(&reader.*.root.stables_data)) return;
+    const read_end: i32 = reader.*.cur_read_offset.*;
+    const row_end: i32 = reader.*.stables_row_end;
+    const buffer = reader.*.cur_read_buffer.*;
+    var rest_is_zero = true;
+    var offset = read_end;
+    while (offset < row_end) : (offset += 1) {
+        if (buffer[@intCast(offset)] != 0) rest_is_zero = false;
+    }
+    if (row_read_count == row_reads.len) return;
+    row_reads[row_read_count] = .{
+        .stable_index = c.MVM_sc_find_stable_idx(tc, reader.*.root.sc, st),
+        .repr_id = repr_id,
+        .read_end = read_end,
+        .row_end = row_end,
+        .rest_is_zero = rest_is_zero,
+    };
+    row_read_count += 1;
+}
+
+/// Reads `row` into the STable of `struct_type` (a CStruct or CPPStruct
+/// type object, not composed), so that the type holds what a compose would
+/// have made of the row. The row's references are written into `sc`, where
+/// the writer finds the types they name.
+fn readStructRowInto(tc: *c.MVMThreadContext, sc: *c.MVMSerializationContext, struct_type: *Object, repr_id: u32, row: StructRow) void {
+    const boot_types = &tc.instance.*.boot_types;
+    var row_writer: RowWriter = .{ .sc = sc, .grow = undefined };
+    row_writer.grow.init();
+    defer row_writer.grow.deinit();
+    const writer = row_writer.serializationWriter();
+    writer.root.version = row_version;
+    writer.root.sc = sc;
+    writer.root.string_heap = c.MVM_repr_alloc_init(tc, boot_types.BOOTStrArray);
+    c.MVM_repr_push_s(tc, writer.root.string_heap, null);
+    writer.seen_strings = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    writeStructRow(tc, &row_writer, row);
+    const written = row_writer.written();
+    var row_reader: RowReader = undefined;
+    row_reader.init(&row_writer, written, written.len);
+    defer c.MVM_free(row_reader.reader);
+    opsOf(tc, repr_id).deserialize_repr_data.?(tc, struct_type.st, row_reader.reader);
+}
+
+test "the writer ends each STable row where the next begins, the last before the padding (Q1g (i-b))" {
+    // Ruling Q1g (i-b) (traces llm/bench/kb-nativecall-proposal.md, Q1g)
+    // keeps the dimensions of a struct's inlined arrays in a tail after its
+    // REPR data, which a reader of before the tail never reaches. It rests
+    // on two properties of the writer that the format does not state: the
+    // REPR data is the last thing in an STable's row, and the rows are
+    // written one after another in index order. A struct reader takes the
+    // bytes from the end of its REPR data to the row's end (the next row's
+    // start) as the tail, so a row followed by anything else would be read
+    // with a wrong tail, and without an error. kb-nativecall.md section 2
+    // proved the two properties with a probe that was not kept (the final
+    // review's m5).
+    //
+    // This writes a context with the real writer (MVM_serialization_
+    // serialize) and reads it back with the real reader, through REPR
+    // tables that note where each read of a row's REPR data ends. Six
+    // STables: a CStruct first, a CPPStruct in the middle and a CStruct
+    // last, each with inlined arrays, and between them the types they name.
+    // Every row but the last must end exactly where the next begins; the
+    // last is followed only by the padding of the STables data (zero
+    // bytes, fewer than 8). Each struct is read back with the dimensions of
+    // its tail.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    const boot_types = &tc.instance.*.boot_types;
+
+    // The writer boxes a string's heap index in the int box type of the
+    // language of the running compilation unit, and the reader clears that
+    // unit's serialized data. No interpreter runs here, so the test gives
+    // a unit of its own.
+    const comp_unit: *c.MVMCompUnit = @ptrCast(@alignCast(c.MVM_repr_alloc_init(tc, boot_types.BOOTCompUnit)));
+    comp_unit.body.hll_config = c.MVM_hll_get_config_for(tc, vmString(tc, "nativecall-test"));
+    var current_comp_unit: [*c]c.MVMCompUnit = comp_unit;
+    const interp_cu = tc.interp_cu;
+    tc.interp_cu = &current_comp_unit;
+    defer tc.interp_cu = interp_cu;
+
+    const types = Types.make(tc);
+    const sc: *c.MVMSerializationContext = @ptrCast(@alignCast(c.MVM_sc_create(tc, vmString(tc, "nativecall-test-q1g-writer"))));
+    c.MVM_sc_set_description(tc, sc, vmString(tc, "q1g writer"));
+    const first_struct: *Object = opsOf(tc, c.MVM_REPR_ID_MVMCStruct).type_object_for.?(tc, null);
+    const middle_struct: *Object = opsOf(tc, c.MVM_REPR_ID_MVMCPPStruct).type_object_for.?(tc, null);
+    const last_struct: *Object = opsOf(tc, c.MVM_REPR_ID_MVMCStruct).type_object_for.?(tc, null);
+    // Every STable in the context before the writer runs, in this order, so
+    // that it adds none (a type it meets that has no context goes to the
+    // end). Each has a HOW, the VM's KnowHOW, which the writer writes as a
+    // reference into the VM's own context.
+    const in_order = [_]*Object{ first_struct, types.int8, types.int32, types.carray_int8, middle_struct, last_struct };
+    for (in_order, 0..) |type_object, index| {
+        type_object.st.*.HOW = tc.instance.*.KnowHOW;
+        c.MVM_sc_push_stable(tc, sc, type_object.st);
+        c.MVM_sc_set_stable_sc(tc, type_object.st, sc);
+        c.MVM_sc_set_idx_in_sc(&type_object.st.*.header, @intCast(index));
+    }
+
+    // An array of int8 has a room of 4 here, declared with 3; then an
+    // int32.
+    readStructRowInto(tc, sc, first_struct, c.MVM_REPR_ID_MVMCStruct, .{
+        .struct_size = 8,
+        .struct_align = 4,
+        .attributes = &.{
+            .{ .location = location(attr_carray, true, 0), .offset = 0, .member_type = types.carray_int8 },
+            .{ .location = location(attr_in_struct, false, 32), .offset = 4, .flattened = types.int32 },
+        },
+        .num_child_objs = 1,
+        .tail = &.{3},
+    });
+    // An int32, then an array with a room of 8, declared with 5.
+    readStructRowInto(tc, sc, middle_struct, c.MVM_REPR_ID_MVMCPPStruct, .{
+        .struct_size = 12,
+        .struct_align = 4,
+        .attributes = &.{
+            .{ .location = location(attr_in_struct, false, 32), .offset = 0, .flattened = types.int32 },
+            .{ .location = location(attr_carray, true, 0), .offset = 4, .member_type = types.carray_int8 },
+        },
+        .num_child_objs = 1,
+        .tail = &.{5},
+    });
+    // Two arrays with a room of 8 each, declared with 2 and 6.
+    readStructRowInto(tc, sc, last_struct, c.MVM_REPR_ID_MVMCStruct, .{
+        .struct_size = 16,
+        .attributes = &.{
+            .{ .location = location(attr_carray, true, 0), .offset = 0, .member_type = types.carray_int8 },
+            .{ .location = location(attr_carray, true, 1), .offset = 8, .member_type = types.carray_int8 },
+        },
+        .num_child_objs = 2,
+        .tail = &.{ 2, 6 },
+    });
+
+    const writer_heap = c.MVM_repr_alloc_init(tc, boot_types.BOOTStrArray);
+    const serialized: *c.MVMString = @ptrCast(c.MVM_serialization_serialize(tc, sc, writer_heap, null));
+    try expectEqual(@as(u64, in_order.len), sc.body.*.num_stables);
+
+    // The reader reads through the noting tables from here.
+    const repr_count: usize = tc.instance.*.num_reprs;
+    for (0..repr_count) |repr_id| {
+        const library_table = tc.instance.*.repr_vtables[repr_id];
+        library_tables[repr_id] = library_table;
+        noting_tables[repr_id] = library_table.*;
+        if (library_table.*.deserialize_repr_data != null) noting_tables[repr_id].deserialize_repr_data = &notedDeserializeReprData;
+        tc.instance.*.repr_vtables[repr_id] = &noting_tables[repr_id];
+    }
+    // The STables the reader made keep the noting tables, which stay.
+    defer for (0..repr_count) |repr_id| {
+        tc.instance.*.repr_vtables[repr_id] = library_tables[repr_id];
+    };
+    const read_sc: *c.MVMSerializationContext = @ptrCast(@alignCast(c.MVM_sc_create(tc, vmString(tc, "nativecall-test-q1g-reader"))));
+    row_read_count = 0;
+    c.MVM_serialization_deserialize(tc, read_sc, writer_heap, c.MVM_repr_alloc_init(tc, boot_types.BOOTArray), c.MVM_repr_alloc_init(tc, boot_types.BOOTArray), serialized);
+    try expectEqual(@as(u64, in_order.len), read_sc.body.*.num_stables);
+    for (0..in_order.len) |index| _ = c.MVM_sc_get_stable(tc, read_sc, @intCast(index));
+
+    var rows_read: [in_order.len]bool = @splat(false);
+    for (row_reads[0..row_read_count]) |row_read| {
+        errdefer std.debug.print("row {d} (REPR {d}): read to {d}, row ends at {d}, rest zero {}\n", .{ row_read.stable_index, row_read.repr_id, row_read.read_end, row_read.row_end, row_read.rest_is_zero });
+        const index: usize = @intCast(row_read.stable_index);
+        try expectEqual(in_order[index].st.*.REPR.*.ID, row_read.repr_id);
+        rows_read[index] = true;
+        if (index + 1 < in_order.len) {
+            try expectEqual(row_read.row_end, row_read.read_end);
+        } else {
+            try expect(row_read.read_end <= row_read.row_end);
+            try expect(row_read.row_end - row_read.read_end < 8);
+            try expect(row_read.rest_is_zero);
+        }
+    }
+    for (rows_read) |was_read| try expect(was_read);
+
+    const read_first: *const StructReprData = @ptrCast(@alignCast(c.MVM_sc_get_stable(tc, read_sc, 0).*.REPR_data));
+    try std.testing.expectEqualSlices(i32, &.{ 3, -1 }, read_first.inlined_array_dimensions[0..2]);
+    const read_middle: *const c.MVMCPPStructREPRData = @ptrCast(@alignCast(c.MVM_sc_get_stable(tc, read_sc, 4).*.REPR_data));
+    try std.testing.expectEqualSlices(i32, &.{ -1, 5 }, read_middle.inlined_array_dimensions[0..2]);
+    const read_last: *const StructReprData = @ptrCast(@alignCast(c.MVM_sc_get_stable(tc, read_sc, 5).*.REPR_data));
+    try std.testing.expectEqualSlices(i32, &.{ 2, 6 }, read_last.inlined_array_dimensions[0..2]);
 }
