@@ -1274,7 +1274,8 @@ static MVMint64 read_slot_number(MVMThreadContext *tc, MVMSerializationReader *r
  * resolved, and nothing that is called throws while the block belongs to
  * nothing that would free it. The checks that need the tables (is the
  * attribute in this slot flattened, and with which REPR) come after the last
- * read, on the complete block, and free it before they throw. */
+ * read, on the complete block, and free it before they throw. Then the
+ * flattened types are marked as used, and the REPR data is installed. */
 static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializationReader *reader) {
     const MVMint32 row_start = *(reader->cur_read_offset);
     MVMint64 row_num_attributes, row_num_classes, row_index;
@@ -1382,8 +1383,6 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
     for (i = 0; i < repr_data->num_attributes; i++)
         if (MVM_serialization_read_int(tc, reader)) {
             MVM_ASSIGN_REF(tc, &(st->header), repr_data->flattened_stables[i], MVM_serialization_read_stable_ref(tc, reader));
-            /* A slot of this type was laid out from what that type was. */
-            MVM_6model_note_type_used(repr_data->flattened_stables[i]);
         }
         else {
             repr_data->flattened_stables[i] = NULL;
@@ -1570,6 +1569,13 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
     repr_data->gc_cleanup_slots[cur_gc_cleanup_slot] = -1;
 
     mk_storage_spec(tc, repr_data, &repr_data->storage_spec);
+
+    /* A slot of a flattened type was laid out from what that type was. The
+     * marks come after the last refusal, as in the struct readers, so that
+     * a refused row leaves no type marked. */
+    for (i = 0; i < repr_data->num_attributes; i++)
+        if (repr_data->flattened_stables[i])
+            MVM_6model_note_type_used(repr_data->flattened_stables[i]);
 
     if (!st->size)
         st->size = row_object_size;

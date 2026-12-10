@@ -1481,6 +1481,79 @@ test "a refusal that needs the tables frees what the row was read into" {
     }
 }
 
+/// The flattened type of the row a child reads, whose mark its exit
+/// report prints.
+var watched_flattened_st: ?*c.MVMSTable = null;
+
+/// What `reportWatchedType` prints, then `flattened type used: N` (the
+/// flattened type's `type_has_been_used`).
+fn reportTypeAndFlattenedMark() void {
+    reportWatchedType();
+    const flattened_st = watched_flattened_st orelse return;
+    childPrint("flattened type used: {d}\n", .{flattened_st.type_has_been_used});
+}
+
+/// In a child: `row` written and read by `deserialize_repr_data` into an
+/// STable without REPR data or size, `row` flattening `flattened_type`.
+/// Prints the flattened type's mark before the read; the exit report
+/// prints what the STable holds and the mark after.
+fn readRowMarkInChild(tc: *c.MVMThreadContext, row: ReprDataRow, flattened_type: *Object) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    var row_writer: RowWriter = undefined;
+    row_writer.init(tc);
+    writeRow(tc, &row_writer, row);
+    var row_reader: RowReader = undefined;
+    row_reader.init(&row_writer, row_writer.written());
+    child_read_st = unreadStable(tc, 0);
+    watched_st = &child_read_st;
+    watched_flattened_st = flattened_type.st;
+    int_test.child_exit_report = &reportTypeAndFlattenedMark;
+    childPrint("flattened type used before: {d}\n", .{flattened_type.st.*.type_has_been_used});
+    opaqueOps(tc).deserialize_repr_data.?(tc, &child_read_st, row_reader.reader);
+}
+
+test "a refused row leaves its flattened types unmarked" {
+    // The final review's m1 (traces llm/bench/kb-final-review.md): the
+    // second pass marked every flattened type as used as it read the
+    // type's reference, before the checks that need the tables could
+    // refuse the row. A refused row then left its flattened types marked,
+    // which can refuse a later first compose of such a type. The struct
+    // readers mark after their checks (nativecall.c); so does P6opaque's
+    // now, so that a refused row leaves nothing marked.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const types = Types.make(tc);
+    const key = newOpaqueType(tc, "Key");
+    // A reference in slot 0 and an integer in slot 1.
+    const attributes: []const RowAttribute = &.{ .{}, .{ .flattened = types.int64 } };
+    const one_class: []const RowClass = &.{.{ .key = key, .names = &.{ .{ .slot = 0 }, .{ .slot = 1 } } }};
+    var message_buffer: [160]u8 = undefined;
+    const Case = struct { row: ReprDataRow, message: ?[]const u8, printed: []const u8 = "state: no REPR data\n", used_after: []const u8 = "flattened type used: 0\n" };
+    const cases = [_]Case{
+        // The three refusals that need the tables.
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 0 }, .message = "Serialization error: P6opaque's int box slot 0 is not a flattened attribute." },
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .positional_delegate_slot = 1 }, .message = "Serialization error: P6opaque's positional delegate slot 1 is a flattened attribute." },
+        .{
+            .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = c.MVM_REPR_ID_P6int, .slot = 0 }} },
+            .message = try std.fmt.bufPrint(&message_buffer, "Serialization error: P6opaque's unbox slot 0 holds no attribute of REPR id {d}.", .{c.MVM_REPR_ID_P6int}),
+        },
+        // A sound row marks the type its slot was laid out from.
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 1 }, .message = null, .printed = "state: 2 attributes, size 48\n", .used_after = "flattened type used: 1\n" },
+    };
+    for (cases, 0..) |case, case_index| {
+        errdefer std.debug.print("case {d}\n", .{case_index});
+        const result = try childRun(readRowMarkInChild, .{ tc, case.row, types.int64 });
+        if (case.message) |message| try result.expectThrew(message) else try result.expectReturned();
+        try result.expectHas("flattened type used before: 0\n");
+        try result.expectHas(case.printed);
+        try result.expectHas(case.used_after);
+    }
+}
+
 // ---- change_type -------------------------------------------------------------------
 
 /// A P6opaque type that `change_type` takes as its target, not composed.
