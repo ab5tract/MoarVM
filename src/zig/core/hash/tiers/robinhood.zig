@@ -157,7 +157,7 @@ fn ImplType(comptime salt_mode: Salt, comptime Spec: type) type {
 
         // The make-room and back-shift memmoves of str_hash_table.c. Two-
         // pointer entries, the common size (the C's `sizeof(MVMHashEntry)`
-        // fast path, str_hash_table.c:419), are copied 16 bytes at a time
+        // fast path, str_hash_table.c:429), are copied 16 bytes at a time
         // inline, walking a pointer from `entry` so that the copy needs no
         // address arithmetic carried through the probe loop; other sizes go
         // to `@memmove`. `entry_size` is comptime-known for every Spec but
@@ -315,7 +315,7 @@ fn ImplType(comptime salt_mode: Salt, comptime Spec: type) type {
             }
         };
 
-        /// MVM_str_hash_create_loop_state (str_hash_table_funcs.h:158-182).
+        /// MVM_str_hash_create_loop_state (str_hash_table_funcs.h:184-208).
         fn loopState(header: *Header, h: u64) LoopState {
             const c = ctrl(header);
             const bits: u5 = @intCast(c.metadata_hash_bits);
@@ -334,7 +334,7 @@ fn ImplType(comptime salt_mode: Salt, comptime Spec: type) type {
             };
         }
 
-        /// MVM_str_hash_fetch_nocheck (str_hash_table_funcs.h:184-320).
+        /// MVM_str_hash_fetch_nocheck (str_hash_table_funcs.h:210-346).
         pub fn fetch(header: *Header, ctx: Ctx, key: Key, h: u64) ?[*]u8 {
             if (header.cur_items == 0) return null;
             var ls = loopState(header, h);
@@ -386,7 +386,7 @@ fn ImplType(comptime salt_mode: Salt, comptime Spec: type) type {
             return ls.entry;
         }
 
-        /// hash_insert_internal (str_hash_table.c:211-319): find or insert,
+        /// hash_insert_internal (str_hash_table.c:221-329): find or insert,
         /// making room by shifting the following entries along by one. The
         /// caller guarantees the table is not full.
         fn insertInternal(header: *Header, ctx: Ctx, key: Key, h: u64) [*]u8 {
@@ -427,7 +427,7 @@ fn ImplType(comptime salt_mode: Salt, comptime Spec: type) type {
             }
         }
 
-        /// MVM_str_hash_lvalue_fetch_nocheck (str_hash_table.c:454-497)
+        /// MVM_str_hash_lvalue_fetch_nocheck (str_hash_table.c:464-507)
         /// minus the growth, which the policy layer drives through `grow`.
         pub fn lvalueFetch(header: *Header, ctx: Ctx, key: Key, h: u64) LvalueResult {
             if (isFull(header)) {
@@ -440,7 +440,7 @@ fn ImplType(comptime salt_mode: Salt, comptime Spec: type) type {
             return if (header.cur_items == before) .{ .found = e } else .{ .inserted = e };
         }
 
-        /// MVM_str_hash_delete_nocheck (str_hash_table.c:520-697): backward
+        /// MVM_str_hash_delete_nocheck (str_hash_table.c:530-707): backward
         /// shift of the following entries, and the `max_items == 0` repair.
         pub fn delete(header: *Header, ctx: Ctx, key: Key, h: u64) bool {
             if (header.cur_items == 0) return false;
@@ -472,7 +472,7 @@ fn ImplType(comptime salt_mode: Salt, comptime Spec: type) type {
                         // An insert reached the probe limit and flagged a
                         // growth that never came; with fewer entries than
                         // the limit no chain can reach it, so unflag
-                        // (str_hash_table.c:580-656).
+                        // (str_hash_table.c:590-666).
                         c.max_items = loadLimit(officialSize(header));
                     }
                     return true;
@@ -484,7 +484,7 @@ fn ImplType(comptime salt_mode: Salt, comptime Spec: type) type {
 
         // ----------------------------------------------------- growth
 
-        /// maybe_grow_hash (str_hash_table.c:321-452) minus publication:
+        /// maybe_grow_hash (str_hash_table.c:331-462) minus publication:
         /// below the load limit and the probe limit, trades one metadata
         /// hash bit for double the probe distance in place and returns the
         /// same header; otherwise doubles, reinserting every entry, and
@@ -548,7 +548,7 @@ fn ImplType(comptime salt_mode: Salt, comptime Spec: type) type {
 
         // -------------------------------------------------- iteration
 
-        /// MVM_str_hash_first (str_hash_table_funcs.h:460-497).
+        /// MVM_str_hash_first (str_hash_table_funcs.h:511-548).
         pub fn first(header: *Header) u32 {
             if (header.cur_items == 0) return 0;
             const pos = kompromat(header);
@@ -556,7 +556,7 @@ fn ImplType(comptime salt_mode: Salt, comptime Spec: type) type {
             return next(header, pos);
         }
 
-        /// MVM_str_hash_next_nocheck (str_hash_table_funcs.h:411-428).
+        /// MVM_str_hash_next_nocheck (str_hash_table_funcs.h:462-479).
         pub fn next(header: *Header, pos: u32) u32 {
             const md = metadata(header);
             var p = pos;
@@ -566,13 +566,13 @@ fn ImplType(comptime salt_mode: Salt, comptime Spec: type) type {
             }
         }
 
-        /// MVM_str_hash_current_nocheck (str_hash_table_funcs.h:549-560).
+        /// MVM_str_hash_current_nocheck (str_hash_table_funcs.h:600-611).
         pub fn entryAt(header: *Header, pos: u32) [*]u8 {
             std.debug.assert(metadata(header)[pos - 1] != 0);
             return entryAtIndex(header, pos - 1);
         }
 
-        /// MVM_str_hash_start (str_hash_table_funcs.h:499-521).
+        /// MVM_str_hash_start (str_hash_table_funcs.h:550-572).
         pub fn start(header: *Header) u32 {
             return kompromat(header) + 1;
         }
@@ -589,7 +589,7 @@ fn ImplType(comptime salt_mode: Salt, comptime Spec: type) type {
 
         // ------------------------------------------------------- fsck
 
-        /// hash_fsck_internal (str_hash_table.c:700-871) without the
+        /// hash_fsck_internal (str_hash_table.c:710-881) without the
         /// `tc`-dependent key checks and the printing: counts live entries
         /// whose key is zero, whose metadata disagrees with their hash, or
         /// whose probe distance breaks the Robin Hood order; a non-zero
@@ -819,7 +819,7 @@ test "probe-limit growth trades a metadata bit before doubling" {
     try testing.expectEqual(@as(u32, 32), S.officialSize(h));
     // The new table starts with 5 hash bits again, but reinserting keys that
     // still share an ideal bucket can hit its probe limit and trade one bit
-    // during the doubling (str_hash_table.c:432-443).
+    // during the doubling (str_hash_table.c:442-453).
     try testing.expect(S.ctrl(h).metadata_hash_bits <= 5);
     try testing.expectEqual(@as(u32, 24), S.capacity(h));
     for (keys) |key| try testing.expectEqual(key, keyOf(get(h, key).?));

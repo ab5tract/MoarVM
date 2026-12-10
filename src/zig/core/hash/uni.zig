@@ -61,7 +61,7 @@ comptime {
     std.debug.assert(@sizeOf(c.MVMUniHashEntry) % 8 == 0);
 }
 
-/// MVM_uni_hash_code (`uni_hash_table_funcs.h:49-60`): 32-bit FNV-1a of the
+/// MVM_uni_hash_code (`uni_hash_table_funcs.h:63-73`): 32-bit FNV-1a of the
 /// bytes (each read as a C `char`, so sign-extended where `char` is signed),
 /// times the 32-bit Fibonacci constant.
 pub fn hashCode(key: [*c]const u8, len: usize) u32 {
@@ -98,7 +98,7 @@ pub const UniSpec = struct {
         return if (swiss_enabled) widen(key.hash_val) else key.hash_val;
     }
 
-    /// `uni_hash_table_funcs.h:120`: the cached hash, then `strcmp`.
+    /// `uni_hash_table_funcs.h:124`: the cached hash, then `strcmp`.
     pub fn eql(ctx: Ctx, a: Key, b: Key) bool {
         _ = ctx;
         return a.hash_val == b.hash_val and c.strcmp(a.key, b.key) == 0;
@@ -172,7 +172,7 @@ pub fn fetch(tc: *ThreadContext, ht: *c.MVMUniHashTable, key: [*c]const u8) ?*c.
     return @ptrCast(@alignCast(e));
 }
 
-/// `MVM_uni_hash_lvalue_fetch` (`uni_hash_table.c:276-304`, private to the
+/// `MVM_uni_hash_lvalue_fetch` (`uni_hash_table.c:285-313`, private to the
 /// C file): the entry for `key`, created with a NULL key (fill it in) if
 /// absent; an unbuilt table is built first. Growth on an absent key only.
 fn lvalueFetch(tc: *ThreadContext, ht: *c.MVMUniHashTable, key: [*c]const u8) *c.MVMUniHashEntry {
@@ -181,7 +181,7 @@ fn lvalueFetch(tc: *ThreadContext, ht: *c.MVMUniHashTable, key: [*c]const u8) *c
     return @ptrCast(@alignCast(UniTable.lvalueFetch({}, h, wanted(key))));
 }
 
-/// `MVM_uni_hash_insert` (`uni_hash_table.c:310-324`): stores `value` under
+/// `MVM_uni_hash_insert` (`uni_hash_table.c:319-333`): stores `value` under
 /// `key`; a present key with the same value is a no-op, with a different
 /// value an `MVM_oops`.
 pub fn insert(tc: *ThreadContext, ht: *c.MVMUniHashTable, key: [*c]const u8, value: i32) void {

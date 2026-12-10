@@ -83,7 +83,7 @@ pub const StrSpec = struct {
         return c.MVM_string_compute_hash_code(ctx, key);
     }
 
-    /// `str_hash_table_funcs.h:280-284`: pointer equality, then grapheme
+    /// `str_hash_table_funcs.h:306-310`: pointer equality, then grapheme
     /// count, then the graphemes. The tiers pass (entry key, wanted key);
     /// the test is symmetric. The grapheme counts are the translated
     /// `MVM_string_graphs_nocheck` (a field read), inlined.
@@ -222,7 +222,7 @@ pub fn fsck(tc: *ThreadContext, ht: *c.MVMStrHashTable, mode: u32) u64 {
 
 // ---------------------------------------------------------------- keys
 
-/// MVM_str_hash_key_is_valid (`str_hash_table_funcs.h:366-371`), in its
+/// MVM_str_hash_key_is_valid (`str_hash_table_funcs.h:374-379`), in its
 /// order: not null (`MVM_is_null`: neither NULL nor VMNull), an MVMString,
 /// concrete. All inline, no call.
 pub inline fn keyIsValid(tc: *ThreadContext, key: [*c]c.MVMString) bool {
@@ -256,7 +256,7 @@ pub fn lvalueFetchNocheck(tc: *ThreadContext, ht: *c.MVMStrHashTable, key: [*c]c
     return @ptrCast(StrTable.lvalueFetch(tc, handleOf(ht), key));
 }
 
-/// MVM_str_hash_insert_nocheck (`str_hash_table.c:505-516`): the key is
+/// MVM_str_hash_insert_nocheck (`str_hash_table.c:514-527`): the key is
 /// validated, a present key throws, a fresh entry gets its key stored.
 pub fn insertNocheck(tc: *ThreadContext, ht: *c.MVMStrHashTable, key: [*c]c.MVMString) *anyopaque {
     const entry: *[*c]c.MVMString = @ptrCast(@alignCast(lvalueFetch(tc, ht, key)));

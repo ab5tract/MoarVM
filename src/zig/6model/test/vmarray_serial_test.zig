@@ -62,7 +62,7 @@ fn unchanged(bp: u16, bits: u16) Row {
     return .{ .bp = bp, .bits = bits, .unsigned = 0, .slot_type = before.slot_type, .elem_size = before.elem_size };
 }
 
-/// Every non-throwing case of `spec_to_repr_data` (VMArray.c:1224-1319),
+/// Every non-throwing case of `spec_to_repr_data` (VMArray.c:1411-1514),
 /// written out from the C: (boxed_primitive, bits, is_unsigned) -> (slot
 /// type, element size).
 const spec_rows = [_]Row{
@@ -374,7 +374,7 @@ test "deserializeStableSize sets the size of an MVMArray" {
 
 const find = spesh.findFastImplForJit(E);
 
-/// VMArray.c:1605-1645 spelled out: which function the C returns for `op`
+/// VMArray.c:1856-1896 spelled out: which function the C returns for `op`
 /// with register kind `kind` on an array of `slot_type`.
 fn wantFast(op: c_int, kind: u16, slot_type: usize) enum { at, bind, none } {
     if (op == c.MVM_OP_atpos_i and kind == c.MVM_reg_int64 and slot_type == c.MVM_ARRAY_I64) return .at;

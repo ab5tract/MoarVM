@@ -40,7 +40,7 @@
 //! Block ownership: tiers never free. When `grow` returns a different header
 //! or a migration builds a new rung, `publish` retires the old block:
 //! `.plain` frees it through `Spec.allocator`, `.safepoint_cas` does what
-//! `src/core/str_hash_table.c:398, 479-487` do (`MVM_free_at_safepoint` is
+//! `src/core/str_hash_table.c:408, 489-497` do (`MVM_free_at_safepoint` is
 //! `moar.freeAtSafepoint`). `demolish` frees a
 //! control-only block plainly in both modes (`str_hash_table.c:29-44`).
 //!
@@ -413,7 +413,7 @@ pub fn Table(comptime Spec: type) type {
 
         /// The first insert into a control-only table: the starting rung at
         /// its minimum size replaces the bare header (maybe_grow_hash,
-        /// str_hash_table.c:323-343).
+        /// str_hash_table.c:333-353).
         fn materialise(ctx: Ctx, h: Handle, header: *Header) *Header {
             const new = initRung(ctx, header.set, rungOf(header), headerInit(header.entry_size, header.set, rungOf(header), siteOf(header)), 0);
             publish(ctx, h, header, new);

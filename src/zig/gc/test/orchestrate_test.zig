@@ -348,7 +348,7 @@ test "global_destruction waits for the other threads to honour the suspend reque
     // The instance is not destroyed afterwards: MVM_vm_destroy_instance
     // runs global destruction itself, and a second pass would free the
     // heap twice. The steps destroy_instance takes before it are taken
-    // here in its order (src/moar.c:730-746).
+    // here in its order (src/moar.c:757-773).
     const instance = c.MVM_vm_create_instance();
     const tc: Tc = instance.*.main_thread;
     c.MVM_thread_join_foreground(tc);

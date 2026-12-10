@@ -8,7 +8,7 @@ test "cas returns the previous value and leaves the slot on mismatch" {
     try std.testing.expectEqual(@as(usize, 5), atomic.cas(&w, 5, 7));
     try std.testing.expectEqual(@as(usize, 7), w);
     // Mismatch: the slot keeps 7 and the previous value 7 comes back, as
-    // MVM_cas (moar.h:350-354) returns what it found.
+    // MVM_cas (moar.h:356-364) returns what it found.
     try std.testing.expectEqual(@as(usize, 7), atomic.cas(&w, 5, 9));
     try std.testing.expectEqual(@as(usize, 7), w);
     var h: u32 = 1;

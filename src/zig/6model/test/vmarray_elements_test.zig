@@ -1474,15 +1474,15 @@ test "on a stubbed STable without REPR data an empty array is left alone where t
     try expectEqual(@as(u64, 0), a.elems());
     try expect(a.body().slots.any == null);
 
-    // gc_mark: the empty check comes before the read (VMArray.c:76-79).
+    // gc_mark: the empty check comes before the read (VMArray.c:84-87).
     const wl = c.MVM_gc_worklist_create(tc, 1);
     defer c.MVM_gc_worklist_destroy(tc, wl);
     mark.gcMark(tc, st, a.body(), wl);
-    // gc_mark_repr_data: its own NULL check (VMArray.c:120).
+    // gc_mark_repr_data: its own NULL check (VMArray.c:128).
     mark.gcMarkReprData(tc, st, wl);
     try expectEqual(@as(u64, 0), wl.*.items);
     // gc_free reads only the object; copy_to reads the REPR data only for
-    // elements (VMArray.c:55-56); elems never reads it.
+    // elements (VMArray.c:63-64); elems never reads it.
     E.gcFree(tc, a.o);
     var copy = std.mem.zeroes(c.MVMArrayBody);
     copy.slots.any = @ptrFromInt(0x10); // overwritten, not freed
@@ -1491,7 +1491,7 @@ test "on a stubbed STable without REPR data an empty array is left alone where t
     try expectEqual(@as(u64, 0), copy.elems);
     try expectEqual(@as(u64, 0), E.elems(tc, st, a.o, a.body()));
     // set_elems to the current size and a splice with nothing to copy or
-    // delete return before any read (VMArray.c:411-412, 1086-1089).
+    // delete return before any read (VMArray.c:456-457, 1226-1229).
     E.setElems(tc, st, a.o, a.body(), 0);
     E.asplice(tc, st, a.o, a.body(), other.o, 0, 0);
     try expectEqual(@as(u64, 0), a.elems());

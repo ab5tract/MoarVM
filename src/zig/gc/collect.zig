@@ -52,7 +52,7 @@ inline fn cAssert(ok: bool) void {
     if (comptime builtin.optimize == .debug) std.debug.assert(ok);
 }
 
-/// `#ifdef MVM_USE_OVERFLOW_SERIALIZATION_INDEX` (src/moar.h:136).
+/// `#ifdef MVM_USE_OVERFLOW_SERIALIZATION_INDEX` (src/moar.h:147).
 const overflow_sci = @hasDecl(c, "MVM_USE_OVERFLOW_SERIALIZATION_INDEX");
 
 /// MVM_GC_DEBUG_ENABLED(flags) (orchestrate.h:47-48).

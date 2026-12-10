@@ -1,6 +1,6 @@
 //! Zig port of src/gc/debug.c (lines 1-73), all of which is under
 //! `#if MVM_GC_DEBUG`: the region finder and the per-collection log writer
-//! ($MVM_GC_LOG, opened by MVM_vm_create_instance, src/moar.c:175-185).
+//! ($MVM_GC_LOG, opened by MVM_vm_create_instance, src/moar.c:202-212).
 //! No behaviour change. At `c.MVM_GC_DEBUG == 0` nothing here is analysed
 //! or exported, as the C file compiles to nothing. The log line goes
 //! through `c.fprintf` with the C's format string, its `PRIu32`/`PRIu64`

@@ -1,4 +1,4 @@
-//! Zig port of src/gc/roots.c (lines 1-477): the permanent, instance,
+//! Zig port of src/gc/roots.c (lines 1-479): the permanent, instance,
 //! thread-context, temporary, inter-generational (gen2) and frame root
 //! sets, added to a GC worklist or, when the worklist is NULL, described to
 //! a heap snapshot. No behaviour change. The single-field instance and

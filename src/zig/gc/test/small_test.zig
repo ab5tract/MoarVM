@@ -348,7 +348,7 @@ test "the log line matcher accepts the oracle shape and nothing near it" {
 }
 
 // $MVM_GC_LOG is read once per instance, by MVM_vm_create_instance
-// (src/moar.c:175-185, under `#if MVM_GC_DEBUG`), so the test sets it
+// (src/moar.c:202-212, under `#if MVM_GC_DEBUG`), so the test sets it
 // in-process before creating one.
 test "a collection writes oracle-shaped lines to $MVM_GC_LOG" {
     if (comptime c.MVM_GC_DEBUG == 0) return error.SkipZigTest;

@@ -212,7 +212,7 @@ test "dispatch calls the instantiation for the runtime kind and the stated fallb
 }
 
 /// The sizes `growth follows the C policy` grows an empty array to, and the
-/// `ssize` set_size_internal (VMArray.c:441-448) gives after each, worked
+/// `ssize` set_size_internal (VMArray.c:493-507) gives after each, worked
 /// out by hand from the C, independently of `cGrowth`:
 ///
 ///     n      old ssize  rule                                   ssize

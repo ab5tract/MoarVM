@@ -323,7 +323,7 @@ pub inline fn trycas(addr: anytype, old: anytype, new: anytype) bool {
 
 // ---- MVM_free_at_safepoint from src/core/alloc.h ------------------------
 
-/// MVM_free_at_safepoint(tc, p) (alloc.h:80-88): queues an MVM_malloc'ed
+/// MVM_free_at_safepoint(tc, p) (alloc.h:105-113): queues an MVM_malloc'ed
 /// block for MVM_free at the next safepoint. The C is a static inline over
 /// MVM_trycas_AO, itself a static inline over a C11 atomic that translate-c
 /// leaves as an extern declaration nothing defines, so the translated

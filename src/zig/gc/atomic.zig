@@ -1,4 +1,4 @@
-//! The C11 atomics of src/moar.h:333-365 (the `MVM_USE_C11_ATOMICS` branch;
+//! The C11 atomics of src/moar.h:344-376 (the `MVM_USE_C11_ATOMICS` branch;
 //! the libatomic_ops branch at :367-395 is the same operations with full
 //! barriers) for the Zig GC port. translate-c cannot use them: `MVM_load`,
 //! `MVM_store` and `MVM_trycas` come out as `@compileError` (the `volatile`
@@ -52,14 +52,14 @@ inline fn word(ptr: anytype) *usize {
     return @ptrCast(plain(ptr));
 }
 
-/// MVM_load(addr) (moar.h:364): `atomic_load`.
+/// MVM_load(addr) (moar.h:375): `atomic_load`.
 pub inline fn load(ptr: anytype) Slot(@TypeOf(ptr)) {
     const S = Slot(@TypeOf(ptr));
     if (comptime isIntSlot(S)) return @atomicLoad(S, plain(ptr), .seq_cst);
     return @ptrFromInt(@atomicLoad(usize, word(ptr), .seq_cst));
 }
 
-/// MVM_store(addr, new) (moar.h:363): `atomic_store`.
+/// MVM_store(addr, new) (moar.h:374): `atomic_store`.
 pub inline fn store(ptr: anytype, v: Slot(@TypeOf(ptr))) void {
     const S = Slot(@TypeOf(ptr));
     if (comptime isIntSlot(S)) return @atomicStore(S, plain(ptr), v, .seq_cst);
@@ -67,7 +67,7 @@ pub inline fn store(ptr: anytype, v: Slot(@TypeOf(ptr))) void {
 }
 
 /// The slot of add/incr/decr: the C `MVM_add`/`MVM_incr`/`MVM_decr`
-/// (moar.h:335-337) always cast to `volatile AO_t *`, so only an `AO_t`-wide
+/// (moar.h:346-348) always cast to `volatile AO_t *`, so only an `AO_t`-wide
 /// (`usize`, or an unsigned word of pointer width) integer slot is taken.
 fn IntSlot(comptime P: type) type {
     const S = Slot(P);
@@ -76,23 +76,23 @@ fn IntSlot(comptime P: type) type {
     return S;
 }
 
-/// MVM_add(addr, add) (moar.h:337): `atomic_fetch_add`; returns the old
+/// MVM_add(addr, add) (moar.h:348): `atomic_fetch_add`; returns the old
 /// value. Wraps, as the unsigned C add does.
 pub inline fn add(ptr: anytype, v: IntSlot(@TypeOf(ptr))) IntSlot(@TypeOf(ptr)) {
     return @atomicRmw(IntSlot(@TypeOf(ptr)), plain(ptr), .Add, v, .seq_cst);
 }
 
-/// MVM_incr(addr) (moar.h:335): `atomic_fetch_add(addr, 1)`; returns the old value.
+/// MVM_incr(addr) (moar.h:346): `atomic_fetch_add(addr, 1)`; returns the old value.
 pub inline fn incr(ptr: anytype) IntSlot(@TypeOf(ptr)) {
     return @atomicRmw(IntSlot(@TypeOf(ptr)), plain(ptr), .Add, 1, .seq_cst);
 }
 
-/// MVM_decr(addr) (moar.h:336): `atomic_fetch_sub(addr, 1)`; returns the old value.
+/// MVM_decr(addr) (moar.h:347): `atomic_fetch_sub(addr, 1)`; returns the old value.
 pub inline fn decr(ptr: anytype) IntSlot(@TypeOf(ptr)) {
     return @atomicRmw(IntSlot(@TypeOf(ptr)), plain(ptr), .Sub, 1, .seq_cst);
 }
 
-/// MVM_cas(addr, old, new) (moar.h:350-354) and MVM_casptr (:356):
+/// MVM_cas(addr, old, new) (moar.h:356-364) and MVM_casptr (:367):
 /// `atomic_compare_exchange_strong`, returning the value found in the slot,
 /// which equals `old` exactly when the swap happened.
 pub inline fn cas(ptr: anytype, old: Slot(@TypeOf(ptr)), new: Slot(@TypeOf(ptr))) Slot(@TypeOf(ptr)) {
@@ -107,7 +107,7 @@ pub inline fn cas(ptr: anytype, old: Slot(@TypeOf(ptr)), new: Slot(@TypeOf(ptr))
 /// Word the fallback fence below operates on.
 var fence_word: usize = 0;
 
-/// MVM_barrier() (moar.h:359): `atomic_thread_fence(memory_order_seq_cst)`.
+/// MVM_barrier() (moar.h:370): `atomic_thread_fence(memory_order_seq_cst)`.
 /// Zig has no `@fence`, so this emits what clang emits for the seq_cst
 /// fence: on x86-64 the identity locked read-modify-write
 /// `lock orl $0, -64(%rsp)` (on 32-bit x86 `lock orl $0, (%esp)`), a full
