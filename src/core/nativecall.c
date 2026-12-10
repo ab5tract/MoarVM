@@ -647,6 +647,20 @@ static MVMint64 inlined_array_elem_size(MVMObject *member_type) {
     return 0;
 }
 
+/* The REPR the member type of an inlined member of `kind` must have: the get
+ * and the bind make a view of the member type's REPR over the member's room,
+ * and the reader bounds that room by the kind (an inlined array's room ends
+ * at the next offset, a struct's is its type's size). The kinds that cannot
+ * be inlined are refused before this is asked. */
+static MVMuint32 inlined_kind_repr_id(MVMint64 kind) {
+    switch (kind) {
+        case MVM_CSTRUCT_ATTR_CARRAY:    return MVM_REPR_ID_MVMCArray;
+        case MVM_CSTRUCT_ATTR_CSTRUCT:   return MVM_REPR_ID_MVMCStruct;
+        case MVM_CSTRUCT_ATTR_CPPSTRUCT: return MVM_REPR_ID_MVMCPPStruct;
+        default:                         return MVM_REPR_ID_MVMCUnion;
+    }
+}
+
 /* Frees the REPR data the second pass read a row into, and the row's
  * dimensions, for a refusal that needs the tables: they belong to nothing
  * yet. */
@@ -725,6 +739,9 @@ void MVM_nativecall_deserialize_struct_repr_data(MVMThreadContext *tc, MVMSTable
         MVMObject *member_type;
         const char *refusal = NULL;
         MVMint64 refusal_number = 0;
+        /* An inlined member whose type is not of its kind's REPR (OB188):
+         * the kind's REPR name, and the member type's (NULL without one). */
+        const char *refused_kind_name = NULL, *refused_member_repr_name = NULL;
 
         if (has_stable)
             flattened_st = MVM_serialization_read_stable_ref(tc, reader);
@@ -758,7 +775,14 @@ void MVM_nativecall_deserialize_struct_repr_data(MVMThreadContext *tc, MVMSTable
                     "Serialization error: %s's attribute %"PRId64" has child object slot %"PRId64" where slot %"PRId64" is expected.",
                     repr_name, row_index, child_slot, next_child_slot);
             next_child_slot++;
-            if (!inlined || kind == MVM_CSTRUCT_ATTR_CARRAY) {
+            if (inlined && (!member_type || REPR(member_type)->ID != inlined_kind_repr_id(kind))) {
+                /* The member type's REPR is known here, whether or not its
+                 * STable has been read: a reference returns an object with
+                 * its STable, and an STable is stubbed with its REPR. */
+                refused_kind_name        = MVM_repr_get_by_id(tc, inlined_kind_repr_id(kind))->name;
+                refused_member_repr_name = member_type ? REPR(member_type)->name : NULL;
+            }
+            else if (!inlined || kind == MVM_CSTRUCT_ATTR_CARRAY) {
                 /* A pointer; an inlined array's room is bounded by the next
                  * offset (P7), so it has no width here. */
                 width = inlined ? 0 : (MVMint64)sizeof(void *);
@@ -781,14 +805,22 @@ void MVM_nativecall_deserialize_struct_repr_data(MVMThreadContext *tc, MVMSTable
                 width = member_size;
             }
         }
-        if (!refusal && (offset < 0 || offset > row_struct_size || offset + width > row_struct_size))
+        if (!refusal && !refused_kind_name && (offset < 0 || offset > row_struct_size || offset + width > row_struct_size))
             MVM_exception_throw_adhoc(tc,
                 "Serialization error: %s's attribute %"PRId64" lies outside the struct (offset %"PRId64", struct size %"PRId64").",
                 repr_name, row_index, offset, row_struct_size);
-        if (!refusal && offsets_ordered && offset < previous_offset)
+        if (!refusal && !refused_kind_name && offsets_ordered && offset < previous_offset)
             MVM_exception_throw_adhoc(tc,
                 "Serialization error: %s's attribute %"PRId64" lies before the attribute before it (offset %"PRId64" after %"PRId64").",
                 repr_name, row_index, offset, previous_offset);
+        if (refused_kind_name && refused_member_repr_name)
+            MVM_exception_throw_adhoc(tc,
+                "Serialization error: %s's attribute %"PRId64" is an inlined %s with a member type of REPR %s.",
+                repr_name, row_index, refused_kind_name, refused_member_repr_name);
+        if (refused_kind_name)
+            MVM_exception_throw_adhoc(tc,
+                "Serialization error: %s's attribute %"PRId64" is an inlined %s without a member type.",
+                repr_name, row_index, refused_kind_name);
         if (refusal)
             MVM_exception_throw_adhoc(tc, refusal, repr_name, row_index, refusal_number);
         previous_offset = offset;
@@ -1591,8 +1623,10 @@ void MVM_nativecall_inlined_bind(MVMThreadContext *tc, MVMSTable *st, MVMObject 
         NativeStructParts value_parts;
         MVMObject *view;
         /* The value has the member type's STable, so it is a struct when
-         * the member is; a damaged row can give an inlined member a type of
-         * another REPR (OB188), refused as the get refuses it. */
+         * the member is. The composes give an inlined member a type of its
+         * kind's REPR and the reader refuses a row that does not (OB188),
+         * so neither a row read nor a compose reaches this refusal (the
+         * get's text); it is kept, as the get's default case is. */
         if (!native_struct_parts(STABLE(value), OBJECT_BODY(value), &value_parts))
             MVM_exception_throw_adhoc(tc, "Internal error: an inlined member of a %s",
                 REPR(member_type)->name);

@@ -62,6 +62,9 @@ const Types = struct {
     carray_uncomposed: *Object,
     /// A CStruct type that is not composed.
     cstruct_uncomposed: *Object,
+    /// A CPPStruct type and a CUnion type that are not composed.
+    cppstruct_uncomposed: *Object,
+    cunion_uncomposed: *Object,
     /// A class key.
     key: *Object,
     native_call: *Object,
@@ -95,6 +98,8 @@ const Types = struct {
             .carray_int8 = carray_int8,
             .carray_uncomposed = opsOf(tc, c.MVM_REPR_ID_MVMCArray).type_object_for.?(tc, null),
             .cstruct_uncomposed = opsOf(tc, c.MVM_REPR_ID_MVMCStruct).type_object_for.?(tc, null),
+            .cppstruct_uncomposed = opsOf(tc, c.MVM_REPR_ID_MVMCPPStruct).type_object_for.?(tc, null),
+            .cunion_uncomposed = opsOf(tc, c.MVM_REPR_ID_MVMCUnion).type_object_for.?(tc, null),
             .key = opsOf(tc, c.MVM_REPR_ID_P6opaque).type_object_for.?(tc, null),
             .native_call = opsOf(tc, c.MVM_REPR_ID_MVMNativeCall).type_object_for.?(tc, null),
         };
@@ -230,6 +235,8 @@ const attr_cstruct = c.MVM_CSTRUCT_ATTR_CSTRUCT;
 const attr_carray = c.MVM_CSTRUCT_ATTR_CARRAY;
 const attr_cptr = c.MVM_CSTRUCT_ATTR_CPTR;
 const attr_string = c.MVM_CSTRUCT_ATTR_STRING;
+const attr_cunion = c.MVM_CSTRUCT_ATTR_CUNION;
+const attr_cppstruct = c.MVM_CSTRUCT_ATTR_CPPSTRUCT;
 const attr_inlined = c.MVM_CSTRUCT_ATTR_INLINED;
 const attr_shift = c.MVM_CSTRUCT_ATTR_SHIFT;
 
@@ -579,7 +586,7 @@ test "each refusal of a struct row has its text, and leaves the STable without R
         .{ .row = withAttribute(sound, 2, .{ .location = location(attr_cptr, false, 1), .offset = 24 }), .message = "Serialization error: CStruct's attribute 2 lies outside the struct (offset 24, struct size 28)." },
         .{ .row = withAttribute(sound, 2, .{ .location = location(attr_cptr, false, 1), .offset = 4 }), .message = "Serialization error: CStruct's attribute 2 lies before the attribute before it (offset 4 after 8)." },
         .{ .row = withAttribute(sound, 2, .{ .location = location(attr_cstruct, true, 1), .offset = 16, .member_type = types.cstruct_uncomposed }), .message = "Serialization error: CStruct's attribute 2 inlines a type that is not composed." },
-        .{ .row = withAttribute(sound, 2, .{ .location = location(attr_cstruct, true, 1), .offset = 16, .member_type = types.int32 }), .message = "Serialization error: CStruct's attribute 2 inlines a type that is not composed." },
+        .{ .row = withAttribute(sound, 2, .{ .location = location(attr_cstruct, true, 1), .offset = 16, .member_type = types.int32 }), .message = "Serialization error: CStruct's attribute 2 is an inlined CStruct with a member type of REPR P6int." },
         .{ .row = class_count, .message = "Serialization error: CStruct's number of classes out of range (-1)." },
         .{ .row = slot_count, .message = "Serialization error: CStruct's number of initialize slots out of range (5)." },
         .{ .row = slot, .message = "Serialization error: CStruct's initialize slot out of range (slot 4, 4 attributes)." },
@@ -613,6 +620,71 @@ test "each refusal of a struct row has its text, and leaves the STable without R
     const cpp_result = try childRun(readStructRowInChild, .{ tc, @as(u32, c.MVM_REPR_ID_MVMCPPStruct), sound, RowEnd{} });
     try cpp_result.expectReturned();
     try cpp_result.expectHas("dimensions: -1 -1 -1 3\n");
+}
+
+test "an inlined member whose type is not of its kind's REPR is refused (OB188)" {
+    // The get and the bind of an inlined member make a view of the member
+    // type's REPR over the member's room, and the reader bounds that room
+    // by the kind: an inlined array has no width of its own (its room ends
+    // at the next offset), a struct member the size of its type. A row
+    // whose inlined member is of kind CArray with a type of another REPR
+    // was read (OB188's damaged file: a P6str type; the bind then copied
+    // from a value that has no struct parts); one of kind CArray with a
+    // struct type got a struct view over a room the struct may not fit.
+    // Each inlined kind (CArray, CStruct, CPPStruct, CUnion) is now
+    // compared with the REPR of its member type, which the reader knows
+    // from the type's STable (stubbed with its REPR), and a member without
+    // a type is refused too: the get asks its REPR. In each of the three
+    // struct REPRs, attribute 3 of the sound row is changed.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    const types = Types.make(tc);
+
+    const sound = soundRow(&types);
+    const Case = struct { kind: i64, member_type: ?*Object, message: []const u8 };
+    const cases = [_]Case{
+        .{ .kind = attr_carray, .member_type = types.str, .message = "attribute 3 is an inlined CArray with a member type of REPR P6str." },
+        .{ .kind = attr_carray, .member_type = types.int8, .message = "attribute 3 is an inlined CArray with a member type of REPR P6int." },
+        .{ .kind = attr_carray, .member_type = types.cstruct_uncomposed, .message = "attribute 3 is an inlined CArray with a member type of REPR CStruct." },
+        .{ .kind = attr_carray, .member_type = types.key, .message = "attribute 3 is an inlined CArray with a member type of REPR P6opaque." },
+        .{ .kind = attr_carray, .member_type = null, .message = "attribute 3 is an inlined CArray without a member type." },
+        .{ .kind = attr_cstruct, .member_type = types.carray_int8, .message = "attribute 3 is an inlined CStruct with a member type of REPR CArray." },
+        .{ .kind = attr_cstruct, .member_type = types.int32, .message = "attribute 3 is an inlined CStruct with a member type of REPR P6int." },
+        .{ .kind = attr_cstruct, .member_type = types.cunion_uncomposed, .message = "attribute 3 is an inlined CStruct with a member type of REPR CUnion." },
+        .{ .kind = attr_cstruct, .member_type = null, .message = "attribute 3 is an inlined CStruct without a member type." },
+        .{ .kind = attr_cppstruct, .member_type = types.cstruct_uncomposed, .message = "attribute 3 is an inlined CPPStruct with a member type of REPR CStruct." },
+        .{ .kind = attr_cppstruct, .member_type = types.str, .message = "attribute 3 is an inlined CPPStruct with a member type of REPR P6str." },
+        .{ .kind = attr_cunion, .member_type = types.cppstruct_uncomposed, .message = "attribute 3 is an inlined CUnion with a member type of REPR CPPStruct." },
+        .{ .kind = attr_cunion, .member_type = types.carray_int8, .message = "attribute 3 is an inlined CUnion with a member type of REPR CArray." },
+        // A type of the kind's REPR passes this check and meets the next.
+        .{ .kind = attr_cstruct, .member_type = types.cstruct_uncomposed, .message = "attribute 3 inlines a type that is not composed." },
+        .{ .kind = attr_cppstruct, .member_type = types.cppstruct_uncomposed, .message = "attribute 3 inlines a type that is not composed." },
+        .{ .kind = attr_cunion, .member_type = types.cunion_uncomposed, .message = "attribute 3 inlines a type that is not composed." },
+    };
+    const repr_ids = [_]u32{ c.MVM_REPR_ID_MVMCStruct, c.MVM_REPR_ID_MVMCPPStruct, c.MVM_REPR_ID_MVMCUnion };
+    for (repr_ids) |repr_id| {
+        const repr_name = std.mem.span(opsOf(tc, repr_id).name);
+        for (cases, 0..) |case, case_index| {
+            errdefer std.debug.print("{s}, case {d}\n", .{ repr_name, case_index });
+            var row = withAttribute(sound, 3, .{ .location = location(case.kind, true, 2), .offset = 24, .member_type = case.member_type });
+            if (repr_id == c.MVM_REPR_ID_MVMCUnion) row.tail = &.{};
+            var message_buffer: [256]u8 = undefined;
+            const message = std.fmt.bufPrint(&message_buffer, "Serialization error: {s}'s {s}", .{ repr_name, case.message }) catch unreachable;
+            const result = try childRun(readStructRowInChild, .{ tc, repr_id, row, RowEnd{} });
+            try result.expectThrew(message);
+            try result.expectHas("state: no REPR data\n");
+            if (liveAllocatedBytes() != null) try result.expectHas("blocks left: about 0 KiB");
+        }
+        // The sound row's inlined CArray of a CArray type is read.
+        var sound_row = sound;
+        if (repr_id == c.MVM_REPR_ID_MVMCUnion) sound_row.tail = &.{};
+        const sound_result = try childRun(readStructRowInChild, .{ tc, repr_id, sound_row, RowEnd{} });
+        try sound_result.expectReturned();
+        try sound_result.expectHas("state: 4 attributes, size 28\n");
+    }
 }
 
 // ---- the rows of CArray, MultiDimArray and NativeRef --------------------------------
