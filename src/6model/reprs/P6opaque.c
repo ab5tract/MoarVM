@@ -138,6 +138,12 @@ static void copy_to(MVMThreadContext *tc, MVMSTable *st, void *src, MVMObject *d
 static void gc_mark(MVMThreadContext *tc, MVMSTable *st, void *data, MVMGCWorklist *worklist) {
     MVMP6opaqueREPRData *repr_data = (MVMP6opaqueREPRData *)st->REPR_data;
     MVMint64 i;
+
+    /* An STable the reader stubbed whose row was refused before its REPR
+     * data was read has none, and the objects of it the reader stubbed are
+     * zeroed: there is nothing to mark (OB193). */
+    if (!repr_data)
+        return;
     data = MVM_p6opaque_real_data(tc, data);
 
     /* Mark objects. */
@@ -160,11 +166,14 @@ static void gc_free(MVMThreadContext *tc, MVMObject *obj) {
     MVMint64 i;
     void *data = MVM_p6opaque_real_data(tc, OBJECT_BODY(obj));
 
-    /* Cleanup any nested reprs that need it. */
-    for (i = 0; repr_data->gc_cleanup_slots[i] >= 0; i++) {
-        MVMuint16  offset = repr_data->attribute_offsets[repr_data->gc_cleanup_slots[i]];
-        MVMSTable *st     = repr_data->flattened_stables[repr_data->gc_cleanup_slots[i]];
-        st->REPR->gc_cleanup(tc, st, (char *)data + offset);
+    /* Cleanup any nested reprs that need it. An STable stubbed by a
+     * refused row has no REPR data, and so no nested reprs (OB193). */
+    if (repr_data) {
+        for (i = 0; repr_data->gc_cleanup_slots[i] >= 0; i++) {
+            MVMuint16  offset = repr_data->attribute_offsets[repr_data->gc_cleanup_slots[i]];
+            MVMSTable *st     = repr_data->flattened_stables[repr_data->gc_cleanup_slots[i]];
+            st->REPR->gc_cleanup(tc, st, (char *)data + offset);
+        }
     }
 
     /* If we replaced the object body, free the replacement. */

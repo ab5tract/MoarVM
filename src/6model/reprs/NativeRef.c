@@ -76,6 +76,10 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
 static void gc_mark(MVMThreadContext *tc, MVMSTable *st, void *data, MVMGCWorklist *worklist) {
     MVMNativeRefBody *ref = (MVMNativeRefBody *)data;
     MVMNativeRefREPRData *repr_data = (MVMNativeRefREPRData *)st->REPR_data;
+    /* A type with no REPR data (never composed, or an STable stub whose row
+     * was refused) has no reference kind; its objects are zeroed (OB193). */
+    if (!repr_data)
+        return;
     switch (repr_data->ref_kind) {
         case MVM_NATIVEREF_LEX:
             MVM_gc_worklist_add(tc, worklist, &ref->u.lex.frame);

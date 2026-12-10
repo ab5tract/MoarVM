@@ -1252,3 +1252,60 @@ test "the writer ends each STable row where the next begins, the last before the
     const read_last: *const StructReprData = @ptrCast(@alignCast(c.MVM_sc_get_stable(tc, read_sc, 5).*.REPR_data));
     try std.testing.expectEqualSlices(i32, &.{ 2, 6 }, read_last.inlined_array_dimensions[0..2]);
 }
+
+// OB193 (traces llm/bench/cfix-open-bugs.md): the reader stubs an object of
+// a type whose STable it has only stubbed, with the size of
+// `deserialize_stable_size` and no REPR data; when the STable's row is
+// refused, the object stays without it. The per-object hooks the collector
+// and the heap snapshot call (`gc_mark`, `unmanaged_size`) read the REPR
+// data at once in these REPRs, and crashed on such an object. Now they
+// return first: the object's body is zeroed and holds nothing.
+
+/// Which hook a child calls.
+const ObjectHook = enum { gc_mark, unmanaged_size };
+
+/// In a child: an object of a fresh STable of the REPR `repr_id`, sized by
+/// the REPR's `deserialize_stable_size` (which reads nothing for these
+/// REPRs) and without REPR data, as the reader leaves it; `hook` is called
+/// on it and what it did is printed.
+fn objectHookWithoutReprDataInChild(tc: *c.MVMThreadContext, repr_id: u32, hook: ObjectHook) void {
+    const ops = opsOf(tc, repr_id);
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const st: *c.MVMSTable = c.MVM_gc_allocate_stable(tc, ops, null);
+    ops.deserialize_stable_size.?(tc, st, null);
+    const stub_object: *Object = c.MVM_gc_allocate_object(tc, st);
+    c.MVM_gc_allocate_gen2_default_clear(tc);
+    childPrint("REPR data: {s}\n", .{if (st.REPR_data == null) "none" else "some"});
+    switch (hook) {
+        .gc_mark => {
+            const worklist = c.MVM_gc_worklist_create(tc, 1);
+            ops.gc_mark.?(tc, st, bodyOf(stub_object), worklist);
+            childPrint("gc_mark: {d} items\n", .{worklist.*.items});
+            c.MVM_gc_worklist_destroy(tc, worklist);
+        },
+        .unmanaged_size => childPrint("unmanaged_size: {d}\n", .{ops.unmanaged_size.?(tc, st, bodyOf(stub_object))}),
+    }
+}
+
+test "the collector's hooks of an object whose STable has no REPR data read none (OB193)" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const Row = struct { repr_id: u32, hook: ObjectHook, printed: []const u8 };
+    const rows = [_]Row{
+        .{ .repr_id = c.MVM_REPR_ID_NativeRef, .hook = .gc_mark, .printed = "gc_mark: 0 items\n" },
+        .{ .repr_id = c.MVM_REPR_ID_MVMCStruct, .hook = .gc_mark, .printed = "gc_mark: 0 items\n" },
+        .{ .repr_id = c.MVM_REPR_ID_MVMCPPStruct, .hook = .gc_mark, .printed = "gc_mark: 0 items\n" },
+        .{ .repr_id = c.MVM_REPR_ID_MVMCUnion, .hook = .gc_mark, .printed = "gc_mark: 0 items\n" },
+        .{ .repr_id = c.MVM_REPR_ID_MVMCStruct, .hook = .unmanaged_size, .printed = "unmanaged_size: 0\n" },
+        .{ .repr_id = c.MVM_REPR_ID_MVMCArray, .hook = .unmanaged_size, .printed = "unmanaged_size: 0\n" },
+    };
+    for (rows, 0..) |row, row_index| {
+        errdefer std.debug.print("row {d}\n", .{row_index});
+        const result = try childRun(objectHookWithoutReprDataInChild, .{ tc, row.repr_id, row.hook });
+        try result.expectHas("REPR data: none\n");
+        try result.expectHas(row.printed);
+        try result.expectReturned();
+    }
+}

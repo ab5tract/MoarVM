@@ -67,13 +67,14 @@ fn markArm(comptime k: Kind, tc: Tc, body: *Body, worklist: Worklist) void {
     }
 }
 
-/// `describe_refs` (VMArray.c:1772-1801): each live element of an OBJ or
-/// STR array reported with its index from `start` (row 38).
+/// `describe_refs` (VMArray.c:1776-1810): each live element of an OBJ or
+/// STR array reported with its index from `start` (row 38); nothing for an
+/// STable without REPR data (a stub whose row was refused: its objects are
+/// empty, OB193), as the C now does before it reads the slot type.
 pub fn describeRefs(tc: Tc, ss: [*c]c.MVMHeapSnapshotState, st: St, data: ?*anyopaque) callconv(.c) void {
-    const repr_data = elements.reprDataOf(st);
+    const repr_data = elements.reprDataOf(st) orelse return;
     const body = elements.bodyOf(data);
-    // The C reads the slot type at once (VMArray.c:1779).
-    kinds.dispatch(storage.derefReprData(repr_data).slot_type, describeArm, .{ tc, ss, body }, kinds.Otherwise.nothing);
+    kinds.dispatch(repr_data.slot_type, describeArm, .{ tc, ss, body }, kinds.Otherwise.nothing);
 }
 
 /// describe_refs for kind `k`: empty unless `k` holds references; for OBJ

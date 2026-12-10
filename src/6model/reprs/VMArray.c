@@ -1766,6 +1766,10 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
 static MVMuint64 unmanaged_size(MVMThreadContext *tc, MVMSTable *st, void *data) {
     MVMArrayREPRData *repr_data = (MVMArrayREPRData *) st->REPR_data;
     MVMArrayBody     *body      = (MVMArrayBody *)data;
+    /* An STable stubbed by a refused row has no REPR data; the objects of
+     * it are empty (OB193). */
+    if (!repr_data)
+        return 0;
     return body->ssize * repr_data->elem_size;
 }
 
@@ -1775,6 +1779,11 @@ static void describe_refs (MVMThreadContext *tc, MVMHeapSnapshotState *ss, MVMST
     MVMuint64         elems     = body->elems;
     MVMuint64         start     = body->start;
     MVMuint64         i         = 0;
+
+    /* An STable stubbed by a refused row has no REPR data; the objects of
+     * it are empty (OB193). */
+    if (!repr_data)
+        return;
 
     switch (repr_data->slot_type) {
         case MVM_ARRAY_OBJ: {

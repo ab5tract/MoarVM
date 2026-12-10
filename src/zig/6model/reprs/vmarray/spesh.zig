@@ -73,7 +73,7 @@ pub fn spesh(tc: Tc, st: St, g: [*c]c.MVMSpeshGraph, bb: [*c]c.MVMSpeshBB, ins: 
 }
 
 /// The C types of the two static functions the JIT calls directly
-/// (VMArray.c:1810 `vmarray_bind_pos_int64`, 1835 `vmarray_at_pos_int64`):
+/// (VMArray.c:1819 `vmarray_bind_pos_int64`, 1844 `vmarray_at_pos_int64`):
 /// the positional functions without the root and, for at_pos, without the
 /// register kind. The JIT builds its call from these (src/jit/graph.c).
 pub const JitAtPos = fn (Tc, St, ?*anyopaque, c.MVMint64, [*c]Reg) callconv(.c) void;
@@ -99,7 +99,7 @@ fn fastImpls(comptime E: type) [4]FastImpl {
     };
 }
 
-/// The function `MVM_VMArray_find_fast_impl_for_jit` (VMArray.c:1856-1896)
+/// The function `MVM_VMArray_find_fast_impl_for_jit` (VMArray.c:1865-1905)
 /// over the element operations `E` (`elements.Elements(S)`). The `inline
 /// for` generates, per entry of `fastImpls(E)`, the C's `case` for that
 /// op: a register kind other than the entry's gives NULL before the REPR

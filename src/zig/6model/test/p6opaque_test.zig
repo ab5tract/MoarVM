@@ -1952,3 +1952,56 @@ test "change_type copies no more of an object than the object holds" {
     @memset(expected_body[8..16], 0x11);
     try std.testing.expectEqualSlices(u8, &expected_body, new_body[0..new_body_size]);
 }
+
+// OB193 (traces llm/bench/cfix-open-bugs.md): the reader stubs a type's
+// STable with the size its row gives (`deserialize_stable_size`) and an
+// object of it, and sets the STable's REPR data only at the end of the
+// row. When the row is refused before that, the object's STable has no REPR
+// data, and the next full collection that met the object crashed: `gc_mark`
+// (the object still in its slot, before OB78) or `gc_free` (the object
+// taken out of its slot and freed, after OB78) read the REPR data.
+
+/// Makes the next collection a full one (orchestrate's
+/// `is_full_collection`: past the threshold of bytes promoted since the
+/// last full collection, and of the resident set).
+fn nextCollectionFull(instance: *c.MVMInstance) void {
+    instance.gc_promoted_bytes_since_last_full = 1 << 40;
+}
+
+/// In a child: a P6opaque STable as the reader leaves a refused row's, its
+/// size set and no REPR data, and an object of it in the second generation.
+/// A full collection marks the object (it is rooted), a second one frees
+/// it (it is not).
+fn collectObjectWithoutReprDataInChild(tc: *c.MVMThreadContext) void {
+    const instance: *c.MVMInstance = tc.instance;
+    // In the second generation, as the reader allocates: nothing moves.
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const stub_type = newOpaqueType(tc, "Stubbed");
+    const st: *c.MVMSTable = stub_type.st;
+    st.size = @sizeOf(c.MVMP6opaque);
+    var stub_object: ?*Object = c.MVM_gc_allocate_object(tc, st);
+    const allocated_object = stub_object;
+    c.MVM_gc_allocate_gen2_default_clear(tc);
+    childPrint("REPR data: {s}\n", .{if (st.REPR_data == null) "none" else "some"});
+    c.MVM_gc_root_temp_push(tc, @ptrCast(&stub_object));
+    nextCollectionFull(instance);
+    c.MVM_gc_enter_from_allocator(tc);
+    childPrint("marked: {s}\n", .{if (stub_object == allocated_object and stub_object.?.st == st and st.REPR_data == null) "the object kept" else "another"});
+    c.MVM_gc_root_temp_pop(tc);
+    stub_object = null;
+    nextCollectionFull(instance);
+    c.MVM_gc_enter_from_allocator(tc);
+    childPrint("freed\n", .{});
+}
+
+test "an object whose STable has no REPR data is marked and freed by full collections (OB193)" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const result = try childRun(collectObjectWithoutReprDataInChild, .{tc});
+    try result.expectHas("REPR data: none\n");
+    try result.expectHas("marked: the object kept\n");
+    try result.expectHas("freed\n");
+    try result.expectReturned();
+}

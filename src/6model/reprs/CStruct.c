@@ -810,6 +810,10 @@ static void gc_mark(MVMThreadContext *tc, MVMSTable *st, void *data, MVMGCWorkli
     MVMCStructREPRData *repr_data = (MVMCStructREPRData *) st->REPR_data;
     MVMCStructBody *body = (MVMCStructBody *)data;
     MVMint32 i;
+    /* An STable stubbed by a refused row has no REPR data; the objects of
+     * it are zeroed and hold no child objects (OB193). */
+    if (!repr_data)
+        return;
     for (i = 0; i < repr_data->num_child_objs; i++)
         MVM_gc_worklist_add(tc, worklist, &body->child_objs[i]);
 }
@@ -896,6 +900,11 @@ static MVMuint64 unmanaged_size(MVMThreadContext *tc, MVMSTable *st, void *data)
      * necessarily come from regular malloced heap memory */
     MVMCStructREPRData *repr_data = (MVMCStructREPRData *)st->REPR_data;
     MVMuint64 result = 0;
+
+    /* An STable stubbed by a refused row has no REPR data, and its objects
+     * no body (OB193). */
+    if (!repr_data)
+        return 0;
 
     /* The allocated (or just-pointed-at) memory block */
     /* TODO make sure when structs properly track "ownership" to

@@ -1498,6 +1498,51 @@ test "on a stubbed STable without REPR data an empty array is left alone where t
     try expect(a.body().slots.any == null);
 }
 
+// OB193 (traces llm/bench/cfix-open-bugs.md): the heap snapshot calls
+// `describe_refs` and `unmanaged_size` of every object it reaches, and the
+// collector `unmanaged_size` of an object it promotes. Both read the REPR
+// data at once, so an object of an STable stub whose row was refused (no
+// REPR data) crashed them. Now they return first: such an object is empty.
+
+/// In a child: an empty array of a type whose REPR data is taken away, as
+/// the reader leaves a refused row's STable; `unmanaged_size` and
+/// `describe_refs`, the Zig functions and the linked library's (C or Zig as
+/// `-Dzig-reprs` selects), each print what they return.
+fn snapshotHooksWithoutReprDataInChild(tc: *c.MVMThreadContext) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const array_type = composedArray(tc, null);
+    const array_object: *Object = c.MVM_repr_alloc_init(tc, array_type);
+    c.MVM_gc_allocate_gen2_default_clear(tc);
+    const st = array_type.st;
+    st.*.REPR_data = null;
+    const body: *anyopaque = @ptrCast(&@as(*c.MVMArray, @ptrCast(@alignCast(array_object))).body);
+    const library_ops = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_VMArray);
+    sayUnmanagedSize("zig", E.unmanagedSize(tc, st, body));
+    mark.describeRefs(tc, null, st, body);
+    say("zig describe_refs: returned\n");
+    sayUnmanagedSize("library", library_ops.*.unmanaged_size.?(tc, st, body));
+    library_ops.*.describe_refs.?(tc, null, st, body);
+    say("library describe_refs: returned\n");
+}
+
+fn sayUnmanagedSize(side: []const u8, size: u64) void {
+    var line_buffer: [64]u8 = undefined;
+    say(std.fmt.bufPrint(&line_buffer, "{s} unmanaged_size: {d}\n", .{ side, size }) catch unreachable);
+}
+
+test "on a stubbed STable without REPR data the heap snapshot's hooks read nothing (OB193)" {
+    var vm: Vm = undefined;
+    vm.boot();
+    defer vm.deinit();
+    const result = try childThrow(snapshotHooksWithoutReprDataInChild, .{vm.tc}, null, 0);
+    errdefer std.debug.print("child (signal {?}, exit {?}):\n{s}\n", .{ result.signal, result.exit_code, result.output[0..result.length] });
+    try expect(result.signal == null);
+    const output = result.output[0..result.length];
+    for ([_][]const u8{ "zig unmanaged_size: 0\n", "zig describe_refs: returned\n", "library unmanaged_size: 0\n", "library describe_refs: returned\n", "returned\n" }) |line| {
+        try expect(std.mem.indexOf(u8, output, line) != null);
+    }
+}
+
 /// One step of the twin-array test: what to do to an array, through either
 /// the linked library's REPR functions or `E`.
 const TwinStep = union(enum) {

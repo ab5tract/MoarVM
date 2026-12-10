@@ -510,6 +510,11 @@ static MVMuint64 unmanaged_size(MVMThreadContext *tc, MVMSTable *st, void *data)
     MVMCArrayBody     *body      = (MVMCArrayBody *)data;
     MVMuint64 result = 0;
 
+    /* An STable stubbed by a refused row has no REPR data; its objects are
+     * zeroed and hold no storage (OB193). */
+    if (!repr_data)
+        return 0;
+
     /* The allocated (or just-pointed-at) memory block */
     result += (MVMuint64) body->allocated * repr_data->elem_size;
 

@@ -374,7 +374,7 @@ test "deserializeStableSize sets the size of an MVMArray" {
 
 const find = spesh.findFastImplForJit(E);
 
-/// VMArray.c:1856-1896 spelled out: which function the C returns for `op`
+/// VMArray.c:1865-1905 spelled out: which function the C returns for `op`
 /// with register kind `kind` on an array of `slot_type`.
 fn wantFast(op: c_int, kind: u16, slot_type: usize) enum { at, bind, none } {
     if (op == c.MVM_OP_atpos_i and kind == c.MVM_reg_int64 and slot_type == c.MVM_ARRAY_I64) return .at;

@@ -957,10 +957,13 @@ pub fn Elements(comptime S: type) type {
             S.free(&arr.body, 0);
         }
 
-        /// `unmanaged_size` (VMArray.c:1766-1770): `ssize * elem_size`.
+        /// `unmanaged_size` (VMArray.c:1766-1774): `ssize * elem_size`, and
+        /// 0 for an STable without REPR data (a stub whose row was refused:
+        /// its objects are empty, OB193), as the C now returns.
         pub fn unmanagedSize(tc: Tc, st: St, data: ?*anyopaque) callconv(.c) u64 {
             _ = tc;
-            return bodyOf(data).ssize *% need(reprDataOf(st)).elem_size;
+            const repr_data = reprDataOf(st) orelse return 0;
+            return bodyOf(data).ssize *% repr_data.elem_size;
         }
 
         /// The read entry points specialised for kind `k`, generated per
@@ -969,7 +972,7 @@ pub fn Elements(comptime S: type) type {
         /// `.i64`'s `jit` is not exported: it is the function
         /// spesh.zig's `findFastImplForJit` hands the JIT for `atpos_i` and
         /// `atpos_u`, in place of the C's static `vmarray_at_pos_int64`
-        /// (VMArray.c:1835), and has no symbol name. Both take no register
+        /// (VMArray.c:1844), and has no symbol name. Both take no register
         /// kind and read as `readElem` after the negative-index fix-up:
         /// - for `.str` and `.obj` the slot type is checked first, with the
         ///   C's own texts (rows 7, 11);
@@ -1005,7 +1008,7 @@ pub fn Elements(comptime S: type) type {
         /// The JIT's bind entry point specialised for kind `k`. `.i64`'s
         /// `jit` is what spesh.zig's `findFastImplForJit` returns for
         /// `bindpos_i` and `bindpos_u`, in place of the C's static
-        /// `vmarray_bind_pos_int64` (VMArray.c:1810; it serves U64 too,
+        /// `vmarray_bind_pos_int64` (VMArray.c:1819; it serves U64 too,
         /// row 40); it is not exported. It does `bindIndex`, then a plain
         /// store of the narrowed register, no kind check. Only for kinds without references: the
         /// JIT signature has no root for a write barrier.

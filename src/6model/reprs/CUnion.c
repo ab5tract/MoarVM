@@ -712,6 +712,10 @@ static void gc_mark(MVMThreadContext *tc, MVMSTable *st, void *data, MVMGCWorkli
     MVMCUnionREPRData *repr_data = (MVMCUnionREPRData *) st->REPR_data;
     MVMCUnionBody *body = (MVMCUnionBody *)data;
     MVMint32 i;
+    /* An STable stubbed by a refused row has no REPR data; the objects of
+     * it are zeroed and hold no child objects (OB193). */
+    if (!repr_data)
+        return;
     for (i = 0; i < repr_data->num_child_objs; i++)
         MVM_gc_worklist_add(tc, worklist, &body->child_objs[i]);
 }
