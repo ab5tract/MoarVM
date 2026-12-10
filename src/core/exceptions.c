@@ -1028,8 +1028,13 @@ MVM_NO_RETURN void MVM_exception_throw_adhoc_free_va(MVMThreadContext *tc, char 
         }
 
         MVM_ASSIGN_REF(tc, &(ex->common.header), ex->body.message, message);
+        /* The origin goes through the write barrier as the message does:
+         * the exception may be old (a throw inside the serialization reader
+         * allocates it while the reader's gen2 count is still raised) and
+         * the current frame young, and a nursery collection would then
+         * leave the origin pointing at a frame it moved. */
         if (tc->cur_frame) {
-            ex->body.origin = tc->cur_frame;
+            MVM_ASSIGN_REF(tc, &(ex->common.header), ex->body.origin, tc->cur_frame);
             ex->body.throw_address = *(tc->interp_cur_op);
         }
         else {
