@@ -1511,7 +1511,14 @@ static void worklist_add_index(MVMThreadContext *tc, MVMDeserializeWorklist *wl,
  * object the run read that refers to it) keeps it. The slots a repossession
  * filled are left as they are: they hold the original object or STable,
  * which is in use elsewhere, not a stub. Called before the reader is freed;
- * a reader that has no context yet stubbed nothing. */
+ * a reader that has no context yet stubbed nothing.
+ *
+ * The same holds for the closures the run put into the context's list of
+ * code objects (run_stored_closures): deserialize_closure stores the clone
+ * before it reads its name, its code object and its outer context, so after
+ * a refusal the clone may hold a stub the run emptied, or no outer at all,
+ * and a lookup of it from another context's reader was handed it (OB194).
+ * Its slot is emptied too, and a later lookup is refused. */
 static void empty_run_stubbed_slots(MVMThreadContext *tc, MVMSerializationReader *reader) {
     MVMSerializationContextBody *sc_body;
     MVMuint32 i;
@@ -1528,20 +1535,31 @@ static void empty_run_stubbed_slots(MVMThreadContext *tc, MVMSerializationReader
         if (slot < sc_body->num_stables)
             sc_body->root_stables[slot] = NULL;
     }
+    if (reader->codes_list) {
+        MVMuint64 num_codes = MVM_repr_elems(tc, reader->codes_list);
+        for (i = 0; i < reader->run_stored_closures.num_indexes; i++) {
+            MVMuint32 slot = reader->run_stored_closures.indexes[i];
+            if (slot < num_codes)
+                MVM_repr_bind_pos_o(tc, reader->codes_list, slot, NULL);
+        }
+    }
     reader->run_stubbed_objects.num_indexes = 0;
     reader->run_stubbed_stables.num_indexes = 0;
+    reader->run_stored_closures.num_indexes = 0;
 }
 
 /* Ends a run of the work lists that returned: every slot it stubbed is read,
- * and a later refusal leaves them alone. */
+ * every closure it stored is whole, and a later refusal leaves them alone. */
 static void end_run(MVMSerializationReader *reader) {
     reader->run_stubbed_objects.num_indexes = 0;
     reader->run_stubbed_stables.num_indexes = 0;
+    reader->run_stored_closures.num_indexes = 0;
 }
 
 /* Frees the blocks a reader owns, not the reader itself: the data when the
  * reader was given its own copy, the contexts, the dependencies, the work
- * lists and the lists of the slots the current run stubbed. Every path that
+ * lists and the lists of the slots the current run stubbed and of the
+ * closures it stored. Every path that
  * frees a reader calls this (free_reader, and the serialization context's
  * gc_free in SCRef.c for a context collected with its reader still on it),
  * so that a block added to the reader is freed on all of them. */
@@ -1556,6 +1574,7 @@ void MVM_serialization_free_reader_blocks(MVMThreadContext *tc, MVMSerialization
     MVM_free(reader->wl_stables.indexes);
     MVM_free(reader->run_stubbed_objects.indexes);
     MVM_free(reader->run_stubbed_stables.indexes);
+    MVM_free(reader->run_stored_closures.indexes);
 }
 
 /* Frees a reader and the blocks it owns. The caller has taken it off its
@@ -2495,10 +2514,12 @@ static void deserialize_closure(MVMThreadContext *tc, MVMSerializationReader *re
     MVMObject *static_code  = MVM_sc_get_code(tc,
         locate_sc(tc, reader, static_sc_id), static_idx);
 
-    /* Clone it and add it to the SC's code refs list. */
+    /* Clone it and add it to the SC's code refs list; the run notes the
+     * slot, which a refusal of the rest of the row empties (OB194). */
     MVMObject *closure = MVM_repr_clone(tc, static_code);
     MVM_repr_bind_pos_o(tc, reader->codes_list,
         reader->num_static_codes + i, closure);
+    worklist_add_index(tc, &(reader->run_stored_closures), reader->num_static_codes + i);
 
     /* Tag it as being in this SC. */
     MVM_sc_set_obj_sc(tc, closure, reader->root.sc);
@@ -3332,10 +3353,13 @@ static void leave_reader(MVMThreadContext *tc, MVMSerializationReaderEntry *entr
  * later lookups of empty slots in that context throw
  * (MVM_serialization_demand_object and the others). The slots the failed
  * run stubbed are emptied when the reader is freed (free_reader, here and in
- * fail_deserialize), so their lookups throw too (OB78). What the run did not
- * stub stays as the run left it: a repossession's slot, which holds the
- * original object or STable; the code objects and contexts the run read;
- * the objects and STables of the runs that returned before it. A reader
+ * fail_deserialize), so their lookups throw too (OB78), and so are the code
+ * slots of the closures it stored (OB194). What the run did not stub or
+ * store stays as the run left it: a repossession's slot, which holds the
+ * original object or STable; the static code objects and the contexts the
+ * run read (a context is reached only through the closures, and the
+ * reader's array of them goes with the reader); the objects, STables and
+ * closures of the runs that returned before it. A reader
  * that fail_deserialize or an inner entry has removed already is not looked
  * at: free_reader cleared it in the entries further out (two entries of one
  * reader, a demand inside a load of the same context, remove it once), and

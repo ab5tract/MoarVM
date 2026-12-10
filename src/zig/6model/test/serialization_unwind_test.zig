@@ -257,8 +257,9 @@ test "a removed reader is freed at the next collection, the blocks it owns at on
 // OB78 (traces llm/bench/cfix-open-bugs.md): a throw that is not the
 // reader's own (a REPR's, a lookup's in another context) reaches the
 // unwinder, which removes the reader; the slots the reader's run stubbed are
-// emptied with it, and the other slots of the context are left alone.
-test "a removed reader empties the slots its run stubbed, and only those" {
+// emptied with it, and the other slots of the context are left alone. OB194:
+// so are the code slots of the closures the run stored.
+test "a removed reader empties the slots its run stubbed and the code slots of its closures, and only those" {
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
@@ -292,6 +293,20 @@ test "a removed reader empties the slots its run stubbed, and only those" {
     reader.run_stubbed_stables.alloc_indexes = 128;
     reader.run_stubbed_stables.indexes[0] = 1;
     reader.run_stubbed_stables.num_indexes = 1;
+    // The code list: two static code objects, a closure of a run that
+    // returned (slot 2) and one of this run (slot 3), and an index behind
+    // the end, which is left alone.
+    const codes_list: *c.MVMObject = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    const code_slots = [_]*c.MVMObject{ boot_types.BOOTCode, boot_types.BOOTCode, earlier_object, stubbed_object };
+    for (code_slots) |code_slot| c.MVM_repr_push_o(tc, codes_list, code_slot);
+    sc_body.root_codes = codes_list;
+    reader.codes_list = codes_list;
+    reader.num_static_codes = 2;
+    const stored_closure_slots = [_]c.MVMuint32{ 3, 7 };
+    reader.run_stored_closures.indexes = @ptrCast(@alignCast(c.MVM_malloc(work_list_bytes)));
+    reader.run_stored_closures.alloc_indexes = 128;
+    for (stored_closure_slots, 0..) |slot, i| reader.run_stored_closures.indexes[i] = slot;
+    reader.run_stored_closures.num_indexes = stored_closure_slots.len;
     sc_body.sr = reader;
 
     var demand: c.MVMSerializationReaderEntry = undefined;
@@ -308,6 +323,12 @@ test "a removed reader empties the slots its run stubbed, and only those" {
     try expect(root_objects[3] == null);
     try expect(root_stables[0] == earlier_object.st);
     try expect(root_stables[1] == null);
+    try expectEqual(@as(u64, code_slots.len), c.MVM_repr_elems(tc, codes_list));
+    try expect(c.MVM_repr_at_pos_o(tc, codes_list, 0) == boot_types.BOOTCode);
+    try expect(c.MVM_repr_at_pos_o(tc, codes_list, 1) == boot_types.BOOTCode);
+    try expect(c.MVM_repr_at_pos_o(tc, codes_list, 2) == earlier_object);
+    const emptied = c.MVM_repr_at_pos_o(tc, codes_list, 3);
+    try expect(emptied == null or emptied == instance.*.VMNull);
     c.MVM_alloc_safepoint(tc);
 }
 

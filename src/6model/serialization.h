@@ -127,6 +127,12 @@ struct MVMSerializationReader {
     MVMDeserializeWorklist run_stubbed_objects;
     MVMDeserializeWorklist run_stubbed_stables;
 
+    /* The slots of the context's list of code objects (codes_list) that
+     * the current run put a closure into (deserialize_closure), which
+     * does so before it reads the rest of the closure's row. Ended and
+     * emptied as the two lists above (OB194). */
+    MVMDeserializeWorklist run_stored_closures;
+
     /* The current object we're deserializing. */
     MVMObject *current_object;
 

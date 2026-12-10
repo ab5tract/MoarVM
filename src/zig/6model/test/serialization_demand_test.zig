@@ -100,11 +100,17 @@ test "an empty slot of a context without a reader is refused, with the mutex rel
 // back: a type object whose STable has no WHAT, which the interpreter used
 // and the specialiser dereferenced. A refused read now empties the slots
 // its run stubbed, and the later lookup is refused as for any empty slot.
+//
+// OB194: a demand of a closure puts the clone into the context's code list
+// before it reads the rest of the closure's row (its name, its code object,
+// its outer context). When that read was refused, the clone stayed in the
+// list, and a lookup from another context's reader was handed it. The
+// refused read now empties the code slots of the closures its run stored.
 
 /// What a refused demand leaves in a context: the slots a child reports at
 /// its exit.
 var demanded_context: ?*c.MVMSerializationContext = null;
-var stub_of_demand: enum { object, stable } = .object;
+var stub_of_demand: enum { object, stable, code } = .object;
 
 fn reportDemandedSlots() void {
     const sc = demanded_context orelse return;
@@ -118,6 +124,16 @@ fn reportDemandedSlots() void {
             if (body.*.root_stables[0] == null) "empty" else "holds the stub",
             if (body.*.root_stables[1] != null) "kept" else "emptied",
         }),
+        .code => {
+            const tc = watched_tc.?;
+            const vm_null = tc.instance.*.VMNull;
+            const closure_slot = c.MVM_repr_at_pos_o(tc, body.*.root_codes, 1);
+            const static_slot = c.MVM_repr_at_pos_o(tc, body.*.root_codes, 0);
+            childPrint("code slot 1: {s}; code slot 0: {s}\n", .{
+                if (closure_slot == null or closure_slot == vm_null) "empty" else "holds the closure",
+                if (static_slot != null and static_slot != vm_null) "kept" else "emptied",
+            });
+        },
     }
     childPrint("reader {s}; locks held {d}\n", .{ if (body.*.sr == null) "removed" else "kept", watched_tc.?.num_locks });
 }
@@ -133,6 +149,11 @@ fn putInt32(row: []u8, offset: usize, value: u32) void {
 /// or a P6int STable whose REPR data is past the end of the STables data.
 /// Slot 1 holds what the program stored there. Slot 0 is demanded through a
 /// lookup; the reader refuses it (`fail_deserialize`).
+///
+/// For `.code`: code slot 0 holds a static code object, and slot 1 is
+/// closure 0, whose row names string 5 of a heap of one string. The demand
+/// (a lookup of slot 1) clones the static code and puts the clone into slot
+/// 1, then reads the closure's name, which is refused.
 fn demandRefusedRowInChild(tc: *c.MVMThreadContext, slot_kind: SlotKind) void {
     c.MVM_gc_allocate_gen2_default_set(tc);
     const boot_types = &tc.instance.*.boot_types;
@@ -149,6 +170,9 @@ fn demandRefusedRowInChild(tc: *c.MVMThreadContext, slot_kind: SlotKind) void {
     };
     const no_data = struct {
         var bytes: [8]u8 = @splat(0);
+    };
+    const closures_table = struct {
+        var row: [28]u8 = @splat(0);
     };
     const reader: *c.MVMSerializationReader = @ptrCast(@alignCast(c.MVM_calloc(1, @sizeOf(c.MVMSerializationReader))));
     reader.root.sc = sc;
@@ -190,24 +214,43 @@ fn demandRefusedRowInChild(tc: *c.MVMThreadContext, slot_kind: SlotKind) void {
             sc.body.*.sr = reader;
             _ = c.MVM_sc_get_stable(tc, sc, 0);
         },
-        .code => unreachable,
+        .code => {
+            stub_of_demand = .code;
+            // Closure row 0: static code 0 of this context (dependency 0),
+            // no outer context, no code object, its name string 5.
+            putInt32(&closures_table.row, 24, 5);
+            reader.root.closures_table = &closures_table.row;
+            reader.root.num_closures = 1;
+            const static_code: *c.MVMObject = c.MVM_repr_alloc_init(tc, boot_types.BOOTCode);
+            c.MVM_repr_bind_pos_o(tc, sc.body.*.root_codes, 0, static_code);
+            c.MVM_repr_pos_set_elems(tc, sc.body.*.root_codes, 2);
+            reader.codes_list = sc.body.*.root_codes;
+            reader.num_static_codes = 1;
+            sc.body.*.sr = reader;
+            _ = c.MVM_sc_get_code(tc, sc, 1);
+        },
     }
 }
 
-test "a refused demand leaves no stub in its slot (OB78)" {
+test "a refused demand leaves no stub in its slot, nor its closure in the code list (OB78, OB194)" {
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const Row = struct { slot_kind: SlotKind, slots: []const u8 };
+    const Row = struct { slot_kind: SlotKind, message: []const u8, slots: []const u8 };
+    const past_end = "Read past end of serialization data buffer";
     const rows = [_]Row{
-        .{ .slot_kind = .object, .slots = "object slot 0: empty; object slot 1: kept\n" },
-        .{ .slot_kind = .stable, .slots = "STable slot 0: empty; STable slot 1: kept\n" },
+        .{ .slot_kind = .object, .message = past_end, .slots = "object slot 0: empty; object slot 1: kept\n" },
+        .{ .slot_kind = .stable, .message = past_end, .slots = "STable slot 0: empty; STable slot 1: kept\n" },
+        // OB194: the closure the refused demand put into the code list. A
+        // later lookup of slot 1 finds it empty, with no reader, and is
+        // refused ("No code object at index 1 ...", the first test).
+        .{ .slot_kind = .code, .message = "Attempt to read past end of string heap (index 5)", .slots = "code slot 1: empty; code slot 0: kept\n" },
     };
     for (rows, 0..) |row, row_index| {
         errdefer std.debug.print("row {d}\n", .{row_index});
         const result = try childRun(demandRefusedRowInChild, .{ tc, row.slot_kind });
-        try result.expectThrew("Read past end of serialization data buffer");
+        try result.expectThrew(row.message);
         try result.expectHas(row.slots);
         // The reader's own refusal removed the reader. The demand's mutex
         // is still held: with no handler the exception ends the child
