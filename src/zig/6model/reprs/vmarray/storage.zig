@@ -111,9 +111,9 @@ pub fn Storage(comptime Source: type) type {
         ///
         /// `repr_data` is the STable's pointer as loaded, possibly NULL (a
         /// stubbed STable, `derefReprData`), and is dereferenced exactly
-        /// where the C dereferences it (VMArray.c:418-419 when there are
-        /// elements to move, 423 and 428 for the slot type, the slot type
-        /// for the zeroing of a growth within `ssize`, 454 in `grow`):
+        /// where the C dereferences it (VMArray.c:463-465 when there are
+        /// elements to move, 468 and 472 for the slot type, 483 for the
+        /// zeroing of a growth within `ssize`, 510 in `grow`):
         /// `n == elems` returns without touching it, as in the C.
         pub fn setSize(tc: *c.MVMThreadContext, body: *c.MVMArrayBody, n: u64, repr_data: ?*const c.MVMArrayREPRData) void {
             setSizeWith(tc, body, n, repr_data, true);
@@ -264,7 +264,7 @@ pub fn Storage(comptime Source: type) type {
         /// For a kind without storage with elements (after a recompose) the
         /// C keeps a zero-byte buffer; here `slots` is NULL, with the same
         /// `ssize = elems`. `repr_data` may be NULL (`derefReprData`): it
-        /// is dereferenced only when there are elements (VMArray.c:56).
+        /// is dereferenced only when there are elements (VMArray.c:64).
         pub fn copyTo(src: *const c.MVMArrayBody, dest: *c.MVMArrayBody, repr_data: ?*const c.MVMArrayREPRData) void {
             dest.elems = src.elems;
             dest.ssize = src.elems;

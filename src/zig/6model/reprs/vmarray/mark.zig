@@ -25,10 +25,10 @@ const St = [*c]c.MVMSTable;
 const Worklist = [*c]c.MVMGCWorklist;
 const Body = c.MVMArrayBody;
 
-/// `VMArray_gc_mark` (VMArray.c:68-109): nothing for an empty array, else
+/// `VMArray_gc_mark` (VMArray.c:76-117): nothing for an empty array, else
 /// the arm of the slot type (row 4).
 pub fn gcMark(tc: Tc, st: St, data: ?*anyopaque, worklist: Worklist) callconv(.c) void {
-    // Loaded first, read only after the empty check (VMArray.c:69, 76, 79):
+    // Loaded first, read only after the empty check (VMArray.c:77, 84, 87):
     // a stubbed STable's empty objects are marked before it has REPR data.
     const repr_data = elements.reprDataOf(st);
     const body = elements.bodyOf(data);
@@ -67,12 +67,12 @@ fn markArm(comptime k: Kind, tc: Tc, body: *Body, worklist: Worklist) void {
     }
 }
 
-/// `describe_refs` (VMArray.c:1521-1550): each live element of an OBJ or
+/// `describe_refs` (VMArray.c:1772-1801): each live element of an OBJ or
 /// STR array reported with its index from `start` (row 38).
 pub fn describeRefs(tc: Tc, ss: [*c]c.MVMHeapSnapshotState, st: St, data: ?*anyopaque) callconv(.c) void {
     const repr_data = elements.reprDataOf(st);
     const body = elements.bodyOf(data);
-    // The C reads the slot type at once (VMArray.c:1528).
+    // The C reads the slot type at once (VMArray.c:1779).
     kinds.dispatch(storage.derefReprData(repr_data).slot_type, describeArm, .{ tc, ss, body }, kinds.Otherwise.nothing);
 }
 
@@ -90,7 +90,7 @@ fn describeArm(comptime k: Kind, tc: Tc, ss: [*c]c.MVMHeapSnapshotState, body: *
     while (i < n) : (i += 1) c.MVM_profile_heap_add_collectable_rel_idx(tc, ss, @ptrCast(slots[i]), i);
 }
 
-/// `gc_mark_repr_data` (VMArray.c:118-123): the element type, if the
+/// `gc_mark_repr_data` (VMArray.c:126-131): the element type, if the
 /// STable has REPR data.
 pub fn gcMarkReprData(tc: Tc, st: St, worklist: Worklist) callconv(.c) void {
     const repr_data: ?*c.MVMArrayREPRData = @ptrCast(@alignCast(st.*.REPR_data));

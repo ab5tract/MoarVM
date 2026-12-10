@@ -31,7 +31,7 @@
 //! else value.i64 = body.slots.i32[body.start + i]; // sign-extended
 //! ```
 //!
-//! which is the C's `case MVM_ARRAY_I32:` arm (VMArray.c:283-290).
+//! which is the C's `case MVM_ARRAY_I32:` arm (VMArray.c:291-297).
 //!
 //! Nothing here allocates directly: slot memory goes through the storage
 //! `S` (`storage.Storage(Source)`), whose allocator is the REPR's one
@@ -161,7 +161,7 @@ inline fn fromEnd(tc: Tc, index: i64, elems: u64) i64 {
     return resolved;
 }
 
-/// `bind_pos`'s index (VMArray.c:485-493, and 1565-1575 for the JIT's):
+/// `bind_pos`'s index (VMArray.c:552-557 and 612-614, and 1815-1824 for the JIT's):
 /// from the end when negative, else the array first grows to `index + 1`
 /// elements when the index is past `elems`. `index + 1` cannot wrap: the
 /// index is non-negative there, at most 2**63 - 1.
@@ -358,7 +358,7 @@ fn unhandledAtPos(slot_type: u8, tc: Tc, body: *Body, index: u64, value: *Reg, k
     c.MVM_exception_throw_adhoc(tc, "MVMArray: Unhandled slot type, got '%s'", c.MVM_reg_get_debug_name(tc, slot_type));
 }
 
-/// `slot_type_to_kind` (VMArray.c:904-931, row 21): the kind's own
+/// `slot_type_to_kind` (VMArray.c:1028-1055, row 21): the kind's own
 /// register kind, `abort()` for any other slot type.
 fn slotTypeToKind(slot_type: u8) u16 {
     return kinds.dispatch(slot_type, ownRegKind, .{}, kinds.Otherwise.abort);
@@ -453,7 +453,7 @@ fn referenceSpec(slot_type: u8) c.MVMStorageSpec {
     return reference_elem_spec;
 }
 
-/// The array's own storage spec (`storage_spec`, VMArray.c:131-138).
+/// The array's own storage spec (`storage_spec`, VMArray.c:139-146).
 const array_spec: c.MVMStorageSpec = .{
     .inlineable = c.MVM_STORAGE_SPEC_REFERENCE,
     .bits = 0,
@@ -474,7 +474,7 @@ comptime {
 /// fall-through.
 fn atomicArm(comptime k: Kind, tc: Tc, body: *Body, index: u64) [*c]c.AO_t {
     if (comptime @typeInfo(kinds.Elem(k)) == .int and kinds.info(k).elem_size == @sizeOf(c.AO_t)) {
-        // Only the address, as the C (VMArray.c:1207): NULL slots are not
+        // Only the address, as the C (VMArray.c:1394, 1397): NULL slots are not
         // read here, so the raw `[*c]` member, not `kinds.slots`.
         const raw: [*c]c.AO_t = @ptrCast(@alignCast(@field(body.slots, kinds.info(k).member)));
         return raw + (body.start +% index);
@@ -503,7 +503,7 @@ fn slotFits(comptime T: type, comptime field: []const u8, comptime f: anytype) v
 /// `atPosKind` and `bindPosKind`. It has no state.
 pub fn Elements(comptime S: type) type {
     return struct {
-        /// `MVM_VMArray_at_pos` (VMArray.c:240-358).
+        /// `MVM_VMArray_at_pos` (VMArray.c:248-366).
         pub fn atPos(tc: Tc, st: St, root: Obj, data: ?*anyopaque, index: i64, value: [*c]Reg, kind: u16) callconv(.c) void {
             _ = root;
             const repr_data = reprDataOf(st);
@@ -512,7 +512,7 @@ pub fn Elements(comptime S: type) type {
             kinds.dispatch(need(repr_data).slot_type, Arm(.atpos).read, .{ tc, body, i, @as(*Reg, value), kind }, unhandledAtPos);
         }
 
-        /// `MVM_VMArray_bind_pos` (VMArray.c:485-599): a negative index
+        /// `MVM_VMArray_bind_pos` (VMArray.c:546-660): a negative index
         /// from the end ("Index out of bounds" if it stays negative), then
         /// the kind check, and only then the growth and the store, so a
         /// rejected bind leaves the array as it was (row 15a described the
@@ -529,7 +529,7 @@ pub fn Elements(comptime S: type) type {
             exitSingleUser(body);
         }
 
-        /// `set_elems` (VMArray.c:568-574).
+        /// `set_elems` (VMArray.c:667-673).
         pub fn setElems(tc: Tc, st: St, root: Obj, data: ?*anyopaque, count: u64) callconv(.c) void {
             _ = root;
             const body = bodyOf(data);
@@ -538,7 +538,7 @@ pub fn Elements(comptime S: type) type {
             exitSingleUser(body);
         }
 
-        /// `MVM_VMArray_push` (VMArray.c:614-691): the kind check, then
+        /// `MVM_VMArray_push` (VMArray.c:701-758): the kind check, then
         /// the growth and the store, so a rejected push leaves the array as
         /// it was (row 17a described the old order, which left a zero
         /// element). A slot type with no arm passes the check and is
@@ -554,7 +554,7 @@ pub fn Elements(comptime S: type) type {
             exitSingleUser(body);
         }
 
-        /// `pop` (VMArray.c:648-725): the empty check, the kind check,
+        /// `pop` (VMArray.c:760-843): the empty check, the kind check,
         /// then `elems--` and the slot cleared, so a rejected pop leaves
         /// the array as it was (upstream 27ebea0b8; row 18c described the
         /// old order, which dropped the element and left its slot).
@@ -574,7 +574,7 @@ pub fn Elements(comptime S: type) type {
             exitSingleUser(body);
         }
 
-        /// `unshift` (VMArray.c:727-824): at `start == 0` first
+        /// `unshift` (VMArray.c:845-944): at `start == 0` first
         /// `n = min(max(elems, 8), 8192)` slots of front room (grow, move
         /// the elements up by `n`, zero the first `n`); then the kind
         /// check and the store into the slot before `start`, and only then
@@ -591,7 +591,7 @@ pub fn Elements(comptime S: type) type {
                 // Every exposed slot is written below (the elements moved
                 // up, the front room zeroed).
                 S.setSizeCallerWrites(tc, body, live +% n, repr_data);
-                const es = need(repr_data).elem_size; // VMArray.c:745
+                const es = need(repr_data).elem_size; // VMArray.c:865
                 moveBytes(body, n *% es, 0, live *% es);
                 body.start = n;
                 body.elems = live;
@@ -603,7 +603,7 @@ pub fn Elements(comptime S: type) type {
             exitSingleUser(body);
         }
 
-        /// `shift` (VMArray.c:826-902): the empty check, the kind check
+        /// `shift` (VMArray.c:946-1026): the empty check, the kind check
         /// before any change, then `start++` and `elems--`. The slot left
         /// is not cleared (row 20; kept).
         pub fn shift(tc: Tc, st: St, root: Obj, data: ?*anyopaque, value: [*c]Reg, kind: u16) callconv(.c) void {
@@ -618,7 +618,7 @@ pub fn Elements(comptime S: type) type {
             exitSingleUser(body);
         }
 
-        /// `copy_elements` (VMArray.c:933-967): `n` elements of `src` from
+        /// `copy_elements` (VMArray.c:1068-1109): `n` elements of `src` from
         /// `s_offset` into `dest` at `d_offset`, which has room.
         ///
         /// - Block copy (row 22a) when `src` is a VMArray of the same slot
@@ -648,7 +648,7 @@ pub fn Elements(comptime S: type) type {
         ///   f8a955192), and `aslice` copies into an array of the source's
         ///   own type (the `slice` op allocates it so). Both REPR data
         ///   pointers are loaded first and read only after `n <= 0`, as the
-        ///   C (936-944).
+        ///   C (1071-1075).
         fn copyElements(tc: Tc, src: Obj, dest: Obj, s_offset: i64, d_offset: i64, n: i64) void {
             const s_body = objectBodyOf(src);
             const d_body = objectBodyOf(dest);
@@ -690,7 +690,7 @@ pub fn Elements(comptime S: type) type {
             }
         }
 
-        /// `aslice` (VMArray.c:969-986): elements `start..end` inclusive,
+        /// `aslice` (VMArray.c:1111-1134): elements `start..end` inclusive,
         /// negative ends from the end, into `dest` (resized to them). A
         /// type object as `src` (nqp::slice does not check) is refused
         /// before its elems are read: it has no body.
@@ -710,7 +710,7 @@ pub fn Elements(comptime S: type) type {
             copyElements(tc, src, dest, from, 0, n);
         }
 
-        /// `asplice` (VMArray.c:1040-1121): replaces `count` elements at
+        /// `asplice` (VMArray.c:1194-1308): replaces `count` elements at
         /// `offset` with `from`'s, step for step as the C, with its mixed
         /// signed and unsigned arithmetic (each `MVMuint64`/`MVMint64` mix
         /// is the C's conversion, wrapping). At offset 0 `start` may move
@@ -786,7 +786,7 @@ pub fn Elements(comptime S: type) type {
             } else if (tail > 0 and count > elems1) {
                 // Shrinking: move the tail left first.
                 const start = s(body.start);
-                const es = need(repr_data).elem_size; // VMArray.c:1100
+                const es = need(repr_data).elem_size; // VMArray.c:1287
                 moveBytes(body, (u(start +% offset) +% elems1) *% es, (u(start +% offset) +% count) *% es, u(tail) *% es);
             }
 
@@ -795,7 +795,7 @@ pub fn Elements(comptime S: type) type {
             const start = s(body.start);
             if (tail > 0 and count < elems1) {
                 // Grown: move the tail right.
-                const es = need(repr_data).elem_size; // VMArray.c:1112
+                const es = need(repr_data).elem_size; // VMArray.c:1299
                 moveBytes(body, (u(start +% offset) +% elems1) *% es, (u(start +% offset) +% count) *% es, u(tail) *% es);
             }
             exitSingleUser(body);
@@ -803,19 +803,19 @@ pub fn Elements(comptime S: type) type {
             copyElements(tc, from, root, 0, offset, s(elems1));
         }
 
-        /// `at_pos_multidim` (VMArray.c:1123-1127).
+        /// `at_pos_multidim` (VMArray.c:1310-1314).
         pub fn atPosMultidim(tc: Tc, st: St, root: Obj, data: ?*anyopaque, num_indices: i64, indices: [*c]i64, result: [*c]Reg, kind: u16) callconv(.c) void {
             if (num_indices != 1) c.MVM_exception_throw_adhoc(tc, "A dynamic array can only be indexed with a single dimension");
             atPos(tc, st, root, data, indices[0], result, kind);
         }
 
-        /// `bind_pos_multidim` (VMArray.c:1129-1133).
+        /// `bind_pos_multidim` (VMArray.c:1316-1320).
         pub fn bindPosMultidim(tc: Tc, st: St, root: Obj, data: ?*anyopaque, num_indices: i64, indices: [*c]i64, value: Reg, kind: u16) callconv(.c) void {
             if (num_indices != 1) c.MVM_exception_throw_adhoc(tc, "A dynamic array can only be indexed with a single dimension");
             bindPos(tc, st, root, data, indices[0], value, kind);
         }
 
-        /// `dimensions` (VMArray.c:1135-1139): one, pointing at `elems`.
+        /// `dimensions` (VMArray.c:1322-1326): one, pointing at `elems`.
         pub fn dimensions(tc: Tc, st: St, root: Obj, data: ?*anyopaque, num_dimensions: [*c]i64, dims: [*c][*c]i64) callconv(.c) void {
             _ = tc;
             _ = st;
@@ -824,19 +824,19 @@ pub fn Elements(comptime S: type) type {
             dims.* = @ptrCast(&bodyOf(data).elems);
         }
 
-        /// `set_dimensions` (VMArray.c:1141-1145).
+        /// `set_dimensions` (VMArray.c:1328-1332).
         pub fn setDimensions(tc: Tc, st: St, root: Obj, data: ?*anyopaque, num_dimensions: i64, dims: [*c]i64) callconv(.c) void {
             if (num_dimensions != 1) c.MVM_exception_throw_adhoc(tc, "A dynamic array can only have a single dimension");
             setElems(tc, st, root, data, u(dims[0]));
         }
 
-        /// `get_elem_storage_spec` (VMArray.c:1147-1192, row 28).
+        /// `get_elem_storage_spec` (VMArray.c:1334-1379, row 28).
         pub fn getElemStorageSpec(tc: Tc, st: St) callconv(.c) c.MVMStorageSpec {
             _ = tc;
             return kinds.dispatch(need(reprDataOf(st)).slot_type, elemSpec, .{}, referenceSpec);
         }
 
-        /// `pos_as_atomic` (VMArray.c:1194-1213): the index check first,
+        /// `pos_as_atomic` (VMArray.c:1381-1400): the index check first,
         /// then `atomicArm` (row 29).
         pub fn posAsAtomic(tc: Tc, st: St, root: Obj, data: ?*anyopaque, index_in: i64) callconv(.c) [*c]c.AO_t {
             _ = root;
@@ -849,13 +849,13 @@ pub fn Elements(comptime S: type) type {
             return kinds.dispatch(need(repr_data).slot_type, atomicArm, .{ tc, body, u(index) }, notAtomic);
         }
 
-        /// `pos_as_atomic_multidim` (VMArray.c:1215-1221).
+        /// `pos_as_atomic_multidim` (VMArray.c:1402-1408).
         pub fn posAsAtomicMultidim(tc: Tc, st: St, root: Obj, data: ?*anyopaque, num_indices: i64, indices: [*c]i64) callconv(.c) [*c]c.AO_t {
             if (num_indices != 1) c.MVM_exception_throw_adhoc(tc, "A dynamic array can only be indexed with a single dimension");
             return posAsAtomic(tc, st, root, data, indices[0]);
         }
 
-        /// `write_buf` (VMArray.c:988-1012): `count` bytes from `from` at
+        /// `write_buf` (VMArray.c:1136-1164): `count` bytes from `from` at
         /// element `offset`. The kind gate is `slot_type < MVM_ARRAY_I64`
         /// or no storage (`elem_size == 0`, upstream f3ff57945), so OBJ,
         /// STR and the six kinds without storage are refused and the nums
@@ -891,7 +891,7 @@ pub fn Elements(comptime S: type) type {
             @memmove(slot_bytes[(start +% u(offset)) *% elem_size ..][0..count], from[0..count]);
         }
 
-        /// `read_buf` (VMArray.c:1014-1036): `count` bytes at element
+        /// `read_buf` (VMArray.c:1166-1190): `count` bytes at element
         /// `offset` as an integer, filled from its low end (from the high
         /// end on a big-endian target, the C's `MVM_BIGENDIAN`, which
         /// the config derives from the target). The bounds check is
@@ -907,7 +907,7 @@ pub fn Elements(comptime S: type) type {
             const body = bodyOf(data);
             const start = s(body.start);
             var result: i64 = 0;
-            const elem_size = need(repr_data).elem_size; // VMArray.c:1019, before the gate
+            const elem_size = need(repr_data).elem_size; // VMArray.c:1171, before the gate
             if (need(repr_data).slot_type < c.MVM_ARRAY_I64) c.MVM_exception_throw_adhoc(tc, "MVMArray: read_buf requires an integer or num type");
             if (offset < 0 or u(offset) > body.elems or (body.elems - u(offset)) *% elem_size < count)
                 c.MVM_exception_throw_adhoc(tc, "MVMArray: read_buf out of bounds offset %" ++ c.PRIi64 ++ " start %" ++ c.PRIi64 ++ " elems %" ++ c.PRIu64 ++ " count %" ++ c.PRIu64, offset, start, body.elems, count);
@@ -919,7 +919,7 @@ pub fn Elements(comptime S: type) type {
             return result;
         }
 
-        /// `elems` (VMArray.c:563-566).
+        /// `elems` (VMArray.c:662-665).
         pub fn elems(tc: Tc, st: St, root: Obj, data: ?*anyopaque) callconv(.c) u64 {
             _ = tc;
             _ = st;
@@ -927,21 +927,21 @@ pub fn Elements(comptime S: type) type {
             return bodyOf(data).elems;
         }
 
-        /// `get_storage_spec` (VMArray.c:142-144).
+        /// `get_storage_spec` (VMArray.c:150-152).
         pub fn getStorageSpec(tc: Tc, st: St) callconv(.c) [*c]const c.MVMStorageSpec {
             _ = tc;
             _ = st;
             return &array_spec;
         }
 
-        /// `copy_to` (VMArray.c:48-65): `S.copyTo`.
+        /// `copy_to` (VMArray.c:56-73): `S.copyTo`.
         pub fn copyTo(tc: Tc, st: St, src: ?*anyopaque, dest_root: Obj, dest: ?*anyopaque) callconv(.c) void {
             _ = tc;
             _ = dest_root;
             S.copyTo(bodyOf(src), bodyOf(dest), reprDataOf(st));
         }
 
-        /// `gc_free` (VMArray.c:112-115): frees the slots. Like the C it
+        /// `gc_free` (VMArray.c:120-123): frees the slots. Like the C it
         /// reads only the object, not its STable's REPR data: whether that
         /// is still live when the collector frees an object is not
         /// something the C depends on, so neither does this. The length
@@ -957,7 +957,7 @@ pub fn Elements(comptime S: type) type {
             S.free(&arr.body, 0);
         }
 
-        /// `unmanaged_size` (VMArray.c:1515-1519): `ssize * elem_size`.
+        /// `unmanaged_size` (VMArray.c:1766-1770): `ssize * elem_size`.
         pub fn unmanagedSize(tc: Tc, st: St, data: ?*anyopaque) callconv(.c) u64 {
             _ = tc;
             return bodyOf(data).ssize *% need(reprDataOf(st)).elem_size;
@@ -969,7 +969,7 @@ pub fn Elements(comptime S: type) type {
         /// `.i64`'s `jit` is not exported: it is the function
         /// spesh.zig's `findFastImplForJit` hands the JIT for `atpos_i` and
         /// `atpos_u`, in place of the C's static `vmarray_at_pos_int64`
-        /// (VMArray.c:1584), and has no symbol name. Both take no register
+        /// (VMArray.c:1835), and has no symbol name. Both take no register
         /// kind and read as `readElem` after the negative-index fix-up:
         /// - for `.str` and `.obj` the slot type is checked first, with the
         ///   C's own texts (rows 7, 11);
@@ -1005,7 +1005,7 @@ pub fn Elements(comptime S: type) type {
         /// The JIT's bind entry point specialised for kind `k`. `.i64`'s
         /// `jit` is what spesh.zig's `findFastImplForJit` returns for
         /// `bindpos_i` and `bindpos_u`, in place of the C's static
-        /// `vmarray_bind_pos_int64` (VMArray.c:1559; it serves U64 too,
+        /// `vmarray_bind_pos_int64` (VMArray.c:1810; it serves U64 too,
         /// row 40); it is not exported. It does `bindIndex`, then a plain
         /// store of the narrowed register, no kind check. Only for kinds without references: the
         /// JIT signature has no root for a write barrier.

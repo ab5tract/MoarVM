@@ -130,7 +130,7 @@ pub fn gcMark(tc: Tc, st: St, data: ?*anyopaque, worklist: [*c]c.MVMGCWorklist) 
 /// not free it (`MVM_profile_heap_add_collectable_rel_const_cstr`).
 const boxed_string_description: [*:0]const u8 = "Boxed string";
 
-/// `describe_refs` (P6str.c 124-127): reports the string in the slot at
+/// `describe_refs` (P6str.c 128-131): reports the string in the slot at
 /// `data` to the heap snapshot as one reference with a name. The null
 /// string is no reference (the C function called here skips it). The slot
 /// is read, not handed over, so nothing is assumed of its alignment.

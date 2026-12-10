@@ -306,17 +306,17 @@ pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
 // `deserialize_stable_size` is `TypeHooks.deserializeStableSize`, with the
 // functions that allocate: it reads the REPR data of a stub.
 
-/// `serialize_repr_data` (P6num.c 156-159): the width, as the 16-bit value
+/// `serialize_repr_data` (P6num.c 166-169): the width, as the 16-bit value
 /// the REPR data holds.
 pub fn serializeReprData(tc: Tc, st: St, writer: Writer) callconv(.c) void {
     c.MVM_serialization_write_int(tc, writer, shared.reprDataOf(ReprData, st).*.bits);
 }
 
-/// `deserialize` (P6num.c 184-187): the num64 read is stored by `set_num`,
+/// `deserialize` (P6num.c 220-223): the num64 read is stored by `set_num`,
 /// so rounded to a num32 for a 32-bit type.
 pub const deserialize = shared.boxDeserializer(c.MVM_serialization_read_num, setNum);
 
-/// `serialize` (P6num.c 189-191): what `get_num` reads is written, as a
+/// `serialize` (P6num.c 225-227): what `get_num` reads is written, as a
 /// num64 whatever the type's width.
 pub const serialize = shared.boxSerializer(c.MVM_serialization_write_num, getNum);
 
@@ -406,7 +406,7 @@ pub fn TypeHooks(comptime Source: type) type {
 
 // ---- the specializer ---------------------------------------------------------------
 
-/// The REPR's `spesh` (P6num.c 193-248), each rewrite with P6num's own
+/// The REPR's `spesh` (P6num.c 229-287), each rewrite with P6num's own
 /// condition (D8):
 ///
 /// - `box_n` into a type of 64 bits without a finalizer becomes

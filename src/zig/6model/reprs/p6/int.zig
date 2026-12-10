@@ -297,7 +297,7 @@ pub const getStorageSpec = shared.storageSpecGetter(ReprData, &default_storage_s
 
 // ---- compose ---------------------------------------------------------------------
 
-/// The C type codes `compose` accepts for `bits` (P6int.h, P6int.c 170-183)
+/// The C type codes `compose` accepts for `bits` (P6int.h, P6int.c 179-192)
 /// and the C type each stands for, for `shared.bitsOfCTypeCode`: the width
 /// is that type's on the build's platform. The bool code is the size of
 /// `MVM_BOOL` where the configuration defines it and of `char` where not.
@@ -401,11 +401,11 @@ pub fn serializeReprData(tc: Tc, st: St, writer: Writer) callconv(.c) void {
     c.MVM_serialization_write_int(tc, writer, repr_data.*.is_unsigned);
 }
 
-/// `deserialize` (P6int.c 246-248): the integer read is stored by
+/// `deserialize` (P6int.c 280-282): the integer read is stored by
 /// `set_int`, so narrowed to the type's width.
 pub const deserialize = shared.boxDeserializer(c.MVM_serialization_read_int, setter(.signed));
 
-/// `serialize` (P6int.c 250-252): what `get_int` reads is written, the
+/// `serialize` (P6int.c 284-286): what `get_int` reads is written, the
 /// value sign-extended from the type's width, for an unsigned type too
 /// (D2).
 pub const serialize = shared.boxSerializer(c.MVM_serialization_write_int, getter(.signed));
@@ -584,7 +584,7 @@ pub fn Repr(comptime Source: type) type {
 // ---- the specializer ---------------------------------------------------------------
 
 /// The box rewrite, one body for `box_i` (`.signed`) and `box_u`
-/// (`.unsigned`) (P6int.c 257-285 and 286-313, the same text but for the
+/// (`.unsigned`) (P6int.c 291-318 and 320-346, the same text but for the
 /// letter). For a 64-bit type without a finalizer the instruction becomes
 ///
 ///     sp_fastbox_i target, sizeof(MVMP6int), <spesh slot of the STable>,
@@ -639,7 +639,7 @@ fn boxRewrite(comptime signedness: Signedness, tc: Tc, st: St, graph: shared.Gra
 
 /// The `sp_get_*` instruction that reads a box of exactly `bits` bits for
 /// `signedness`, or null when no stored width has that many (P6int.c
-/// 316-320 and 339-343). Unlike the box functions this goes by the exact
+/// 351-354 and 376-379). Unlike the box functions this goes by the exact
 /// width: 8 bits has its instruction, while 4, 2 and 1 bits have none,
 /// although they are stored as one byte (D8). For `.signed` it expands to
 ///
@@ -658,8 +658,8 @@ inline fn directReadOpFor(comptime signedness: Signedness, bits: c.MVMint16) ?c.
 }
 
 /// The unbox rewrite, one body for `unbox_i` and `decont_i` (`.signed`)
-/// and for `unbox_u` and `decont_u` (`.unsigned`) (P6int.c 314-336 and
-/// 337-359): a type of exactly 64, 32, 16 or 8 bits gets
+/// and for `unbox_u` and `decont_u` (`.unsigned`) (P6int.c 348-371 and
+/// 373-396): a type of exactly 64, 32, 16 or 8 bits gets
 /// `shared.lowerToDirectRead` with the `sp_get_*` of its width and that
 /// signedness (which rewrites only an object known to be concrete, OB183's
 /// sibling); every other type is left alone. A finalizer does not
@@ -669,7 +669,7 @@ fn unboxRewrite(comptime signedness: Signedness, tc: Tc, st: St, graph: shared.G
         shared.lowerToDirectRead(Instance, tc, st, graph, ins, direct_read_op);
 }
 
-/// The REPR's `spesh` (P6int.c 254-361): `box_i` and `box_u` go to
+/// The REPR's `spesh` (P6int.c 288-399): `box_i` and `box_u` go to
 /// `boxRewrite`, `unbox_i`, `decont_i`, `unbox_u` and `decont_u` to
 /// `unboxRewrite`, each with the signedness of the instruction, not of the
 /// type; every other instruction is left as it is.

@@ -395,7 +395,7 @@ pub inline fn isOneOf(comptime accepted: []const c.MVMint64, bits: c.MVMint64) b
 
 /// The `deserialize` function of a REPR that reads its value with
 /// `read_value` and stores it with its own box setter `set_value` (P6int.c
-/// 246-248, P6num.c 184-187): one function per REPR,
+/// 280-282, P6num.c 220-223): one function per REPR,
 /// `set_value(tc, st, root, data, read_value(tc, reader))`. P6int passes
 /// `c.MVM_serialization_read_int` and its signed setter, P6num
 /// `c.MVM_serialization_read_num` and `set_num`.
@@ -411,7 +411,7 @@ pub fn boxDeserializer(
 }
 
 /// The `serialize` function of a REPR that writes with `write_value` what
-/// its own box getter `get_value` reads (P6int.c 250-252, P6num.c 189-191):
+/// its own box getter `get_value` reads (P6int.c 284-286, P6num.c 225-227):
 /// one function per REPR, `write_value(tc, writer, get_value(tc, st, NULL,
 /// data))`. The getter is called with a NULL root, as the C calls it
 /// (p6-differences.md C7); no getter of the family uses its root.
@@ -464,7 +464,7 @@ pub inline fn lowerToDirectRead(
     ins.*.operands[2].lit_i16 = comptime valueOffset(Instance);
 }
 
-/// The box rewrite of P6num and P6str (P6num.c 198-226, P6str.c 76-98, the
+/// The box rewrite of P6num and P6str (P6num.c 234-262, P6str.c 76-98, the
 /// same text but for the bind instruction and the object struct): turns
 /// `box_n` or `box_s` into a type that is known into an allocation and a
 /// store,
