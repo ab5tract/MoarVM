@@ -205,6 +205,11 @@ static void deserialize(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, vo
             }
             MVMHashEntry *entry = MVM_str_hash_insert_nocheck(tc, hashtable, key);
             MVM_ASSIGN_REF(tc, &(root->header), entry->value, value);
+            /* The key through the write barrier too, as bind_key stores it:
+             * the reader allocates the hash in the second generation, and a
+             * caller of nqp::deserialize can hand it a string heap of new
+             * strings, so the key can be young (OB197). */
+            MVM_gc_write_barrier(tc, &(root->header), &(key->common.header));
         } while (++i < elems);
     }
 }
