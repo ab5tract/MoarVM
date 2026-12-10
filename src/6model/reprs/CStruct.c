@@ -1022,12 +1022,12 @@ static void make_deref_op(MVMThreadContext *tc, MVMSpeshGraph *g, MVMSpeshBB *bb
 
     MVM_spesh_manipulate_insert_ins(tc, bb, ins->prev, deref_ins);
 }
-/* The member's offset goes into the 16-bit operand of sp_get_* and
+/* The member's offset goes into the unsigned 16-bit operand of sp_get_* and
  * sp_bind_* (OB92); an access whose offset does not fit is left alone. The
- * interpreter reads the operand unsigned, the JIT signed (OB63), so the
- * bound is the signed one. */
+ * interpreter, the lego JIT and the expression JIT all read the operand
+ * unsigned (OB63), so the bound is 65,535. */
 static MVMint32 offset_fits_operand(MVMint32 offset) {
-    return offset >= 0 && offset <= 32767;
+    return offset >= 0 && offset <= 65535;
 }
 static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpeshBB *bb, MVMSpeshIns *ins) {
     MVMCStructREPRData *repr_data = (MVMCStructREPRData *)st->REPR_data;
@@ -1066,7 +1066,7 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
                           : flat_ss->bits == 16 ? MVM_OP_sp_get_i16
                           :                       MVM_OP_sp_get_i8);
                     ins->operands[1] = temp_reg;
-                    ins->operands[2].lit_i16 = repr_data->struct_offsets[slot];
+                    ins->operands[2].lit_ui16 = repr_data->struct_offsets[slot];
 
                     MVM_spesh_usages_add_by_reg(tc, g, temp_reg, ins);
 
@@ -1105,7 +1105,7 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
                           : flat_ss->bits == 16 ? MVM_OP_sp_bind_i16
                           :                       MVM_OP_sp_bind_i8);
                     ins->operands[0] = temp_reg;
-                    ins->operands[1].lit_i16 = repr_data->struct_offsets[slot];
+                    ins->operands[1].lit_ui16 = repr_data->struct_offsets[slot];
                     ins->operands[2] = ins->operands[3];
 
                     MVM_spesh_usages_add_by_reg(tc, g, temp_reg, ins);
