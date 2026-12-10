@@ -249,6 +249,9 @@ MVMObject * MVM_serialization_demand_code(MVMThreadContext *tc, MVMSerialization
  * the thread is inside of changed. */
 void MVM_serialization_unwind_reader_entries(MVMThreadContext *tc);
 
+/* Frees the blocks a reader owns (not the reader itself). */
+void MVM_serialization_free_reader_blocks(MVMThreadContext *tc, MVMSerializationReader *reader);
+
 /* Reader/writer functions. */
 MVMint64 MVM_serialization_read_int64(MVMThreadContext *tc, MVMSerializationReader *reader);
 MVMint64 MVM_serialization_read_int(MVMThreadContext *tc, MVMSerializationReader *reader);

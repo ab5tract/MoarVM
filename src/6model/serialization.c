@@ -1539,6 +1539,25 @@ static void end_run(MVMSerializationReader *reader) {
     reader->run_stubbed_stables.num_indexes = 0;
 }
 
+/* Frees the blocks a reader owns, not the reader itself: the data when the
+ * reader was given its own copy, the contexts, the dependencies, the work
+ * lists and the lists of the slots the current run stubbed. Every path that
+ * frees a reader calls this (free_reader, and the serialization context's
+ * gc_free in SCRef.c for a context collected with its reader still on it),
+ * so that a block added to the reader is freed on all of them. */
+void MVM_serialization_free_reader_blocks(MVMThreadContext *tc, MVMSerializationReader *reader) {
+    if (reader->data_needs_free && reader->data)
+        MVM_free(reader->data);
+    if (reader->contexts)
+        MVM_free(reader->contexts);
+    if (reader->root.dependent_scs)
+        MVM_free(reader->root.dependent_scs);
+    MVM_free(reader->wl_objects.indexes);
+    MVM_free(reader->wl_stables.indexes);
+    MVM_free(reader->run_stubbed_objects.indexes);
+    MVM_free(reader->run_stubbed_stables.indexes);
+}
+
 /* Frees a reader and the blocks it owns. The caller has taken it off its
  * serialization context. The slots the reader's unfinished run stubbed are
  * emptied first (empty_run_stubbed_slots).
@@ -1563,16 +1582,7 @@ static void free_reader(MVMThreadContext *tc, MVMSerializationReader *reader) {
         if (entry->reader == reader)
             entry->reader = NULL;
     empty_run_stubbed_slots(tc, reader);
-    if (reader->data_needs_free && reader->data)
-        MVM_free(reader->data);
-    if (reader->contexts)
-        MVM_free(reader->contexts);
-    if (reader->root.dependent_scs)
-        MVM_free(reader->root.dependent_scs);
-    MVM_free(reader->wl_objects.indexes);
-    MVM_free(reader->wl_stables.indexes);
-    MVM_free(reader->run_stubbed_objects.indexes);
-    MVM_free(reader->run_stubbed_stables.indexes);
+    MVM_serialization_free_reader_blocks(tc, reader);
     MVM_free_at_safepoint(tc, reader);
 }
 
