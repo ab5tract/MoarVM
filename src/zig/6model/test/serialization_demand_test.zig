@@ -258,3 +258,69 @@ test "a refused demand leaves no stub in its slot, nor its closure in the code l
         try result.expectHas("reader removed; locks held 1\n");
     }
 }
+
+// OB198 (traces llm/bench/cfix-open-bugs.md): `MVM_sc_disclaim` clears the
+// context tag of each object, STable and code object of a context. It read
+// the header of each object and STable slot without a check, so an empty
+// slot (one never filled, or one a refused load emptied) crashed it; and it
+// demanded each empty code slot, which a context without a reader refuses,
+// so it threw partway through and left the context half disclaimed. An
+// empty slot holds nothing to disclaim, and is now skipped.
+
+/// In a child: a new context, without a reader, that holds something of
+/// `slot_kind` in slot 2, its slots 0 and 1 empty, is disclaimed. The child
+/// reports whether what slot 2 held is still tagged with the context, and
+/// what the context is left with.
+fn disclaimEmptySlotsInChild(tc: *c.MVMThreadContext, slot_kind: SlotKind) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const boot_types = &tc.instance.*.boot_types;
+    const opaque_ops = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6opaque);
+    const sc: *c.MVMSerializationContext = @ptrCast(@alignCast(c.MVM_sc_create(tc, vmString(tc, context_handle))));
+    c.MVM_sc_set_description(tc, sc, vmString(tc, context_description));
+    const stored: *c.MVMObject = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    const stored_type: *c.MVMObject = opaque_ops.*.type_object_for.?(tc, null);
+    switch (slot_kind) {
+        .object => {
+            c.MVM_sc_set_object(tc, sc, 2, stored);
+            c.MVM_sc_set_obj_sc(tc, stored, sc);
+        },
+        .stable => {
+            c.MVM_sc_set_stable(tc, sc, 2, stored_type.st);
+            c.MVM_sc_set_stable_sc(tc, stored_type.st, sc);
+        },
+        .code => {
+            c.MVM_repr_bind_pos_o(tc, sc.body.*.root_codes, 2, stored);
+            c.MVM_sc_set_obj_sc(tc, stored, sc);
+        },
+    }
+    const tagged_before = switch (slot_kind) {
+        .object, .code => c.MVM_sc_get_obj_sc(tc, stored) == sc,
+        .stable => c.MVM_sc_get_stable_sc(tc, stored_type.st) == sc,
+    };
+    childPrint("slot 2 tagged: {s}\n", .{if (tagged_before) "yes" else "no"});
+    c.MVM_sc_disclaim(tc, sc);
+    const tagged_after = switch (slot_kind) {
+        .object, .code => c.MVM_sc_get_obj_sc(tc, stored) != null,
+        .stable => c.MVM_sc_get_stable_sc(tc, stored_type.st) != null,
+    };
+    childPrint("disclaimed: slot 2's tag {s}; objects {d}, STables {d}, code list {s}\n", .{
+        if (tagged_after) "kept" else "cleared",
+        sc.body.*.num_objects,
+        sc.body.*.num_stables,
+        if (sc.body.*.root_codes == null) "dropped" else "kept",
+    });
+}
+
+test "a context without a reader is disclaimed past its empty slots (OB198)" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    for ([_]SlotKind{ .object, .stable, .code }, 0..) |slot_kind, row_index| {
+        errdefer std.debug.print("row {d}\n", .{row_index});
+        const result = try childRun(disclaimEmptySlotsInChild, .{ tc, slot_kind });
+        try result.expectHas("slot 2 tagged: yes\n");
+        try result.expectHas("disclaimed: slot 2's tag cleared; objects 0, STables 0, code list dropped\n");
+        try result.expectReturned();
+    }
+}

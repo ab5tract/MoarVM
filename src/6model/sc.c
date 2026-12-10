@@ -382,7 +382,8 @@ MVMSerializationContext * MVM_sc_find_by_handle(MVMThreadContext *tc, MVMString 
     return entry ? entry->scb->sc : NULL;
 }
 
-/* Marks all objects, stables and codes that belong to this SC as free to be taken by another. */
+/* Marks all objects, stables and codes that belong to this SC as free to be taken by another.
+ * Empty slots are skipped; nothing is demanded. */
 void MVM_sc_disclaim(MVMThreadContext *tc, MVMSerializationContext *sc) {
     MVMObject **root_objects, *root_codes, *obj;
     MVMSTable **root_stables, *stable;
@@ -396,6 +397,10 @@ void MVM_sc_disclaim(MVMThreadContext *tc, MVMSerializationContext *sc) {
     count        = sc->body->num_objects;
     for (i = 0; i < count; i++) {
         obj = root_objects[i];
+        /* An empty slot (never filled, or emptied by a refused load) holds
+         * nothing to disclaim (OB198). */
+        if (!obj)
+            continue;
         col = &obj->header;
 #ifdef MVM_USE_OVERFLOW_SERIALIZATION_INDEX
         if (col->flags1 & MVM_CF_SERIALZATION_INDEX_ALLOCATED) {
@@ -416,6 +421,8 @@ void MVM_sc_disclaim(MVMThreadContext *tc, MVMSerializationContext *sc) {
     count        = sc->body->num_stables;
     for (i = 0; i < count; i++) {
         stable                      = root_stables[i];
+        if (!stable)
+            continue;
         col                         = &stable->header;
         col->sc_forward_u.sc.sc_idx = 0;
     }
@@ -425,8 +432,12 @@ void MVM_sc_disclaim(MVMThreadContext *tc, MVMSerializationContext *sc) {
     count      = MVM_repr_elems(tc, root_codes);
     for (i = 0; i < count; i++) {
         obj = MVM_repr_at_pos_o(tc, root_codes, i);
+        /* An empty code slot is not demanded: a closure not read yet has
+         * no code object to disclaim, and a context without a reader (its
+         * load refused) refuses the demand, which left the context half
+         * disclaimed (OB198). */
         if (MVM_is_null(tc, obj))
-            obj = MVM_serialization_demand_code(tc, sc, i);
+            continue;
         col                         = &obj->header;
         col->sc_forward_u.sc.sc_idx = 0;
     }
