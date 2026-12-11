@@ -412,6 +412,15 @@ static void bind_attribute(MVMThreadContext *tc, MVMSTable *st, MVMObject *root,
             MVMObject *value = value_reg.o;
             if (attr_st) {
                 MVMSTable *value_st = STABLE(value);
+                if (attr_st == value_st && !IS_CONCRETE(value)) {
+                    /* A type object has no body to copy from. */
+                    char *c_name = MVM_string_utf8_encode_C_string(tc, name);
+                    char *waste[] = { c_name, NULL };
+                    MVM_exception_throw_adhoc_free(tc, waste,
+                        "P6opaque: cannot store a type object (of type %s) into the flattened attribute '%s' of type %s",
+                        MVM_6model_get_stable_debug_name(tc, value_st), c_name,
+                        MVM_6model_get_stable_debug_name(tc, attr_st));
+                }
                 if (attr_st == value_st)
                     value_st->REPR->copy_to(tc, attr_st, OBJECT_BODY(value), root,
                         (char *)data + repr_data->attribute_offsets[slot]);

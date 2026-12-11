@@ -1580,6 +1580,78 @@ test "a refusal that needs the tables frees what the row was read into" {
     }
 }
 
+// ---- binding an object into a flattened attribute ---------------------------------
+
+/// In a child: a type `Composed` of one class with the attribute `$!x` of
+/// `kind`, whose type is named `Flat`, and an object of it; `$!x` is bound
+/// to the type object of `Flat`, or to a box of it when `concrete`, then
+/// read back as a native value.
+fn bindIntoFlattenedInChild(tc: *c.MVMThreadContext, kind: Kind, concrete: bool) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const types = Types.make(tc);
+    const flattened_type = types.of(kind).?;
+    c.MVM_6model_set_debug_name(tc, flattened_type, vmString(tc, "Flat"));
+    const key = newOpaqueType(tc, "Key");
+    const composed_type = newOpaqueType(tc, "Composed");
+    c.MVM_repr_compose(tc, composed_type, composeProtocol(tc, &types, &.{.{ .key = key, .attributes = &.{.{ .name = "$!x", .kind = kind }} }}));
+    const object: *Object = c.MVM_repr_alloc_init(tc, composed_type);
+    const st: *c.MVMSTable = object.st;
+    const name = vmString(tc, "$!x");
+    const value: *Object = if (!concrete) flattened_type else switch (kind) {
+        .int64 => c.MVM_repr_box_int(tc, flattened_type, 73),
+        .num64 => c.MVM_repr_box_num(tc, flattened_type, 2.5),
+        .str => c.MVM_repr_box_str(tc, flattened_type, vmString(tc, "seventy-three")),
+        else => unreachable,
+    };
+    st.REPR.*.attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), key, name, c.MVM_NO_HINT, .{ .o = value }, c.MVM_reg_obj);
+    var read_value: c.MVMRegister = undefined;
+    switch (kind) {
+        .int64 => {
+            st.REPR.*.attr_funcs.get_attribute.?(tc, st, object, bodyOf(object), key, name, c.MVM_NO_HINT, &read_value, c.MVM_reg_int64);
+            childPrint("bound, read {d}\n", .{read_value.i64});
+        },
+        .num64 => {
+            st.REPR.*.attr_funcs.get_attribute.?(tc, st, object, bodyOf(object), key, name, c.MVM_NO_HINT, &read_value, c.MVM_reg_num64);
+            childPrint("bound, read {d}\n", .{read_value.n64});
+        },
+        .str => {
+            st.REPR.*.attr_funcs.get_attribute.?(tc, st, object, bodyOf(object), key, name, c.MVM_NO_HINT, &read_value, c.MVM_reg_str);
+            const text = c.MVM_string_utf8_encode_C_string(tc, read_value.s);
+            defer c.MVM_free(text);
+            childPrint("bound, read {s}\n", .{text});
+        },
+        else => unreachable,
+    }
+}
+
+test "binding a type object into a flattened attribute is refused" {
+    // OB206 (X6 of the P6opaque campaign): `bind_attribute` of an object
+    // into a flattened attribute took a type object of the attribute's
+    // type and copied its body, which a type object does not have: an
+    // integer read garbage, a string slot got a pointer that crashed the
+    // next collection.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const refusal = "P6opaque: cannot store a type object (of type Flat) into the flattened attribute '$!x' of type Flat";
+    const Case = struct { kind: Kind, read: []const u8 };
+    const cases = [_]Case{
+        .{ .kind = .int64, .read = "bound, read 73\n" },
+        .{ .kind = .num64, .read = "bound, read 2.5\n" },
+        .{ .kind = .str, .read = "bound, read seventy-three\n" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("kind {s}\n", .{@tagName(case.kind)});
+        const refused = try childRun(bindIntoFlattenedInChild, .{ tc, case.kind, false });
+        try refused.expectThrew(refusal);
+        // A box of the type is copied in, as before.
+        const bound = try childRun(bindIntoFlattenedInChild, .{ tc, case.kind, true });
+        try bound.expectReturned();
+        try bound.expectHas(case.read);
+    }
+}
+
 // ---- atomic references to attributes ----------------------------------------------
 
 /// In a child: a type `Composed` of one class with `attributes`, an object
