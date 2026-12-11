@@ -3126,6 +3126,19 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
                 *debug_name ? debug_name : "<anon>", st->REPR->name);
         }
 
+        /* A type that has no REPR data gets the row's layout and, with it,
+         * the size of an object of that layout (the exchange below). A type
+         * without REPR data can still have objects: a stub that a reader
+         * sized and that was used. They keep their size, which the row's
+         * layout must then have. */
+        if (!st->REPR_data && st->size && read_aside_st->size
+                && st->size != read_aside_st->size && st->type_has_been_used) {
+            const char *debug_name = MVM_6model_get_stable_debug_name(tc, st);
+            fail_deserialize(tc, NULL, reader,
+                "Serialization error: the repossessed type %s already has objects of %u bytes and the row needs %u.",
+                *debug_name ? debug_name : "<anon>", st->size, read_aside_st->size);
+        }
+
         /* The container spec's post deserialize handler completes the
          * spec's data from the REPR data of the type (value_desc_cont works
          * out the offsets of two attributes). It is given the second STable,

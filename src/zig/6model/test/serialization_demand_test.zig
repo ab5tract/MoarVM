@@ -362,3 +362,96 @@ test "a context without a reader is disclaimed past its empty slots (OB198)" {
         }
     }
 }
+
+// OB81 (the author's ruling R6): a repossession gives an STable that has no
+// REPR data the row's layout and, with it, the size of an object of that
+// layout (exchange_with_read_aside_stable). An STable without REPR data
+// can still have objects: a stub that the reader sized and that was used.
+// Those objects keep their size, and the row's layout of another size was
+// installed over them. Such a row is now refused.
+
+/// In a child: a P6opaque type `Held` of one reference attribute, in a
+/// context of its own, is written into a second context as a repossession
+/// of it. `Held` is then made a stub that has objects: its REPR data is
+/// taken away, its size set to `held_size` and it is noted used. The
+/// second context is read back, which repossesses `Held` with the row
+/// written. Prints the size of an object of the row's layout before the
+/// change, and the size `Held` has after the read.
+fn repossessOverUsedStubInChild(tc: *c.MVMThreadContext, held_size: u32) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const boot_types = &tc.instance.*.boot_types;
+    const str_consts = &tc.instance.*.str_consts;
+
+    // The writer boxes a string's heap index in the int box type of the
+    // language of the running compilation unit; no interpreter runs here,
+    // so the child gives a unit of its own.
+    const comp_unit: *c.MVMCompUnit = @ptrCast(@alignCast(c.MVM_repr_alloc_init(tc, boot_types.BOOTCompUnit)));
+    comp_unit.body.hll_config = c.MVM_hll_get_config_for(tc, vmString(tc, "ob81-test"));
+    const current_comp_unit = struct {
+        var unit: [*c]c.MVMCompUnit = null;
+    };
+    current_comp_unit.unit = comp_unit;
+    tc.interp_cu = &current_comp_unit.unit;
+
+    // Held: its own class key, one reference attribute.
+    const held_type: *c.MVMObject = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6opaque).*.type_object_for.?(tc, null);
+    c.MVM_6model_set_debug_name(tc, held_type, vmString(tc, "Held"));
+    const held_st: *c.MVMSTable = held_type.st;
+    held_st.HOW = tc.instance.*.KnowHOW;
+    const attribute_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.name, @ptrCast(vmString(tc, "$!a")));
+    const attribute_list = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    c.MVM_repr_push_o(tc, attribute_list, attribute_info);
+    const class_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    c.MVM_repr_push_o(tc, class_info, held_type);
+    c.MVM_repr_push_o(tc, class_info, attribute_list);
+    c.MVM_repr_push_o(tc, class_info, c.MVM_repr_alloc_init(tc, boot_types.BOOTArray));
+    const class_list = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    c.MVM_repr_push_o(tc, class_list, class_info);
+    const compose_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    c.MVM_repr_bind_key_o(tc, compose_info, str_consts.attribute, class_list);
+    c.MVM_repr_compose(tc, held_type, compose_info);
+    const row_size: u32 = held_st.size;
+
+    // Held is STable 0 of its own context, and STable 0 of the second
+    // context, which repossesses it.
+    const held_sc: *c.MVMSerializationContext = @ptrCast(@alignCast(c.MVM_sc_create(tc, vmString(tc, "ob81-test-held"))));
+    c.MVM_sc_set_description(tc, held_sc, vmString(tc, "held"));
+    c.MVM_sc_push_stable(tc, held_sc, held_st);
+    const written_sc: *c.MVMSerializationContext = @ptrCast(@alignCast(c.MVM_sc_create(tc, vmString(tc, "ob81-test-written"))));
+    c.MVM_sc_set_description(tc, written_sc, vmString(tc, "written"));
+    c.MVM_sc_push_stable(tc, written_sc, held_st);
+    c.MVM_sc_set_stable_sc(tc, held_st, written_sc);
+    c.MVM_sc_set_idx_in_sc(&held_st.header, 0);
+    c.MVM_repr_push_i(tc, written_sc.body.*.rep_indexes, (0 << 1) | 1);
+    c.MVM_repr_push_o(tc, written_sc.body.*.rep_scs, @ptrCast(held_sc));
+    const writer_heap = c.MVM_repr_alloc_init(tc, boot_types.BOOTStrArray);
+    const serialized: *c.MVMString = @ptrCast(c.MVM_serialization_serialize(tc, written_sc, writer_heap, null));
+
+    // Held becomes a stub with objects, owned by its own context again.
+    held_st.REPR_data = null;
+    held_st.size = held_size;
+    c.MVM_6model_note_type_used(held_st);
+    c.MVM_sc_set_stable_sc(tc, held_st, held_sc);
+    c.MVM_sc_set_idx_in_sc(&held_st.header, 0);
+    childPrint("row size {d}\n", .{row_size});
+
+    const read_sc: *c.MVMSerializationContext = @ptrCast(@alignCast(c.MVM_sc_create(tc, vmString(tc, "ob81-test-read"))));
+    c.MVM_serialization_deserialize(tc, read_sc, writer_heap, c.MVM_repr_alloc_init(tc, boot_types.BOOTArray), c.MVM_repr_alloc_init(tc, boot_types.BOOTArray), serialized);
+    _ = c.MVM_sc_get_stable(tc, read_sc, 0);
+    childPrint("held size {d}, REPR data {s}\n", .{ held_st.size, if (held_st.REPR_data == null) "none" else "the row's" });
+}
+
+test "a repossession of another size over a sized stub with objects is refused" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const refused = try childRun(repossessOverUsedStubInChild, .{ tc, 32 });
+    try refused.expectHas("row size 40\n");
+    try refused.expectThrew("Serialization error: the repossessed type Held already has objects of 32 bytes and the row needs 40.");
+    // A stub of the row's size takes the row's layout, as before.
+    const taken = try childRun(repossessOverUsedStubInChild, .{ tc, 40 });
+    try taken.expectReturned();
+    try taken.expectHas("held size 40, REPR data the row's\n");
+}
