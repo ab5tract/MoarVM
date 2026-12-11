@@ -1799,6 +1799,91 @@ test "the big-integer offset of an uncomposed type is 0" {
     try expectEqual(@as(u16, 0), c.MVM_p6opaque_get_bigint_offset(tc, uncomposed_type.st));
 }
 
+// ---- a container whose body was replaced ------------------------------------------
+
+/// Makes `container_type` a `value_desc_cont` container whose value and
+/// descriptor are the attributes `$!value` and `$!descriptor` of the class
+/// `attributes_key`, configured as Rakudo's Scalar is (code handles that
+/// are never called here).
+fn configureValueDescContainer(tc: *c.MVMThreadContext, container_type: *Object, attributes_key: *Object) void {
+    const boot_types = &tc.instance.*.boot_types;
+    const st: *c.MVMSTable = container_type.st;
+    const configurer = c.MVM_6model_get_container_config(tc, vmString(tc, "value_desc_cont"));
+    configurer.*.set_container_spec.?(tc, st);
+    const config = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    for ([_][*:0]const u8{ "store", "store_unchecked", "cas", "atomic_store" }) |code_key|
+        c.MVM_repr_bind_key_o(tc, config, vmString(tc, code_key), c.MVM_repr_alloc_init(tc, boot_types.BOOTCode));
+    c.MVM_repr_bind_key_o(tc, config, vmString(tc, "attrs_class"), attributes_key);
+    c.MVM_repr_bind_key_o(tc, config, vmString(tc, "value_attr"), c.MVM_repr_box_str(tc, boot_types.BOOTStr, vmString(tc, "$!value")));
+    c.MVM_repr_bind_key_o(tc, config, vmString(tc, "descriptor_attr"), c.MVM_repr_box_str(tc, boot_types.BOOTStr, vmString(tc, "$!descriptor")));
+    configurer.*.configure_container_spec.?(tc, st, config);
+}
+
+/// In a child: a container of a type `Base` (the class `Attributes` with
+/// `$!value` and `$!descriptor`) holding the value `First` is changed to a
+/// mixin type `Mixin` (the classes `Added` and `Attributes`), whose objects
+/// are larger: its body is replaced. `$!value` is bound to `Second` and
+/// `$!descriptor` to a descriptor after the change. Prints what the
+/// container spec's fetch, atomic load and can-store read.
+fn containerAfterChangeInChild(tc: *c.MVMThreadContext) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const types = Types.make(tc);
+    const attributes_key = newOpaqueType(tc, "Attributes");
+    const added_key = newOpaqueType(tc, "Added");
+    const shared_attributes: []const Attribute = &.{ .{ .name = "$!value" }, .{ .name = "$!descriptor" } };
+    const base_type = newOpaqueType(tc, "Base");
+    c.MVM_repr_compose(tc, base_type, composeProtocol(tc, &types, &.{.{ .key = attributes_key, .attributes = shared_attributes }}));
+    configureValueDescContainer(tc, base_type, attributes_key);
+    const mixin_type = newMixinType(tc, "Mixin");
+    c.MVM_repr_compose(tc, mixin_type, composeProtocol(tc, &types, &.{
+        .{ .key = added_key, .attributes = &.{.{ .name = "$!added" }} },
+        .{ .key = attributes_key, .attributes = shared_attributes },
+    }));
+    configureValueDescContainer(tc, mixin_type, attributes_key);
+    const first_value = newOpaqueType(tc, "First");
+    const second_value = newOpaqueType(tc, "Second");
+    const descriptor = newOpaqueType(tc, "Descriptor");
+
+    const container: *Object = c.MVM_repr_alloc_init(tc, base_type);
+    const base_st: *c.MVMSTable = base_type.st;
+    base_st.REPR.*.attr_funcs.bind_attribute.?(tc, base_st, container, bodyOf(container), attributes_key, vmString(tc, "$!value"), c.MVM_NO_HINT, .{ .o = first_value }, c.MVM_reg_obj);
+    base_st.REPR.*.change_type.?(tc, container, mixin_type);
+    const mixin_st: *c.MVMSTable = container.st;
+    mixin_st.REPR.*.attr_funcs.bind_attribute.?(tc, mixin_st, container, bodyOf(container), attributes_key, vmString(tc, "$!value"), c.MVM_NO_HINT, .{ .o = second_value }, c.MVM_reg_obj);
+    mixin_st.REPR.*.attr_funcs.bind_attribute.?(tc, mixin_st, container, bodyOf(container), attributes_key, vmString(tc, "$!descriptor"), c.MVM_NO_HINT, .{ .o = descriptor }, c.MVM_reg_obj);
+
+    const container_spec = mixin_st.container_spec;
+    var fetched: c.MVMRegister = undefined;
+    container_spec.*.fetch.?(tc, container, &fetched);
+    const loaded = container_spec.*.load_atomic.?(tc, container);
+    const can_store = container_spec.*.can_store.?(tc, container);
+    const Names = struct {
+        fn of(value: ?*Object, first: *Object, second: *Object) []const u8 {
+            return if (value == first) "First" else if (value == second) "Second" else "another object";
+        }
+    };
+    childPrint("fetch {s}, atomic load {s}, can store {d}\n", .{
+        Names.of(fetched.o, first_value, second_value),
+        Names.of(loaded, first_value, second_value),
+        can_store,
+    });
+}
+
+test "a container whose body was replaced reads its value from the new body" {
+    // OB67 (the author's ruling R6): value_desc_cont read the value and the
+    // descriptor at a fixed offset from the start of the container, the
+    // inline body, which is stale once the container's type was changed to
+    // a larger mixin type (its body replaced): fetch read the value bound
+    // before the change, can_store a descriptor that was never bound.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const result = try childRun(containerAfterChangeInChild, .{tc});
+    try result.expectReturned();
+    try result.expectHas("fetch Second, atomic load Second, can store 1\n");
+}
+
 // ---- the storage spec --------------------------------------------------------------
 
 test "the storage spec says once that a type with an int and a uint box target boxes an int" {

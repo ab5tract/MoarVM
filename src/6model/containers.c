@@ -205,35 +205,44 @@ static void calculate_attr_offsets(MVMThreadContext *tc, MVMSTable *st, MVMValue
             data->descriptor_attr) + sizeof(MVMObject);
 }
 
-static MVMObject * read_container_value(MVMObject *cont) {
-    MVMValueDescContainer *data = (MVMValueDescContainer *)STABLE(cont)->container_data;
-    return *((MVMObject **)((char*)cont + data->value_offset));
+/* The address of the container's attribute at offset (counted from the start
+ * of the object, as the offsets above are) in the body the container holds
+ * now: the type of a P6opaque object changed to a mixin type with more
+ * attributes has its body replaced, and the inline one is stale. */
+static MVMObject ** container_attribute_address(MVMThreadContext *tc, MVMObject *cont, size_t offset) {
+    char *real_data = (char *)MVM_p6opaque_real_data(tc, OBJECT_BODY(cont));
+    return (MVMObject **)(real_data + (offset - sizeof(MVMObject)));
 }
 
-static MVMObject * read_container_descriptor(MVMObject *cont) {
+static MVMObject * read_container_value(MVMThreadContext *tc, MVMObject *cont) {
     MVMValueDescContainer *data = (MVMValueDescContainer *)STABLE(cont)->container_data;
-    return *((MVMObject **)((char*)cont + data->descriptor_offset));
+    return *container_attribute_address(tc, cont, data->value_offset);
+}
+
+static MVMObject * read_container_descriptor(MVMThreadContext *tc, MVMObject *cont) {
+    MVMValueDescContainer *data = (MVMValueDescContainer *)STABLE(cont)->container_data;
+    return *container_attribute_address(tc, cont, data->descriptor_offset);
 }
 
 static void value_desc_cont_fetch(MVMThreadContext *tc, MVMObject *cont, MVMRegister *res) {
-    MVMObject *value = read_container_value(cont);
+    MVMObject *value = read_container_value(tc, cont);
     res->o = value ? value : tc->instance->VMNull;
 }
 
 static void value_desc_cont_fetch_i(MVMThreadContext *tc, MVMObject *cont, MVMRegister *res) {
-    res->i64 = MVM_repr_get_int(tc, read_container_value(cont));
+    res->i64 = MVM_repr_get_int(tc, read_container_value(tc, cont));
 }
 
 static void value_desc_cont_fetch_u(MVMThreadContext *tc, MVMObject *cont, MVMRegister *res) {
-    res->u64 = MVM_repr_get_uint(tc, read_container_value(cont));
+    res->u64 = MVM_repr_get_uint(tc, read_container_value(tc, cont));
 }
 
 static void value_desc_cont_fetch_n(MVMThreadContext *tc, MVMObject *cont, MVMRegister *res) {
-    res->n64 = MVM_repr_get_num(tc, read_container_value(cont));
+    res->n64 = MVM_repr_get_num(tc, read_container_value(tc, cont));
 }
 
 static void value_desc_cont_fetch_s(MVMThreadContext *tc, MVMObject *cont, MVMRegister *res) {
-    res->s = MVM_repr_get_str(tc, read_container_value(cont));
+    res->s = MVM_repr_get_str(tc, read_container_value(tc, cont));
 }
 
 static void value_desc_cont_store(MVMThreadContext *tc, MVMObject *cont, MVMObject *value) {
@@ -331,6 +340,11 @@ static void value_desc_cont_post_deserialize(MVMThreadContext *tc, MVMSTable *st
 
 static void value_desc_cont_spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpeshBB *bb, MVMSpeshIns *ins) {
     MVMValueDescContainer *data = (MVMValueDescContainer *)st->container_data;
+    /* sp_get_o reads at a fixed offset from the start of the object, the
+     * inline body; an object of a mixin type can have had its body replaced
+     * (its type changed to the mixin), so its decont is left as it is. */
+    if (st->is_mixin_type)
+        return;
     switch (ins->info->opcode) {
     case MVM_OP_decont: {
         MVMSpeshOperand *old_operands = ins->operands;
@@ -346,7 +360,7 @@ static void value_desc_cont_spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshG
 }
 
 static MVMint32 value_desc_cont_can_store(MVMThreadContext *tc, MVMObject *cont) {
-    return !MVM_is_null(tc, read_container_descriptor(cont));
+    return !MVM_is_null(tc, read_container_descriptor(tc, cont));
 }
 
 static void value_desc_cont_cas(MVMThreadContext *tc, MVMObject *cont,
@@ -363,7 +377,7 @@ static void value_desc_cont_cas(MVMThreadContext *tc, MVMObject *cont,
 
 static MVMObject * value_desc_cont_atomic_load(MVMThreadContext *tc, MVMObject *cont) {
     MVMValueDescContainer *data = (MVMValueDescContainer *)STABLE(cont)->container_data;
-    MVMObject *value = (MVMObject *)MVM_load(((char*)cont + data->value_offset));
+    MVMObject *value = (MVMObject *)MVM_load(container_attribute_address(tc, cont, data->value_offset));
     return value ? value : tc->instance->VMNull;
 }
 
