@@ -1899,6 +1899,12 @@ static void optimize_bigint_binary_op(MVMThreadContext *tc, MVMSpeshGraph *g, MV
             break;
         }
     }
+    /* The lowered op reads the body of each input: they must be known to
+     * be concrete (the third operand, the result's type, is a type
+     * object). */
+    if (common_type && !((facts[0]->flags & MVM_SPESH_FACT_CONCRETE)
+            && (facts[1]->flags & MVM_SPESH_FACT_CONCRETE)))
+        common_type = NULL;
     if (common_type && REPR(common_type)->ID == MVM_REPR_ID_P6opaque) {
         MVMuint16 offset = MVM_p6opaque_get_bigint_offset(tc, common_type->st);
         MVMint16 cache_type_index = MVM_intcache_type_index(tc, common_type->st->WHAT);
@@ -1937,7 +1943,9 @@ static void optimize_bigint_bool_op(MVMThreadContext *tc, MVMSpeshGraph *g, MVMS
     MVMObject *type = NULL;
     MVMSpeshFacts *facts = MVM_spesh_get_facts(tc, g, ins->operands[1]);
 
-    if (facts->flags & MVM_SPESH_FACT_KNOWN_TYPE) {
+    /* The lowered op reads the input's body: it must be known to be
+     * concrete. */
+    if ((facts->flags & MVM_SPESH_FACT_KNOWN_TYPE) && (facts->flags & MVM_SPESH_FACT_CONCRETE)) {
         type = facts->type;
     }
 
