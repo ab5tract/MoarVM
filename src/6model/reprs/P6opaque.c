@@ -538,7 +538,10 @@ static AO_t * attribute_as_atomic(MVMThreadContext *tc, MVMSTable *st, void *dat
             MVMSTable *attr_st = repr_data->flattened_stables[slot];
             if (attr_st) {
                 const MVMStorageSpec *ss = attr_st->REPR->get_storage_spec(tc, attr_st);
-                if (ss->inlineable && ss->boxed_primitive == MVM_STORAGE_SPEC_BP_INT &&
+                /* A P6bigint boxes BP_INT in 64 bits too, but its body is a
+                 * small integer and a flag, or a pointer. */
+                if (attr_st->REPR->ID == MVM_REPR_ID_P6int &&
+                        ss->inlineable && ss->boxed_primitive == MVM_STORAGE_SPEC_BP_INT &&
                         ss->bits / 8 == sizeof(AO_t))
                     return (AO_t *)((char *)data + repr_data->attribute_offsets[slot]);
             }

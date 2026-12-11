@@ -1763,6 +1763,25 @@ test "a delegate that was never bound is auto-vivified as get_attribute does" {
     }
 }
 
+test "an atomic integer operation on a big-integer attribute is refused" {
+    // OB208 (X8 of the P6opaque campaign): the atomic integer check asked
+    // for an inlined attribute that boxes BP_INT in 64 bits, which a
+    // P6bigint is too, whose body is a small integer and a flag or a
+    // pointer: `atomicinc_i` corrupted it.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const big: []const Attribute = &.{.{ .name = "$!big", .kind = .bigint, .box_target = true }};
+    const refused = try childRun(atomicReferenceInChild, .{ tc, big, "$!big", c.MVM_reg_int64 });
+    try refused.expectThrew("Can only do an atomic integer operation on an atomicint attribute");
+    // A 64-bit P6int is given its slot.
+    const integer: []const Attribute = &.{.{ .name = "$!int", .kind = .int64 }};
+    const given = try childRun(atomicReferenceInChild, .{ tc, integer, "$!int", c.MVM_reg_int64 });
+    try given.expectReturned();
+    try given.expectHas("atomic reference given\n");
+}
+
 // ---- the storage spec --------------------------------------------------------------
 
 test "the storage spec says once that a type with an int and a uint box target boxes an int" {
