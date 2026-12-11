@@ -1307,6 +1307,15 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
         if (MVM_serialization_read_int(tc, reader)) {
             MVMSTable *flattened_st = MVM_serialization_read_stable_ref(tc, reader);
             const MVMStorageSpec *spec = flattened_st->REPR->get_storage_spec(tc, flattened_st);
+            /* compose flattens only a type that is inlined. The layout below
+             * would give one that is not its bits (0 for a P6opaque), where
+             * deserialize_stable_size gives it a pointer, and an STable
+             * without a size (a repossession's read-aside STable) would take
+             * that layout. */
+            if (spec->inlineable != MVM_STORAGE_SPEC_INLINED)
+                MVM_exception_throw_adhoc(tc,
+                    "Serialization error: P6opaque's attribute %"PRId64" is flattened as a type that is not inlineable (%s).",
+                    row_index, flattened_st->REPR->name);
             if (spec->align == 0)
                 MVM_exception_throw_adhoc(tc, "Serialization error: Storage Spec of P6opaque must not have align set to 0.");
             align_to(&cur_offset, spec->align);

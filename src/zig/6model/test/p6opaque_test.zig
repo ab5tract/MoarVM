@@ -1312,6 +1312,35 @@ test "the reader refuses a flattened type whose storage spec has an alignment of
     }
 }
 
+test "the reader refuses a flattened type that is not inlineable" {
+    // OB210 and OB213 (X10 and L of the P6opaque campaign): the first pass
+    // laid a flattened attribute out by its type's storage spec without
+    // asking whether the type is inlined. A type that is not (a P6opaque,
+    // 0 bits) took 0 bytes, where `deserialize_stable_size` gave it a
+    // pointer's 8. An STable with a size refused the row by accident, with
+    // the size text; one without (the read-aside STable of a repossession)
+    // took the row. compose never flattens such a type.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const types = Types.make(tc);
+    const opaque_flattened = newOpaqueType(tc, "Flattened");
+    c.MVM_repr_compose(tc, opaque_flattened, composeProtocol(tc, &types, &.{.{ .key = newOpaqueType(tc, "FlattenedKey"), .attributes = &.{.{ .name = "$!inner" }} }}));
+    const row: ReprDataRow = .{ .attributes = &.{.{ .flattened = opaque_flattened }}, .classes = &.{.{ .key = newOpaqueType(tc, "Key"), .names = &.{.{ .slot = 0 }} }} };
+    // Without a size (a read-aside STable) and with the one
+    // `deserialize_stable_size` gives the row (a pointer for the slot).
+    for ([_]u32{ 0, 40 }) |held_size| {
+        errdefer std.debug.print("held size {d}\n", .{held_size});
+        const result = try childRun(readRowInChild, .{ tc, row, .repr_data, held_size });
+        try result.expectThrew("Serialization error: P6opaque's attribute 0 is flattened as a type that is not inlineable (P6opaque).");
+        try result.expectHas("state: no REPR data\n");
+        if (liveAllocatedBytes() != null) try result.expectHas("blocks left: about 0 KiB");
+    }
+}
+
 /// In a child: a type `Composed` of a class with a reference attribute
 /// and an attribute of `typeWithoutAlignment`, and a parent class with a
 /// reference attribute, which takes slot 0. The exit report prints what
