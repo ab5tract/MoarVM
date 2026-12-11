@@ -2943,6 +2943,9 @@ MVMint32 MVM_p6opaque_box_keeps_value(MVMThreadContext *tc, MVMSTable *st, MVMui
 /* Find the offset into the object of a bigint attribute. */
 MVMuint16 MVM_p6opaque_get_bigint_offset(MVMThreadContext *tc, MVMSTable *st) {
     MVMP6opaqueREPRData *repr_data = (MVMP6opaqueREPRData *)st->REPR_data;
+    /* A type that is not composed has no big-integer attribute. */
+    if (!repr_data)
+        return 0;
     if (repr_data->unbox_slots) {
         MVMuint16 slot = repr_data->unbox_slots[MVM_REPR_ID_P6bigint];
         if (slot != MVM_P6OPAQUE_NO_UNBOX_SLOT)

@@ -1782,6 +1782,23 @@ test "an atomic integer operation on a big-integer attribute is refused" {
     try given.expectHas("atomic reference given\n");
 }
 
+// ---- the big-integer offset ----------------------------------------------------------
+
+test "the big-integer offset of an uncomposed type is 0" {
+    // OB211 (X11 of the P6opaque campaign, at MVM_p6opaque_get_bigint_offset):
+    // the function read the REPR data without a look, and a type that is
+    // not composed has none (the specialiser asks for it of any P6opaque
+    // type a big-integer op's operand is known to be).
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const uncomposed_type = newOpaqueType(tc, "Uncomposed");
+    try expectEqual(@as(u16, 0), c.MVM_p6opaque_get_bigint_offset(tc, uncomposed_type.st));
+}
+
 // ---- the storage spec --------------------------------------------------------------
 
 test "the storage spec says once that a type with an int and a uint box target boxes an int" {
