@@ -1852,13 +1852,59 @@ static void die_no_pos_del(MVMThreadContext *tc, MVMSTable *st) {
     MVM_exception_throw_adhoc(tc, "This type (%s) does not support positional operations", MVM_6model_get_stable_debug_name(tc, st));
 }
 
+/* The delegate in delegate_slot, auto-vivified as get_attribute does when
+ * the slot holds none: a concrete auto-viv value is cloned and the clone
+ * bound into the slot, a type object is bound as it is, and without a value
+ * the delegate is VMNull, whose REPR refuses what is asked of it. A clone is
+ * an allocation, which can move what the caller hands on to the delegate:
+ * the object or string in value (when kind says it holds one) and the
+ * object in key are kept rooted across it (either may be NULL; kind is not
+ * looked at without a value). */
+static MVMObject * get_delegate(MVMThreadContext *tc, MVMP6opaqueREPRData *repr_data, MVMObject *root,
+        void *data, MVMint16 delegate_slot, MVMRegister *value, MVMuint16 kind, MVMObject **key) {
+    MVMuint16  delegate_offset = repr_data->attribute_offsets[delegate_slot];
+    MVMObject *delegate        = get_obj_at_offset(data, delegate_offset);
+    MVMObject *auto_viv_value;
+    if (delegate)
+        return delegate;
+    auto_viv_value = repr_data->auto_viv_values ? repr_data->auto_viv_values[delegate_slot] : NULL;
+    if (!auto_viv_value)
+        return tc->instance->VMNull;
+    if (!IS_CONCRETE(auto_viv_value)) {
+        set_obj_at_offset(tc, root, data, delegate_offset, auto_viv_value);
+        return auto_viv_value;
+    }
+    {
+        MVMuint32 num_kept_roots = 0;
+        if (value && (kind == MVM_reg_obj || kind == MVM_reg_str)) {
+            MVM_gc_root_temp_push(tc, (MVMCollectable **)&(value->o));
+            num_kept_roots++;
+        }
+        if (key) {
+            MVM_gc_root_temp_push(tc, (MVMCollectable **)key);
+            num_kept_roots++;
+        }
+        MVMROOT2(tc, auto_viv_value, root) {
+            delegate = REPR(auto_viv_value)->allocate(tc, STABLE(auto_viv_value));
+            MVMROOT(tc, delegate) {
+                REPR(auto_viv_value)->copy_to(tc, STABLE(auto_viv_value), OBJECT_BODY(auto_viv_value),
+                    delegate, OBJECT_BODY(delegate));
+            }
+            set_obj_at_offset(tc, root, MVM_p6opaque_real_data(tc, OBJECT_BODY(root)),
+                delegate_offset, delegate);
+        }
+        MVM_gc_root_temp_pop_n(tc, num_kept_roots);
+    }
+    return delegate;
+}
+
 static void at_pos(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data, MVMint64 index, MVMRegister *value, MVMuint16 kind) {
     MVMP6opaqueREPRData *repr_data = (MVMP6opaqueREPRData *)st->REPR_data;
     MVMObject *del;
     if (repr_data->pos_del_slot == -1)
         die_no_pos_del(tc, st);
     data = MVM_p6opaque_real_data(tc, data);
-    del = get_obj_at_offset(data, repr_data->attribute_offsets[repr_data->pos_del_slot]);
+    del = get_delegate(tc, repr_data, root, data, repr_data->pos_del_slot, NULL, kind, NULL);
     REPR(del)->pos_funcs.at_pos(tc, STABLE(del), del, OBJECT_BODY(del), index, value, kind);
 }
 void MVM_P6opaque_at_pos(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data, MVMint64 index, MVMRegister *value, MVMuint16 kind) {
@@ -1871,7 +1917,7 @@ static void bind_pos(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void 
     if (repr_data->pos_del_slot == -1)
         die_no_pos_del(tc, st);
     data = MVM_p6opaque_real_data(tc, data);
-    del = get_obj_at_offset(data, repr_data->attribute_offsets[repr_data->pos_del_slot]);
+    del = get_delegate(tc, repr_data, root, data, repr_data->pos_del_slot, &value, kind, NULL);
     REPR(del)->pos_funcs.bind_pos(tc, STABLE(del), del, OBJECT_BODY(del), index, value, kind);
 }
 
@@ -1881,7 +1927,7 @@ static void set_elems(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void
     if (repr_data->pos_del_slot == -1)
         die_no_pos_del(tc, st);
     data = MVM_p6opaque_real_data(tc, data);
-    del = get_obj_at_offset(data, repr_data->attribute_offsets[repr_data->pos_del_slot]);
+    del = get_delegate(tc, repr_data, root, data, repr_data->pos_del_slot, NULL, 0, NULL);
     REPR(del)->pos_funcs.set_elems(tc, STABLE(del), del, OBJECT_BODY(del), count);
 }
 
@@ -1891,7 +1937,7 @@ static void push(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *dat
     if (repr_data->pos_del_slot == -1)
         die_no_pos_del(tc, st);
     data = MVM_p6opaque_real_data(tc, data);
-    del = get_obj_at_offset(data, repr_data->attribute_offsets[repr_data->pos_del_slot]);
+    del = get_delegate(tc, repr_data, root, data, repr_data->pos_del_slot, &value, kind, NULL);
     REPR(del)->pos_funcs.push(tc, STABLE(del), del, OBJECT_BODY(del), value, kind);
 }
 
@@ -1901,7 +1947,7 @@ static void pop(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data
     if (repr_data->pos_del_slot == -1)
         die_no_pos_del(tc, st);
     data = MVM_p6opaque_real_data(tc, data);
-    del = get_obj_at_offset(data, repr_data->attribute_offsets[repr_data->pos_del_slot]);
+    del = get_delegate(tc, repr_data, root, data, repr_data->pos_del_slot, NULL, kind, NULL);
     REPR(del)->pos_funcs.pop(tc, STABLE(del), del, OBJECT_BODY(del), value, kind);
 }
 
@@ -1911,7 +1957,7 @@ static void unshift(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *
     if (repr_data->pos_del_slot == -1)
         die_no_pos_del(tc, st);
     data = MVM_p6opaque_real_data(tc, data);
-    del = get_obj_at_offset(data, repr_data->attribute_offsets[repr_data->pos_del_slot]);
+    del = get_delegate(tc, repr_data, root, data, repr_data->pos_del_slot, &value, kind, NULL);
     REPR(del)->pos_funcs.unshift(tc, STABLE(del), del, OBJECT_BODY(del), value, kind);
 }
 
@@ -1921,7 +1967,7 @@ static void shift(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *da
     if (repr_data->pos_del_slot == -1)
         die_no_pos_del(tc, st);
     data = MVM_p6opaque_real_data(tc, data);
-    del = get_obj_at_offset(data, repr_data->attribute_offsets[repr_data->pos_del_slot]);
+    del = get_delegate(tc, repr_data, root, data, repr_data->pos_del_slot, NULL, kind, NULL);
     REPR(del)->pos_funcs.shift(tc, STABLE(del), del, OBJECT_BODY(del), value, kind);
 }
 
@@ -1942,7 +1988,7 @@ static void osplice(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *
     if (repr_data->pos_del_slot == -1)
         die_no_pos_del(tc, st);
     data = MVM_p6opaque_real_data(tc, data);
-    del = get_obj_at_offset(data, repr_data->attribute_offsets[repr_data->pos_del_slot]);
+    del = get_delegate(tc, repr_data, root, data, repr_data->pos_del_slot, NULL, 0, &target_array);
     REPR(del)->pos_funcs.splice(tc, STABLE(del), del, OBJECT_BODY(del), target_array, offset, elems);
 }
 
@@ -1956,7 +2002,7 @@ static void at_key(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *d
     if (repr_data->ass_del_slot == -1)
         die_no_ass_del(tc, st);
     data = MVM_p6opaque_real_data(tc, data);
-    del = get_obj_at_offset(data, repr_data->attribute_offsets[repr_data->ass_del_slot]);
+    del = get_delegate(tc, repr_data, root, data, repr_data->ass_del_slot, NULL, kind, &key);
     REPR(del)->ass_funcs.at_key(tc, STABLE(del), del, OBJECT_BODY(del), key, result, kind);
 }
 
@@ -1966,7 +2012,7 @@ static void bind_key(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void 
     if (repr_data->ass_del_slot == -1)
         die_no_ass_del(tc, st);
     data = MVM_p6opaque_real_data(tc, data);
-    del = get_obj_at_offset(data, repr_data->attribute_offsets[repr_data->ass_del_slot]);
+    del = get_delegate(tc, repr_data, root, data, repr_data->ass_del_slot, &value, kind, &key);
     REPR(del)->ass_funcs.bind_key(tc, STABLE(del), del, OBJECT_BODY(del), key, value, kind);
 }
 
@@ -1976,7 +2022,7 @@ static MVMint64 exists_key(MVMThreadContext *tc, MVMSTable *st, MVMObject *root,
     if (repr_data->ass_del_slot == -1)
         die_no_ass_del(tc, st);
     data = MVM_p6opaque_real_data(tc, data);
-    del = get_obj_at_offset(data, repr_data->attribute_offsets[repr_data->ass_del_slot]);
+    del = get_delegate(tc, repr_data, root, data, repr_data->ass_del_slot, NULL, 0, &key);
     return REPR(del)->ass_funcs.exists_key(tc, STABLE(del), del, OBJECT_BODY(del), key);
 }
 
@@ -1986,7 +2032,7 @@ static void delete_key(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, voi
     if (repr_data->ass_del_slot == -1)
         die_no_ass_del(tc, st);
     data = MVM_p6opaque_real_data(tc, data);
-    del = get_obj_at_offset(data, repr_data->attribute_offsets[repr_data->ass_del_slot]);
+    del = get_delegate(tc, repr_data, root, data, repr_data->ass_del_slot, NULL, 0, &key);
     REPR(del)->ass_funcs.delete_key(tc, STABLE(del), del, OBJECT_BODY(del), key);
 }
 
@@ -1994,11 +2040,11 @@ static MVMuint64 elems(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, voi
     MVMP6opaqueREPRData *repr_data = (MVMP6opaqueREPRData *)st->REPR_data;
     data = MVM_p6opaque_real_data(tc, data);
     if (repr_data->pos_del_slot >= 0) {
-        MVMObject *del = get_obj_at_offset(data, repr_data->attribute_offsets[repr_data->pos_del_slot]);
+        MVMObject *del = get_delegate(tc, repr_data, root, data, repr_data->pos_del_slot, NULL, 0, NULL);
         return REPR(del)->elems(tc, STABLE(del), del, OBJECT_BODY(del));
     }
     else if (repr_data->ass_del_slot >= 0) {
-        MVMObject *del = get_obj_at_offset(data, repr_data->attribute_offsets[repr_data->ass_del_slot]);
+        MVMObject *del = get_delegate(tc, repr_data, root, data, repr_data->ass_del_slot, NULL, 0, NULL);
         return REPR(del)->elems(tc, STABLE(del), del, OBJECT_BODY(del));
     }
     else {

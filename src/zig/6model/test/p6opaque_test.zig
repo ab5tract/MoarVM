@@ -1619,6 +1619,78 @@ test "an atomic object operation on a flattened attribute is refused" {
     try given.expectHas("atomic reference given\n");
 }
 
+// ---- delegates ---------------------------------------------------------------------
+
+/// What a child does through P6opaque's delegate functions.
+const DelegateOperation = enum { push, elems, at_key };
+
+/// In a child: a type of one class whose one attribute `$!delegate` is
+/// its positional delegate (its associative one for `at_key`), with an
+/// empty list of the VM's as its auto-vivification value when `auto_viv`,
+/// and an object of it whose delegate was never bound; `operation` on the
+/// object. Prints what it gave, and the delegate's elements after a push.
+fn delegateOperationInChild(tc: *c.MVMThreadContext, operation: DelegateOperation, auto_viv: bool) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const types = Types.make(tc);
+    const boot_types = &tc.instance.*.boot_types;
+    const key = newOpaqueType(tc, "Key");
+    const composed_type = newOpaqueType(tc, "Composed");
+    const delegate: Attribute = .{
+        .name = "$!delegate",
+        .positional_delegate = operation != .at_key,
+        .associative_delegate = operation == .at_key,
+        .auto_viv = auto_viv,
+    };
+    c.MVM_repr_compose(tc, composed_type, composeProtocol(tc, &types, &.{.{ .key = key, .attributes = &.{delegate} }}));
+    const object: *Object = c.MVM_repr_alloc_init(tc, composed_type);
+    const st: *c.MVMSTable = object.st;
+    switch (operation) {
+        .push => {
+            st.REPR.*.pos_funcs.push.?(tc, st, object, bodyOf(object), .{ .o = c.MVM_repr_box_int(tc, boot_types.BOOTInt, 1) }, c.MVM_reg_obj);
+            var bound: c.MVMRegister = undefined;
+            st.REPR.*.attr_funcs.get_attribute.?(tc, st, object, bodyOf(object), key, vmString(tc, "$!delegate"), c.MVM_NO_HINT, &bound, c.MVM_reg_obj);
+            childPrint("pushed; the delegate bound has {d} elements; elems {d}\n", .{ c.MVM_repr_elems(tc, bound.o), st.REPR.*.elems.?(tc, st, object, bodyOf(object)) });
+        },
+        .elems => childPrint("elems {d}\n", .{st.REPR.*.elems.?(tc, st, object, bodyOf(object))}),
+        .at_key => {
+            var result: c.MVMRegister = undefined;
+            st.REPR.*.ass_funcs.at_key.?(tc, st, object, bodyOf(object), @ptrCast(vmString(tc, "key")), &result, c.MVM_reg_obj);
+            childPrint("at_key gave {s}\n", .{if (result.o == null or result.o == tc.instance.*.VMNull) "null" else "an object"});
+        },
+    }
+}
+
+test "a delegate that was never bound is auto-vivified as get_attribute does" {
+    // OB203 (X3 of the P6opaque campaign; the author's ruling R15): the
+    // positional and associative delegate functions read the delegate's
+    // slot and called its REPR without a look, so a delegate that was never
+    // bound crashed every one of them, an `@!` attribute's too, whose
+    // auto-vivification value `get_attribute` would have cloned. They now
+    // auto-vivify the slot as `get_attribute` does: a clone of a concrete
+    // value is bound into it, and without a value the delegate is VMNull,
+    // whose REPR refuses the operation.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const Case = struct { operation: DelegateOperation, auto_viv: bool, message: ?[]const u8, printed: []const u8 = "" };
+    const cases = [_]Case{
+        .{ .operation = .push, .auto_viv = false, .message = "This representation (Null) does not support positional access (for type VMNull)" },
+        .{ .operation = .push, .auto_viv = true, .message = null, .printed = "pushed; the delegate bound has 1 elements; elems 1\n" },
+        .{ .operation = .elems, .auto_viv = false, .message = "This representation (Null) does not support elems (for type VMNull)" },
+        .{ .operation = .elems, .auto_viv = true, .message = null, .printed = "elems 0\n" },
+        .{ .operation = .at_key, .auto_viv = false, .message = "This representation (Null) does not support associative access (for type VMNull)" },
+    };
+    for (cases, 0..) |case, case_index| {
+        errdefer std.debug.print("case {d}\n", .{case_index});
+        const result = try childRun(delegateOperationInChild, .{ tc, case.operation, case.auto_viv });
+        if (case.message) |message| try result.expectThrew(message) else {
+            try result.expectReturned();
+            try result.expectHas(case.printed);
+        }
+    }
+}
+
 // ---- the storage spec --------------------------------------------------------------
 
 test "the storage spec says once that a type with an int and a uint box target boxes an int" {
