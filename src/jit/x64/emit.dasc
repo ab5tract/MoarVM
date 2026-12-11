@@ -2435,9 +2435,13 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
     case MVM_OP_sp_fastbox_i_ic:
     case MVM_OP_sp_fastbox_u_ic:
     case MVM_OP_sp_fastbox_bi:
-    case MVM_OP_sp_fastbox_bi_ic: {
+    case MVM_OP_sp_fastbox_bi_ic:
+    case MVM_OP_sp_fastbox_bu:
+    case MVM_OP_sp_fastbox_bu_ic: {
         MVMint32 use_cache = op == MVM_OP_sp_fastbox_i_ic || op == MVM_OP_sp_fastbox_u_ic ||
-            op == MVM_OP_sp_fastbox_bi_ic;
+            op == MVM_OP_sp_fastbox_bi_ic || op == MVM_OP_sp_fastbox_bu_ic;
+        MVMint32 is_unsigned = op == MVM_OP_sp_fastbox_u || op == MVM_OP_sp_fastbox_u_ic ||
+            op == MVM_OP_sp_fastbox_bu || op == MVM_OP_sp_fastbox_bu_ic;
         MVMint16 dst = ins->operands[0].reg.orig;
         MVMuint16 offset = ins->operands[3].lit_ui16;
         MVMint16 val = ins->operands[4].reg.orig;
@@ -2445,7 +2449,7 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
             MVMObject **cache = tc->instance->int_const_cache->cache[ins->operands[5].lit_i16];
             MVMint16 dst = ins->operands[0].reg.orig;
             | mov TMP1, WORK[val]
-            if (op == MVM_OP_sp_fastbox_u_ic) {
+            if (is_unsigned) {
                 /* Unsigned: 0 to 14 are cached, and a value of 2**63 or
                  * more is not the cached -1. */
                 | cmp TMP1, 14
@@ -2471,6 +2475,24 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
             op == MVM_OP_sp_fastbox_u || op == MVM_OP_sp_fastbox_u_ic) {
             /* Normal integer */
             | mov qword [RV+offset], TMP3;
+        }
+        else if (is_unsigned) {
+            /* Big integer from an unsigned value: up to 2**31 - 1 it is a
+             * smallint, above it (2**63 and more too) a function call
+             * creates a bigint. */
+            MVMuint16 val_offset = offset + 4;
+            | cmp TMP3, qword 2147483647LL
+            | ja >3
+            | mov dword [RV+offset], MVM_BIGINT_32_FLAG
+            | mov dword [RV+val_offset], TMP3d
+            | jmp >4
+            |3:
+            | mov ARG1, TC
+            | mov ARG2, RV
+            | add ARG2, offset
+            | mov ARG3, TMP3
+            | callp &MVM_p6bigint_store_uint64_as_mp_int;
+            |4:
         }
         else {
             /* Big integer; if it's in smallint range we poke it in directly,

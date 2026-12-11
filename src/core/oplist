@@ -1169,3 +1169,9 @@ ctw_check        .s r(obj) int16
 coverage_log     .s str int32 int32 int64
 
 breakpoint       .s int32 int32 :throwish :invokish
+
+# A box of a uint64 into a P6opaque whose one attribute, its uint box target,
+# is a P6bigint: as sp_fastbox_bi[_ic], with the value read as unsigned (a
+# value up to 2**31 - 1 is a small integer, a larger one an mp_int).
+sp_fastbox_bu    .s w(obj) uint16 sslot uint16 r(uint64) :pure
+sp_fastbox_bu_ic .s w(obj) uint16 sslot uint16 r(uint64) int16 :pure

@@ -2385,13 +2385,14 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
             if (embedded_st->REPR->ID == MVM_REPR_ID_P6bigint) {
                 MVMSpeshFacts *value_facts = MVM_spesh_get_facts(tc, g, ins->operands[1]);
 
-                /* Turn into a sp_fastbox_bi[_ic] instruction. */
+                /* Turn into a sp_fastbox_bu[_ic] instruction, which reads
+                 * the value as unsigned. */
                 MVMint32 int_cache_type_idx = MVM_intcache_type_index(tc, st->WHAT);
                 MVMSpeshFacts *tgt_facts = MVM_spesh_get_facts(tc, g, ins->operands[0]);
                 MVMSpeshOperand *orig_operands = ins->operands;
                 ins->info = MVM_op_get_op(int_cache_type_idx < 0
-                        ? MVM_OP_sp_fastbox_bi
-                        : MVM_OP_sp_fastbox_bi_ic);
+                        ? MVM_OP_sp_fastbox_bu
+                        : MVM_OP_sp_fastbox_bu_ic);
                 ins->operands = MVM_spesh_alloc(tc, g, 6 * sizeof(MVMSpeshOperand));
                 ins->operands[0] = orig_operands[0];
                 ins->operands[1].lit_i16 = st->size;

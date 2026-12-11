@@ -15585,9 +15585,41 @@ static const MVMOpInfo MVM_op_infos[] = {
         0,
         { MVM_operand_int32, MVM_operand_int32 }
     },
+    {
+        MVM_OP_sp_fastbox_bu,
+        "sp_fastbox_bu",
+        5,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_spesh_slot, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_uint64 }
+    },
+    {
+        MVM_OP_sp_fastbox_bu_ic,
+        "sp_fastbox_bu_ic",
+        6,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        { MVM_operand_write_reg | MVM_operand_obj, MVM_operand_uint16, MVM_operand_spesh_slot, MVM_operand_uint16, MVM_operand_read_reg | MVM_operand_uint64, MVM_operand_int16 }
+    },
 };
 
-static const unsigned short MVM_op_counts = 974;
+static const unsigned short MVM_op_counts = 976;
 
 static const MVMuint16 last_op_allowed = 838;
 

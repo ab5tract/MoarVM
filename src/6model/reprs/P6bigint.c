@@ -100,6 +100,19 @@ void MVM_p6bigint_store_as_mp_int(MVMThreadContext *tc, MVMP6bigintBody *body, M
     body->u.bigint = i;
 }
 
+/* Stores an unsigned value into a body as an mp_int, whatever its size: for
+ * set_uint and sp_fastbox_bu[_ic], which keep a value of 32 bits signed
+ * as a small integer. */
+void MVM_p6bigint_store_uint64_as_mp_int(MVMThreadContext *tc, MVMP6bigintBody *body, MVMuint64 value) {
+    mp_err err;
+    mp_int *i = MVM_malloc(sizeof(mp_int));
+    if ((err = mp_init_u64(i, value)) != MP_OKAY) {
+        MVM_free(i);
+        MVM_exception_throw_adhoc(tc, "Error creating a big integer from a native integer (%"PRIu64"): %s", value, mp_error_to_string(err));
+    }
+    body->u.bigint = i;
+}
+
 static void set_int(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data, MVMint64 value) {
     MVMP6bigintBody *body = (MVMP6bigintBody *)data;
     if (MVM_IS_32BIT_INT(value)) {
@@ -128,13 +141,7 @@ static void set_uint(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void 
         body->u.smallint.value = (MVMint32)value;
     }
     else {
-        mp_err err;
-        mp_int *i = MVM_malloc(sizeof(mp_int));
-        if ((err = mp_init_u64(i, value)) != MP_OKAY) {
-            MVM_free(i);
-            MVM_exception_throw_adhoc(tc, "Error creating a big integer from a native integer (%"PRIu64"): %s", value, mp_error_to_string(err));
-        }
-        body->u.bigint = i;
+        MVM_p6bigint_store_uint64_as_mp_int(tc, body, value);
     }
 }
 static MVMuint64 get_uint(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data) {

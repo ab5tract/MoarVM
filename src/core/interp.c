@@ -6374,6 +6374,21 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                 cur_op += 10;
                 goto NEXT;
             }
+            OP(sp_fastbox_bu): {
+                MVMObject *obj = fastcreate(tc, cur_op);
+                MVMP6bigintBody *body = (MVMP6bigintBody *)((char *)obj + GET_UI16(cur_op, 6));
+                MVMuint64 value = GET_REG(cur_op, 8).u64;
+                if (value <= 2147483647ULL) {
+                    body->u.smallint.value = (MVMint32)value;
+                    body->u.smallint.flag = MVM_BIGINT_32_FLAG;
+                }
+                else {
+                    MVM_p6bigint_store_uint64_as_mp_int(tc, body, value);
+                }
+                GET_REG(cur_op, 0).o = obj;
+                cur_op += 10;
+                goto NEXT;
+            }
             OP(sp_fastbox_i_ic): {
                 MVMint64 value = GET_REG(cur_op, 8).i64;
                 if (value >= -1 && value < 15) {
@@ -6417,6 +6432,27 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                     }
                     else {
                         MVM_p6bigint_store_as_mp_int(tc, body, value);
+                    }
+                    GET_REG(cur_op, 0).o = obj;
+                }
+                cur_op += 12;
+                goto NEXT;
+            }
+            OP(sp_fastbox_bu_ic): {
+                MVMuint64 value = GET_REG(cur_op, 8).u64;
+                if (value < 15) {
+                    MVMint16 slot = GET_UI16(cur_op, 10);
+                    GET_REG(cur_op, 0).o = tc->instance->int_const_cache->cache[slot][value + 1];
+                }
+                else {
+                    MVMObject *obj = fastcreate(tc, cur_op);
+                    MVMP6bigintBody *body = (MVMP6bigintBody *)((char *)obj + GET_UI16(cur_op, 6));
+                    if (value <= 2147483647ULL) {
+                        body->u.smallint.value = (MVMint32)value;
+                        body->u.smallint.flag = MVM_BIGINT_32_FLAG;
+                    }
+                    else {
+                        MVM_p6bigint_store_uint64_as_mp_int(tc, body, value);
                     }
                     GET_REG(cur_op, 0).o = obj;
                 }
