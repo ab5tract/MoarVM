@@ -536,7 +536,9 @@ static AO_t * attribute_as_atomic(MVMThreadContext *tc, MVMSTable *st, void *dat
             MVM_exception_throw_adhoc(tc,
                 "Can only do an atomic integer operation on an atomicint attribute");
         }
-        else if (kind == MVM_reg_obj) {
+        else if (kind == MVM_reg_obj && !repr_data->flattened_stables[slot]) {
+            /* An object operation stores a pointer: only into a reference
+             * attribute, not over a flattened one's bytes. */
             return (AO_t *)((char *)data + repr_data->attribute_offsets[slot]);
         }
         else {

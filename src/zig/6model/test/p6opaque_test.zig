@@ -1580,6 +1580,45 @@ test "a refusal that needs the tables frees what the row was read into" {
     }
 }
 
+// ---- atomic references to attributes ----------------------------------------------
+
+/// In a child: a type `Composed` of one class with `attributes`, an object
+/// of it, and `attribute_as_atomic` of the attribute `name` for `kind`.
+/// Prints `atomic reference given` when it returns.
+fn atomicReferenceInChild(tc: *c.MVMThreadContext, attributes: []const Attribute, name: [*:0]const u8, kind: u16) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const types = Types.make(tc);
+    const key = newOpaqueType(tc, "Key");
+    const composed_type = newOpaqueType(tc, "Composed");
+    c.MVM_repr_compose(tc, composed_type, composeProtocol(tc, &types, &.{.{ .key = key, .attributes = attributes }}));
+    const object: *Object = c.MVM_repr_alloc_init(tc, composed_type);
+    const st: *c.MVMSTable = object.st;
+    _ = st.REPR.*.attr_funcs.attribute_as_atomic.?(tc, st, bodyOf(object), key, vmString(tc, name), kind);
+    childPrint("atomic reference given\n", .{});
+}
+
+test "an atomic object operation on a flattened attribute is refused" {
+    // OB202 (X2 of the P6opaque campaign): `attribute_as_atomic` gave an
+    // object operation (`atomicbindattr`, `casattr`) the address of any
+    // attribute, a flattened one too, which then had an 8-byte object
+    // pointer stored over its neighbours or into a native string's slot.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const two_bytes: []const Attribute = &.{ .{ .name = "$!a", .kind = .int8 }, .{ .name = "$!b", .kind = .int8 } };
+    const refused = try childRun(atomicReferenceInChild, .{ tc, two_bytes, "$!a", c.MVM_reg_obj });
+    try refused.expectThrew("Can only perform atomic operations on object or atomicint attributes");
+    const native_string: []const Attribute = &.{.{ .name = "$!s", .kind = .str }};
+    const refused_string = try childRun(atomicReferenceInChild, .{ tc, native_string, "$!s", c.MVM_reg_obj });
+    try refused_string.expectThrew("Can only perform atomic operations on object or atomicint attributes");
+    // A reference attribute is given its slot.
+    const reference: []const Attribute = &.{.{ .name = "$!o" }};
+    const given = try childRun(atomicReferenceInChild, .{ tc, reference, "$!o", c.MVM_reg_obj });
+    try given.expectReturned();
+    try given.expectHas("atomic reference given\n");
+}
+
 // ---- the storage spec --------------------------------------------------------------
 
 test "the storage spec says once that a type with an int and a uint box target boxes an int" {
