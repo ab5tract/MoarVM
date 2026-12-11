@@ -1379,7 +1379,13 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
             MVM_exception_throw_adhoc(tc,
                 "Serialization error: P6opaque's number of attributes of a class out of range (%"PRId64").", class_num_attributes);
         for (name_index = 0; name_index < class_num_attributes; name_index++) {
-            MVM_serialization_read_str(tc, reader); /* name */
+            /* A lookup compares every name it passes with the one it looks
+             * for, and a null name throws there, the specialiser's lookup on
+             * its own thread too. */
+            if (!MVM_serialization_read_str(tc, reader))
+                MVM_exception_throw_adhoc(tc,
+                    "Serialization error: P6opaque's name %"PRId64" of class %"PRId64" of the name map is null.",
+                    name_index, row_index);
             read_slot_number(tc, reader, "attribute name", 0, row_num_attributes);
         }
     }

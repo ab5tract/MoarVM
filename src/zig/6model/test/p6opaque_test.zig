@@ -835,8 +835,9 @@ const RowAttribute = struct {
     auto_viv: ?*Object = null,
 };
 
-/// One name of a class of a hand-written row.
-const RowName = struct { name: [*:0]const u8 = "$!attribute", slot: i64 };
+/// One name of a class of a hand-written row; a null name is written as
+/// string 0 of the heap, the null string.
+const RowName = struct { name: ?[*:0]const u8 = "$!attribute", slot: i64 };
 
 /// One class of a hand-written row's name map.
 const RowClass = struct {
@@ -906,9 +907,13 @@ fn writeRow(tc: *c.MVMThreadContext, row_writer: *RowWriter, row: ReprDataRow) v
         c.MVM_serialization_write_ref(tc, writer, class.key);
         c.MVM_serialization_write_int(tc, writer, class.written_name_count orelse @as(i64, @intCast(class.names.len)));
         for (class.names) |row_name| {
-            const name = vmString(tc, row_name.name);
-            row_writer.noteString(tc, name);
-            c.MVM_serialization_write_str(tc, writer, name);
+            if (row_name.name) |name_text| {
+                const name = vmString(tc, name_text);
+                row_writer.noteString(tc, name);
+                c.MVM_serialization_write_str(tc, writer, name);
+            } else {
+                c.MVM_serialization_write_str(tc, writer, null);
+            }
             c.MVM_serialization_write_int(tc, writer, row_name.slot);
         }
     }
@@ -1503,6 +1508,28 @@ test "the reader refuses a class key that is null" {
     const row: ReprDataRow = .{ .attributes = referenceAttributes(3), .classes = classes_with_null_key };
     const result = try childRun(readRowInChild, .{ tc, row, .repr_data, 56 });
     try result.expectThrew("Serialization error: P6opaque's class 1 of the name map has no class key.");
+    try result.expectHas("state: no REPR data\n");
+    if (liveAllocatedBytes() != null) try result.expectHas("blocks left: about 0 KiB");
+}
+
+test "the reader refuses an attribute name that is null" {
+    // OB80: the reader stored a null attribute name (string 0 of the heap),
+    // and every lookup that reached it threw "requires a concrete string",
+    // so the names behind it in the class could not be found; the
+    // specialiser's lookup threw on its own thread. The first pass now
+    // refuses the row.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const class_with_null_name: []const RowClass = &.{
+        .{ .key = newOpaqueType(tc, "KeyA"), .names = &.{ .{ .name = "$!a", .slot = 0 }, .{ .name = null, .slot = 1 } } },
+    };
+    const row: ReprDataRow = .{ .attributes = referenceAttributes(2), .classes = class_with_null_name };
+    const result = try childRun(readRowInChild, .{ tc, row, .repr_data, 48 });
+    try result.expectThrew("Serialization error: P6opaque's name 1 of class 0 of the name map is null.");
     try result.expectHas("state: no REPR data\n");
     if (liveAllocatedBytes() != null) try result.expectHas("blocks left: about 0 KiB");
 }
