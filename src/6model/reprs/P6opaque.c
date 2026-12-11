@@ -3017,14 +3017,21 @@ static void dump_p6opaque(MVMThreadContext *tc, MVMObject *obj, int nested) {
                             else if (value != NULL && REPR(value)->ID == MVM_REPR_ID_MVMCode) {
                                 MVMCode *code = (MVMCode*)value;
                                 MVMStaticFrame *sf = code->body.sf;
+                                /* The encoded names are the caller's to free. */
+                                char *code_name   = code->body.name ? MVM_string_utf8_maybe_encode_C_string(tc, code->body.name) : NULL;
+                                char *frame_name  = sf->body.name   ? MVM_string_utf8_maybe_encode_C_string(tc, sf->body.name)   : NULL;
+                                char *frame_cuuid = sf->body.cuuid  ? MVM_string_utf8_maybe_encode_C_string(tc, sf->body.cuuid)  : NULL;
                                 fprintf(
                                     stderr,
                                     "=%p %s (%s/cuuid %s)",
                                     code,
-                                    code->body.name ? MVM_string_utf8_maybe_encode_C_string(tc, code->body.name) : "<null>",
-                                    sf->body.name   ? MVM_string_utf8_maybe_encode_C_string(tc, sf->body.name)   : "<null>",
-                                    sf->body.cuuid  ? MVM_string_utf8_maybe_encode_C_string(tc, sf->body.cuuid)  : "<null>"
+                                    code_name   ? code_name   : "<null>",
+                                    frame_name  ? frame_name  : "<null>",
+                                    frame_cuuid ? frame_cuuid : "<null>"
                                 );
+                                MVM_free(code_name);
+                                MVM_free(frame_name);
+                                MVM_free(frame_cuuid);
                             }
                             else if (value != NULL) {
                                 fprintf(stderr, "=%s (%s) %p", value->st->REPR->name, value->st->debug_name, value);
