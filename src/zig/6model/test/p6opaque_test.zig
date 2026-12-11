@@ -1481,6 +1481,32 @@ test "a refusal that needs the tables frees what the row was read into" {
     }
 }
 
+// ---- the name map of a row ---------------------------------------------------------
+
+test "the reader refuses a class key that is null" {
+    // OB79 (traces llm/bench/cfix-open-bugs.md): the reader stored a null
+    // class key read from a row, and every walker of the name map stops at
+    // the first null key. The classes behind it were hidden from lookups,
+    // their names were not marked, and their blocks leaked when the REPR
+    // data was freed. The first pass now refuses the row.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const classes_with_null_key: []const RowClass = &.{
+        .{ .key = newOpaqueType(tc, "KeyA"), .names = &.{.{ .name = "$!a", .slot = 0 }} },
+        .{ .key = null, .names = &.{.{ .name = "$!b", .slot = 1 }} },
+        .{ .key = newOpaqueType(tc, "KeyC"), .names = &.{.{ .name = "$!c", .slot = 2 }} },
+    };
+    const row: ReprDataRow = .{ .attributes = referenceAttributes(3), .classes = classes_with_null_key };
+    const result = try childRun(readRowInChild, .{ tc, row, .repr_data, 56 });
+    try result.expectThrew("Serialization error: P6opaque's class 1 of the name map has no class key.");
+    try result.expectHas("state: no REPR data\n");
+    if (liveAllocatedBytes() != null) try result.expectHas("blocks left: about 0 KiB");
+}
+
 /// The flattened type of the row a child reads, whose mark its exit
 /// report prints.
 var watched_flattened_st: ?*c.MVMSTable = null;

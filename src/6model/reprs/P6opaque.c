@@ -1366,7 +1366,13 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
             "Serialization error: P6opaque's number of classes out of range (%"PRId64").", row_num_classes);
     for (row_index = 0; row_index < row_num_classes; row_index++) {
         MVMint64 class_num_attributes, name_index;
-        MVM_serialization_read_ref(tc, reader); /* class_key */
+        /* The name map ends at the first class without a key, for every
+         * function that walks it: a null key in the row would hide the
+         * classes after it, and leave their names unmarked and their blocks
+         * unfreed. */
+        if (!MVM_serialization_read_ref(tc, reader))
+            MVM_exception_throw_adhoc(tc,
+                "Serialization error: P6opaque's class %"PRId64" of the name map has no class key.", row_index);
         /* A class has no more attributes than the type. */
         class_num_attributes = MVM_serialization_read_int(tc, reader);
         if (class_num_attributes < 0 || class_num_attributes > row_num_attributes)
