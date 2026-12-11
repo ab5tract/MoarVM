@@ -83,7 +83,7 @@ fn reportLiveBytesGrowth() void {
 
 /// What an attribute of a hand-made class holds: a reference, or a value of
 /// a type that P6opaque flattens into the object.
-const Kind = enum { object, int8, int64, num64, str, bigint, native_call };
+const Kind = enum { object, int8, int64, num64, str, bigint, native_call, uint64 };
 
 /// The types of the flattened kinds. One set per test, so that two classes
 /// of a test flatten the same STables. They are types of the test's own
@@ -138,6 +138,7 @@ const Types = struct {
             .str => types.str,
             .bigint => types.bigint,
             .native_call => types.native_call,
+            .uint64 => types.uint64,
         };
     }
 };
@@ -1576,6 +1577,39 @@ test "a refusal that needs the tables frees what the row was read into" {
         try result.expectThrew(case.message);
         try result.expectHas("state: no REPR data\n");
         try result.expectHas("blocks left: about 0 KiB");
+    }
+}
+
+// ---- the storage spec --------------------------------------------------------------
+
+test "the storage spec says once that a type with an int and a uint box target boxes an int" {
+    // OB201 (X1 of the P6opaque campaign): mk_storage_spec added
+    // CAN_BOX_INT for the int box slot and again for the uint one. can_box
+    // is a set of bits (INT 1, NUM 2, STR 4), so a type with both read as
+    // one that boxes a num and not an int, and with a num box target too
+    // as one that boxes a str.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const types = Types.make(tc);
+    const int_target: Attribute = .{ .name = "$!int", .kind = .int64, .box_target = true };
+    const uint_target: Attribute = .{ .name = "$!uint", .kind = .uint64, .box_target = true };
+    const num_target: Attribute = .{ .name = "$!num", .kind = .num64, .box_target = true };
+    const Case = struct { attributes: []const Attribute, can_box: u16 };
+    const cases = [_]Case{
+        .{ .attributes = &.{int_target}, .can_box = c.MVM_STORAGE_SPEC_CAN_BOX_INT },
+        .{ .attributes = &.{uint_target}, .can_box = c.MVM_STORAGE_SPEC_CAN_BOX_INT },
+        .{ .attributes = &.{ int_target, uint_target }, .can_box = c.MVM_STORAGE_SPEC_CAN_BOX_INT },
+        .{ .attributes = &.{ int_target, uint_target, num_target }, .can_box = c.MVM_STORAGE_SPEC_CAN_BOX_INT | c.MVM_STORAGE_SPEC_CAN_BOX_NUM },
+    };
+    for (cases, 0..) |case, case_index| {
+        errdefer std.debug.print("case {d}\n", .{case_index});
+        const composed_type = newOpaqueType(tc, "Composed");
+        c.MVM_repr_compose(tc, composed_type, composeProtocol(tc, &types, &.{.{ .key = newOpaqueType(tc, "Key"), .attributes = case.attributes }}));
+        try expectEqual(case.can_box, reprDataOf(composed_type.st).?.storage_spec.can_box);
     }
 }
 

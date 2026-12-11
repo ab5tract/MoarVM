@@ -718,14 +718,16 @@ static void mk_storage_spec(MVMThreadContext *tc, MVMP6opaqueREPRData * repr_dat
     spec->boxed_primitive = MVM_STORAGE_SPEC_BP_NONE;
     spec->can_box         = 0;
 
+    /* can_box is a set of bits: an int and a uint box target both say
+     * "boxes an int", once. */
     if (repr_data->unbox_int_slot >= 0)
-        spec->can_box += MVM_STORAGE_SPEC_CAN_BOX_INT;
+        spec->can_box |= MVM_STORAGE_SPEC_CAN_BOX_INT;
     if (repr_data->unbox_uint_slot >= 0)
-        spec->can_box += MVM_STORAGE_SPEC_CAN_BOX_INT;
+        spec->can_box |= MVM_STORAGE_SPEC_CAN_BOX_INT;
     if (repr_data->unbox_num_slot >= 0)
-        spec->can_box += MVM_STORAGE_SPEC_CAN_BOX_NUM;
+        spec->can_box |= MVM_STORAGE_SPEC_CAN_BOX_NUM;
     if (repr_data->unbox_str_slot >= 0)
-        spec->can_box += MVM_STORAGE_SPEC_CAN_BOX_STR;
+        spec->can_box |= MVM_STORAGE_SPEC_CAN_BOX_STR;
 }
 
 /* Compose the representation. */
