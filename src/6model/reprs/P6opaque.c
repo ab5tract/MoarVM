@@ -2477,7 +2477,9 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
         if (repr_data->num_attributes == 1 && repr_data->unbox_num_slot >= 0 &&
                 !(st->mode_flags & MVM_FINALIZE_TYPE)) {
             MVMSTable *embedded_st = repr_data->flattened_stables[repr_data->unbox_num_slot];
-            if (embedded_st->REPR->ID == MVM_REPR_ID_P6num) {
+            /* sp_bind_n stores 64 bits: a num32 box target is left to box_n. */
+            if (embedded_st->REPR->ID == MVM_REPR_ID_P6num
+                    && embedded_st->REPR->get_storage_spec(tc, embedded_st)->bits == 64) {
                 /* Prepend a fastcreate instruction. */
                 MVMSpeshIns *fastcreate = MVM_spesh_alloc(tc, g, sizeof(MVMSpeshIns));
                 MVMSpeshFacts *tgt_facts = MVM_spesh_get_facts(tc, g, ins->operands[0]);
@@ -2688,7 +2690,11 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
                     target_facts->flags |= MVM_SPESH_FACT_KNOWN_VALUE;
                     target_facts->value.n = result;
                 }
-                else if (facts->flags & MVM_SPESH_FACT_CONCRETE) {
+                else if ((facts->flags & MVM_SPESH_FACT_CONCRETE)
+                        && embedded_st->REPR->get_storage_spec(tc, embedded_st)->bits == 64) {
+                    /* sp_p6oget_n reads 64 bits: a num32 box target is left
+                     * to the unbox (a known value is folded above through
+                     * MVM_repr_get_num, which reads it at its width). */
                     MVMSpeshOperand *orig_operands = ins->operands;
                     MVM_spesh_graph_add_comment(tc, g, ins, "%s a %s",
                         ins->info->name, MVM_6model_get_stable_debug_name(tc, st));
