@@ -1507,7 +1507,10 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
     /* The checks that need the tables. A box slot is the slot of a flattened
      * attribute, and a delegate slot the slot of one that is not: the
      * functions that use them read the attribute as the one or the other
-     * without asking. */
+     * without asking. A box slot holds what compose makes the box target of
+     * that kind: an attribute whose type's storage spec boxes the primitive
+     * of the kind (a P6bigint boxes BP_INT), which the box functions and the
+     * specialiser's box arms read as that primitive. */
     if (refused_unbox_slot >= 0) {
         free_repr_data(repr_data);
         MVM_exception_throw_adhoc(tc,
@@ -1518,15 +1521,30 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
         const MVMint16 box_slots[4] = { repr_data->unbox_int_slot, repr_data->unbox_uint_slot,
                                         repr_data->unbox_num_slot, repr_data->unbox_str_slot };
         const char * const box_slot_kinds[4] = { "int box", "uint box", "num box", "str box" };
+        const MVMuint8 box_slot_primitives[4] = { MVM_STORAGE_SPEC_BP_INT, MVM_STORAGE_SPEC_BP_UINT64,
+                                                  MVM_STORAGE_SPEC_BP_NUM, MVM_STORAGE_SPEC_BP_STR };
         const MVMint16 delegate_slots[2] = { repr_data->pos_del_slot, repr_data->ass_del_slot };
         const char * const delegate_slot_kinds[2] = { "positional delegate", "associative delegate" };
         MVMuint32 kind_index;
         for (kind_index = 0; kind_index < 4; kind_index++) {
-            if (box_slots[kind_index] >= 0 && !repr_data->flattened_stables[box_slots[kind_index]]) {
+            MVMSTable *box_st;
+            if (box_slots[kind_index] < 0)
+                continue;
+            box_st = repr_data->flattened_stables[box_slots[kind_index]];
+            if (!box_st) {
                 free_repr_data(repr_data);
                 MVM_exception_throw_adhoc(tc,
                     "Serialization error: P6opaque's %s slot %d is not a flattened attribute.",
                     box_slot_kinds[kind_index], box_slots[kind_index]);
+            }
+            /* The first pass asked the same storage spec, which did not
+             * throw. */
+            if (box_st->REPR->get_storage_spec(tc, box_st)->boxed_primitive != box_slot_primitives[kind_index]) {
+                const char *box_repr_name = box_st->REPR->name;
+                free_repr_data(repr_data);
+                MVM_exception_throw_adhoc(tc,
+                    "Serialization error: P6opaque's %s slot %d is an attribute of REPR %s, which compose would not make the %s target.",
+                    box_slot_kinds[kind_index], box_slots[kind_index], box_repr_name, box_slot_kinds[kind_index]);
             }
         }
         for (kind_index = 0; kind_index < 2; kind_index++) {

@@ -97,6 +97,8 @@ const Types = struct {
     str: *Object,
     bigint: *Object,
     native_call: *Object,
+    /// An unsigned P6int of 64 bits, whose storage spec boxes a uint.
+    uint64: *Object,
 
     fn make(tc: *c.MVMThreadContext) Types {
         const str_consts = &tc.instance.*.str_consts;
@@ -107,6 +109,13 @@ const Types = struct {
         const info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
         c.MVM_repr_bind_key_o(tc, info, str_consts.integer, integer_info);
         c.MVM_repr_compose(tc, int8, info);
+        const uint64: *Object = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int).*.type_object_for.?(tc, null);
+        const unsigned_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+        c.MVM_repr_bind_key_o(tc, unsigned_info, str_consts.bits, c.MVM_repr_box_int(tc, boot_types.BOOTInt, 64));
+        c.MVM_repr_bind_key_o(tc, unsigned_info, str_consts.unsigned_str, c.MVM_repr_box_int(tc, boot_types.BOOTInt, 1));
+        const uint64_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+        c.MVM_repr_bind_key_o(tc, uint64_info, str_consts.integer, unsigned_info);
+        c.MVM_repr_compose(tc, uint64, uint64_info);
         return .{
             .int8 = int8,
             .int64 = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int).*.type_object_for.?(tc, null),
@@ -114,6 +123,7 @@ const Types = struct {
             .str = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6str).*.type_object_for.?(tc, null),
             .bigint = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6bigint).*.type_object_for.?(tc, null),
             .native_call = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_MVMNativeCall).*.type_object_for.?(tc, null),
+            .uint64 = uint64,
         };
     }
 
@@ -1384,8 +1394,11 @@ test "the reader takes an unbox pair for what it names and checks every slot num
         // Nothing but filling: no list, as compose leaves a type without
         // box targets.
         .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{} }, .message = null, .printed = "unbox slots: no list\n" },
-        // The delegates and the box slots of a sound row.
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 1, .unbox_uint_slot = 1, .unbox_num_slot = 1, .unbox_str_slot = 2, .positional_delegate_slot = 0, .associative_delegate_slot = 0 }, .message = null, .printed = "state: 3 attributes, size 56\n" },
+        // The delegates and the box slots of a sound row. (The uint and num
+        // box slots of a sound row are those of "the reader refuses a box
+        // slot whose type does not box that kind": a signed integer is no
+        // uint and no num box target.)
+        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 1, .unbox_str_slot = 2, .positional_delegate_slot = 0, .associative_delegate_slot = 0 }, .message = null, .printed = "state: 3 attributes, size 56\n" },
 
         // An unbox pair's slot.
         .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = int_id, .slot = 3 }} }, .message = "Serialization error: P6opaque's unbox slot out of range (slot 3, 3 attributes)." },
@@ -1440,6 +1453,57 @@ test "the reader takes an unbox pair for what it names and checks every slot num
         if (case.message) |message| try result.expectThrew(message) else try result.expectReturned();
         try result.expectHas(case.printed);
         if (liveAllocatedBytes() != null and case.message != null) try result.expectHas("blocks left: about 0 KiB");
+    }
+}
+
+test "the reader refuses a box slot whose type does not box that kind" {
+    // OB205 (X5 of the P6opaque campaign): the reader asked of a box slot
+    // only that its attribute is flattened. compose makes an attribute the
+    // box target of the primitive its type's storage spec boxes: BP_INT
+    // the int slot (a P6bigint boxes BP_INT), BP_UINT64 the uint slot,
+    // BP_NUM the num slot, BP_STR the str slot. A crafted file put a
+    // P6bigint into the uint box slot, which reached the box_u arm of the
+    // specialiser (OB116), and an unsigned P6int into the int box slot.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const types = Types.make(tc);
+    const one_class: []const RowClass = &.{.{ .key = newOpaqueType(tc, "Key"), .names = &.{.{ .slot = 0 }} }};
+    const BoxSlot = enum { int, uint, num, str };
+    const Case = struct { flattened: *Object, box_slot: BoxSlot, message: ?[]const u8 };
+    const cases = [_]Case{
+        .{ .flattened = types.bigint, .box_slot = .uint, .message = "Serialization error: P6opaque's uint box slot 0 is an attribute of REPR P6bigint, which compose would not make the uint box target." },
+        .{ .flattened = types.uint64, .box_slot = .int, .message = "Serialization error: P6opaque's int box slot 0 is an attribute of REPR P6int, which compose would not make the int box target." },
+        .{ .flattened = types.str, .box_slot = .num, .message = "Serialization error: P6opaque's num box slot 0 is an attribute of REPR P6str, which compose would not make the num box target." },
+        .{ .flattened = types.int64, .box_slot = .uint, .message = "Serialization error: P6opaque's uint box slot 0 is an attribute of REPR P6int, which compose would not make the uint box target." },
+        // What compose makes.
+        .{ .flattened = types.int64, .box_slot = .int, .message = null },
+        .{ .flattened = types.bigint, .box_slot = .int, .message = null },
+        .{ .flattened = types.uint64, .box_slot = .uint, .message = null },
+        .{ .flattened = types.num64, .box_slot = .num, .message = null },
+        .{ .flattened = types.str, .box_slot = .str, .message = null },
+    };
+    for (cases, 0..) |case, case_index| {
+        errdefer std.debug.print("case {d}\n", .{case_index});
+        var row: ReprDataRow = .{ .attributes = &.{.{ .flattened = case.flattened }}, .classes = one_class };
+        switch (case.box_slot) {
+            .int => row.unbox_int_slot = 0,
+            .uint => row.unbox_uint_slot = 0,
+            .num => row.unbox_num_slot = 0,
+            .str => row.unbox_str_slot = 0,
+        }
+        const result = try childRun(readRowInChild, .{ tc, row, .repr_data, 40 });
+        if (case.message) |message| {
+            try result.expectThrew(message);
+            try result.expectHas("state: no REPR data\n");
+            if (liveAllocatedBytes() != null) try result.expectHas("blocks left: about 0 KiB");
+        } else {
+            try result.expectReturned();
+            try result.expectHas("state: 1 attributes, size 40\n");
+        }
     }
 }
 
