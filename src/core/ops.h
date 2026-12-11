@@ -977,6 +977,7 @@
 #define MVM_OP_breakpoint 973
 #define MVM_OP_sp_fastbox_bu 974
 #define MVM_OP_sp_fastbox_bu_ic 975
+#define MVM_OP_sp_p6oget_bu 976
 
 #define MVM_OP_EXT_BASE 1024
 #define MVM_OP_EXT_CU_LIMIT 1024

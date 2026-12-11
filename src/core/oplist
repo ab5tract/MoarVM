@@ -1175,3 +1175,9 @@ breakpoint       .s int32 int32 :throwish :invokish
 # value up to 2**31 - 1 is a small integer, a larger one an mp_int).
 sp_fastbox_bu    .s w(obj) uint16 sslot uint16 r(uint64) :pure
 sp_fastbox_bu_ic .s w(obj) uint16 sslot uint16 r(uint64) int16 :pure
+
+# An unbox_u or decont_u of a P6opaque whose uint box target is a P6bigint,
+# read at a fixed offset as sp_p6oget_bi does, with get_uint's semantics: a
+# small negative wraps, a big negative is refused, a big one of more than 64
+# bits too.
+sp_p6oget_bu     .s w(uint64) r(obj) uint16 :pure

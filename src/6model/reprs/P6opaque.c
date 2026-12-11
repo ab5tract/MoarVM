@@ -2554,14 +2554,18 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
             if (embedded_st->REPR->ID == MVM_REPR_ID_P6bigint) {
                 MVMSpeshFacts *facts = MVM_spesh_get_and_use_facts(tc, g, ins->operands[1]);
                 int have_value = 0;
+                int known_negative_big = 0;
                 MVMint64 value;
 
                 if ((facts->flags & MVM_SPESH_FACT_KNOWN_VALUE) && IS_CONCRETE(facts->value.o)) {
                     /* Effectively this is the call chain for
                      * MVM_repr_get_uint(tc, facts->value.o)
-                     * inlined all the way to P6bigint.c:mp_get_u64
+                     * inlined all the way to P6bigint.c:get_uint
                      * We have to do this because that will throw for an out of
                      * range integer, whereas we need to handle that case here.
+                     * As get_uint, a small negative value wraps (its register
+                     * holds the same bits) and a big negative one is refused:
+                     * the instruction is left as it is, to throw when it runs.
                      */
                     void * data = OBJECT_BODY(facts->value.o);
                     data = MVM_p6opaque_real_data(tc, data);
@@ -2570,7 +2574,10 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
                     if (MVM_BIGINT_IS_BIG(body)) {
                         mp_int *i = body->u.bigint;
                         const int bits = mp_count_bits(i);
-                        if (bits <= 64) {
+                        if (MP_NEG == i->sign) {
+                            known_negative_big = 1;
+                        }
+                        else if (bits <= 64) {
                             value = mp_get_mag_u64(i);
                             have_value = 1;
                         }
@@ -2581,7 +2588,10 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
                     }
                 }
 
-                if (have_value) {
+                if (known_negative_big) {
+                    /* Left to the interpreter's unbox, which refuses it. */
+                }
+                else if (have_value) {
                     MVMSpeshFacts *target_facts = MVM_spesh_get_and_use_facts(tc, g, ins->operands[0]);
                     MVM_spesh_graph_add_comment(tc, g, ins, "unboxed literal to value %ld", value);
                     ins->info = MVM_op_get_op(MVM_OP_const_i64);
@@ -2594,7 +2604,7 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
                     MVMSpeshOperand *orig_operands = ins->operands;
                     MVM_spesh_graph_add_comment(tc, g, ins, "%s a %s",
                         ins->info->name, MVM_6model_get_stable_debug_name(tc, st));
-                    ins->info = MVM_op_get_op(MVM_OP_sp_p6oget_bi);
+                    ins->info = MVM_op_get_op(MVM_OP_sp_p6oget_bu);
                     ins->operands = MVM_spesh_alloc(tc, g, 3 * sizeof(MVMSpeshOperand));
                     ins->operands[0] = orig_operands[0];
                     ins->operands[1] = orig_operands[1];

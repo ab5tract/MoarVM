@@ -770,6 +770,7 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
     case MVM_OP_sp_p6oget_n:
     case MVM_OP_sp_p6oget_s:
     case MVM_OP_sp_p6oget_bi:
+    case MVM_OP_sp_p6oget_bu:
     case MVM_OP_sp_p6oget_o:
     case MVM_OP_sp_p6ogetvc_o:
     case MVM_OP_sp_p6ogetvt_o:
@@ -863,6 +864,21 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
             | mov ARG1, TC;
             | mov ARG2, TMP2;
             | callp &MVM_p6bigint_get_int64;
+            | mov TMP3, RV;
+            | 6:
+        } else if (op == MVM_OP_sp_p6oget_bu) {
+            /* Big integer read as unsigned: a small negative wraps (the
+             * sign extension), an mp_int is read by a function call that
+             * refuses a negative value */
+            | mov TMP4d, BIGINTBODY:TMP2->u.smallint.flag;
+            | cmp TMP4d, dword MVM_BIGINT_32_FLAG;
+            | jne >5;
+            | movsxd TMP3, dword BIGINTBODY:TMP2->u.smallint.value;
+            | jmp >6;
+            | 5:
+            | mov ARG1, TC;
+            | mov ARG2, TMP2;
+            | callp &MVM_p6bigint_get_uint64;
             | mov TMP3, RV;
             | 6:
         } else if (op == MVM_OP_sp_p6oget_i32) {

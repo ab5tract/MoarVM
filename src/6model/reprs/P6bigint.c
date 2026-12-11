@@ -144,14 +144,19 @@ static void set_uint(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void 
         MVM_p6bigint_store_uint64_as_mp_int(tc, body, value);
     }
 }
+/* What get_uint answers for a body that holds an mp_int: a negative value
+ * is refused, another is read as unsigned (refused above 64 bits). For
+ * get_uint and sp_p6oget_bu. */
+MVMuint64 MVM_p6bigint_get_uint64(MVMThreadContext *tc, MVMP6bigintBody *body) {
+    mp_int *i = body->u.bigint;
+    if (MP_NEG == i->sign)
+        MVM_exception_throw_adhoc(tc, "Cannot unbox negative bigint into native unsigned integer");
+    return mp_get_uint64(tc, i);
+}
 static MVMuint64 get_uint(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data) {
     MVMP6bigintBody *body = (MVMP6bigintBody *)data;
     if (MVM_BIGINT_IS_BIG(body)) {
-        mp_int *i = body->u.bigint;
-        if (MP_NEG == i->sign)
-            MVM_exception_throw_adhoc(tc, "Cannot unbox negative bigint into native unsigned integer");
-        else
-            return mp_get_uint64(tc, i);
+        return MVM_p6bigint_get_uint64(tc, body);
     }
     else {
         return body->u.smallint.value;

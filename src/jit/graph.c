@@ -1740,6 +1740,7 @@ static MVMint32 consume_ins(MVMThreadContext *tc, MVMJitGraph *jg,
     case MVM_OP_sp_p6ogetvc_o:
     case MVM_OP_sp_p6ogetvt_o:
     case MVM_OP_sp_p6oget_bi:
+    case MVM_OP_sp_p6oget_bu:
     case MVM_OP_sp_p6oget_i32:
     case MVM_OP_sp_p6oget_u32:
     case MVM_OP_sp_getvc_o:

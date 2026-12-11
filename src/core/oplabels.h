@@ -977,7 +977,7 @@ static const void * const LABELS[] = {
     &&OP_breakpoint,
     &&OP_sp_fastbox_bu,
     &&OP_sp_fastbox_bu_ic,
-    NULL,
+    &&OP_sp_p6oget_bu,
     NULL,
     NULL,
     NULL,
