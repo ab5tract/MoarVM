@@ -90,6 +90,14 @@ static int tracing_enabled = 0;
 /* Various spesh ops incorporate a fastcreate, so they can decide to not do
  * the allocation and serve a result from a cache instead. This factors the
  * fastcreate logic out. */
+/* The big-integer body at offset (counted from the start of the object) of a
+ * P6opaque operand of sp_add_I, sp_sub_I, sp_mul_I and sp_bool_I, in the body
+ * the object holds now: the type of an object changed to a mixin type with
+ * more attributes has its body replaced, and the inline one is stale. */
+MVM_STATIC_INLINE MVMP6bigintBody * bigint_operand_body(MVMThreadContext *tc, MVMObject *operand, MVMuint16 offset) {
+    return (MVMP6bigintBody *)((char *)MVM_p6opaque_real_data(tc, OBJECT_BODY(operand)) + (offset - sizeof(MVMObject)));
+}
+
 static MVMObject * fastcreate(MVMThreadContext *tc, MVMuint8 *cur_op) {
     /* Assume we're in normal code, so doing a nursery allocation.
      * Also, that there is no initialize. */
@@ -6636,8 +6644,8 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
             }
             OP(sp_add_I): {
                 MVMuint16 offset = GET_UI16(cur_op, 10);
-                MVMP6bigintBody *ba = (MVMP6bigintBody *)((char *)GET_REG(cur_op, 6).o + offset);
-                MVMP6bigintBody *bb = (MVMP6bigintBody *)((char *)GET_REG(cur_op, 8).o + offset);
+                MVMP6bigintBody *ba = bigint_operand_body(tc, GET_REG(cur_op, 6).o, offset);
+                MVMP6bigintBody *bb = bigint_operand_body(tc, GET_REG(cur_op, 8).o, offset);
                 MVMP6bigintBody *bc;
                 MVMObject *result_obj = NULL;
                 if (ba->u.smallint.flag == MVM_BIGINT_32_FLAG && bb->u.smallint.flag == MVM_BIGINT_32_FLAG) {
@@ -6656,8 +6664,8 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                 }
                 if (!result_obj) {
                     result_obj = fastcreate(tc, cur_op);
-                    ba = (MVMP6bigintBody *)((char *)GET_REG(cur_op, 6).o + offset);
-                    bb = (MVMP6bigintBody *)((char *)GET_REG(cur_op, 8).o + offset);
+                    ba = bigint_operand_body(tc, GET_REG(cur_op, 6).o, offset);
+                    bb = bigint_operand_body(tc, GET_REG(cur_op, 8).o, offset);
                     bc = (MVMP6bigintBody *)((char *)result_obj + offset);
                     MVM_bigint_fallback_add(tc, ba, bb, bc);
                 }
@@ -6667,8 +6675,8 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
             }
             OP(sp_sub_I): {
                 MVMuint16 offset = GET_UI16(cur_op, 10);
-                MVMP6bigintBody *ba = (MVMP6bigintBody *)((char *)GET_REG(cur_op, 6).o + offset);
-                MVMP6bigintBody *bb = (MVMP6bigintBody *)((char *)GET_REG(cur_op, 8).o + offset);
+                MVMP6bigintBody *ba = bigint_operand_body(tc, GET_REG(cur_op, 6).o, offset);
+                MVMP6bigintBody *bb = bigint_operand_body(tc, GET_REG(cur_op, 8).o, offset);
                 MVMP6bigintBody *bc;
                 MVMObject *result_obj = NULL;
                 if (ba->u.smallint.flag == MVM_BIGINT_32_FLAG && bb->u.smallint.flag == MVM_BIGINT_32_FLAG) {
@@ -6687,8 +6695,8 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                 }
                 if (!result_obj) {
                     result_obj = fastcreate(tc, cur_op);
-                    ba = (MVMP6bigintBody *)((char *)GET_REG(cur_op, 6).o + offset);
-                    bb = (MVMP6bigintBody *)((char *)GET_REG(cur_op, 8).o + offset);
+                    ba = bigint_operand_body(tc, GET_REG(cur_op, 6).o, offset);
+                    bb = bigint_operand_body(tc, GET_REG(cur_op, 8).o, offset);
                     bc = (MVMP6bigintBody *)((char *)result_obj + offset);
                     MVM_bigint_fallback_sub(tc, ba, bb, bc);
                 }
@@ -6698,8 +6706,8 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
             }
             OP(sp_mul_I): {
                 MVMuint16 offset = GET_UI16(cur_op, 10);
-                MVMP6bigintBody *ba = (MVMP6bigintBody *)((char *)GET_REG(cur_op, 6).o + offset);
-                MVMP6bigintBody *bb = (MVMP6bigintBody *)((char *)GET_REG(cur_op, 8).o + offset);
+                MVMP6bigintBody *ba = bigint_operand_body(tc, GET_REG(cur_op, 6).o, offset);
+                MVMP6bigintBody *bb = bigint_operand_body(tc, GET_REG(cur_op, 8).o, offset);
                 MVMP6bigintBody *bc;
                 MVMObject *result_obj = NULL;
                 if (ba->u.smallint.flag == MVM_BIGINT_32_FLAG && bb->u.smallint.flag == MVM_BIGINT_32_FLAG) {
@@ -6718,8 +6726,8 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                 }
                 if (!result_obj) {
                     result_obj = fastcreate(tc, cur_op);
-                    ba = (MVMP6bigintBody *)((char *)GET_REG(cur_op, 6).o + offset);
-                    bb = (MVMP6bigintBody *)((char *)GET_REG(cur_op, 8).o + offset);
+                    ba = bigint_operand_body(tc, GET_REG(cur_op, 6).o, offset);
+                    bb = bigint_operand_body(tc, GET_REG(cur_op, 8).o, offset);
                     bc = (MVMP6bigintBody *)((char *)result_obj + offset);
                     MVM_bigint_fallback_mul(tc, ba, bb, bc);
                 }
@@ -6729,7 +6737,7 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
             }
             OP(sp_bool_I): {
                 MVMuint16 offset = GET_UI16(cur_op, 4);
-                MVMP6bigintBody *b = (MVMP6bigintBody *)((char *)GET_REG(cur_op, 2).o + offset);
+                MVMP6bigintBody *b = bigint_operand_body(tc, GET_REG(cur_op, 2).o, offset);
                 MVMint64 result = 0;
                 if (b->u.smallint.flag == MVM_BIGINT_32_FLAG) {
                     result = (MVMint64)b->u.smallint.value != 0;

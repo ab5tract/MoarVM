@@ -2544,9 +2544,19 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
         MVMuint16 val_offset = offset + 4;
         MVMObject **cache = tc->instance->int_const_cache->cache[ins->operands[6].lit_i16];
 
-        /* See if they're both smallint. */
+        /* See if they're both smallint. An operand whose body was replaced
+         * (its type changed to a mixin type) is read from the new body: the
+         * register is moved to where an object with that body would start. */
         | mov TMP1, WORK[a];
+        | mov TMP5, P6OPAQUE:TMP1->body.replaced;
+        | test TMP5, TMP5;
+        | lea TMP5, [TMP5 - offsetof(MVMP6opaque, body)];
+        | cmovnz TMP1, TMP5;
         | mov TMP2, WORK[b];
+        | mov TMP5, P6OPAQUE:TMP2->body.replaced;
+        | test TMP5, TMP5;
+        | lea TMP5, [TMP5 - offsetof(MVMP6opaque, body)];
+        | cmovnz TMP2, TMP5;
         | mov TMP4d, dword [TMP1 + offset];
         | cmp TMP4d, MVM_BIGINT_32_FLAG;
         | jne >1;
@@ -2595,10 +2605,20 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
          * same register. */
         |1:
         emit_fastcreate(tc, compiler, jg, ins);
+        /* The operands are read again after the allocation, which can move
+         * them, each from the body it holds. */
         | mov ARG1, TC;
         | mov ARG2, WORK[a];
+        | mov TMP5, P6OPAQUE:ARG2->body.replaced;
+        | test TMP5, TMP5;
+        | lea TMP5, [TMP5 - offsetof(MVMP6opaque, body)];
+        | cmovnz ARG2, TMP5;
         | add ARG2, offset
         | mov ARG3, WORK[b];
+        | mov TMP5, P6OPAQUE:ARG3->body.replaced;
+        | test TMP5, TMP5;
+        | lea TMP5, [TMP5 - offsetof(MVMP6opaque, body)];
+        | cmovnz ARG3, TMP5;
         | add ARG3, offset
         | mov aword WORK[c], RV;
         | mov ARG4, RV;
@@ -2622,8 +2642,13 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
         MVMint16 a = ins->operands[1].reg.orig;
         MVMuint16 offset = ins->operands[2].lit_ui16;
         MVMuint16 val_offset = offset + 4;
-        /* Is this a smallint? */
+        /* Is this a smallint? An operand whose body was replaced is read
+         * from the new body, as for sp_add_I. */
         | mov TMP1, WORK[a];
+        | mov TMP5, P6OPAQUE:TMP1->body.replaced;
+        | test TMP5, TMP5;
+        | lea TMP5, [TMP5 - offsetof(MVMP6opaque, body)];
+        | cmovnz TMP1, TMP5;
         | mov TMP4d, dword [TMP1 + offset];
         | cmp TMP4d, MVM_BIGINT_32_FLAG;
         | jne >1;
