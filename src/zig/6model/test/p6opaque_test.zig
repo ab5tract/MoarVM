@@ -150,7 +150,8 @@ const Attribute = struct {
     box_target: bool = false,
     positional_delegate: bool = false,
     associative_delegate: bool = false,
-    /// An auto-vivification value (a list of the VM's) goes with it.
+    /// An auto-vivification value goes with it: a hash of the VM's for an
+    /// associative delegate, a list of the VM's otherwise.
     auto_viv: bool = false,
 };
 
@@ -182,7 +183,10 @@ fn attributeInfo(tc: *c.MVMThreadContext, types: *const Types, attribute: Attrib
     if (attribute.box_target) c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.box_target, flag);
     if (attribute.positional_delegate) c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.positional_delegate, flag);
     if (attribute.associative_delegate) c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.associative_delegate, flag);
-    if (attribute.auto_viv) c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.auto_viv_container, c.MVM_repr_alloc_init(tc, boot_types.BOOTArray));
+    if (attribute.auto_viv) {
+        const auto_viv_type = if (attribute.associative_delegate) boot_types.BOOTHash else boot_types.BOOTArray;
+        c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.auto_viv_container, c.MVM_repr_alloc_init(tc, auto_viv_type));
+    }
     return attribute_info;
 }
 
@@ -1696,12 +1700,24 @@ test "an atomic object operation on a flattened attribute is refused" {
 /// What a child does through P6opaque's delegate functions.
 const DelegateOperation = enum { push, elems, at_key };
 
+/// Where a child allocates the object, the value pushed and the key.
+const DelegateAllocation = enum {
+    /// In the second generation, as the other children: nothing moves.
+    gen2,
+    /// In the nursery, with the nursery's limit set so that the first
+    /// allocation inside the operation collects: the object, the value and
+    /// the key move while the delegate is auto-vivified.
+    nursery,
+};
+
 /// In a child: a type of one class whose one attribute `$!delegate` is
 /// its positional delegate (its associative one for `at_key`), with an
-/// empty list of the VM's as its auto-vivification value when `auto_viv`,
-/// and an object of it whose delegate was never bound; `operation` on the
-/// object. Prints what it gave, and the delegate's elements after a push.
-fn delegateOperationInChild(tc: *c.MVMThreadContext, operation: DelegateOperation, auto_viv: bool) void {
+/// empty list of the VM's (a hash for `at_key`) as its auto-vivification
+/// value when `auto_viv`, and an object of it whose delegate was never
+/// bound; `operation` on the object. Prints what it gave, the delegate's
+/// elements after a push, and, for `.nursery`, whether the object moved
+/// during the operation (a collection ran inside it).
+fn delegateOperationInChild(tc: *c.MVMThreadContext, operation: DelegateOperation, auto_viv: bool, allocation: DelegateAllocation) void {
     c.MVM_gc_allocate_gen2_default_set(tc);
     const types = Types.make(tc);
     const boot_types = &tc.instance.*.boot_types;
@@ -1714,22 +1730,42 @@ fn delegateOperationInChild(tc: *c.MVMThreadContext, operation: DelegateOperatio
         .auto_viv = auto_viv,
     };
     c.MVM_repr_compose(tc, composed_type, composeProtocol(tc, &types, &.{.{ .key = key, .attributes = &.{delegate} }}));
-    const object: *Object = c.MVM_repr_alloc_init(tc, composed_type);
+    if (allocation == .nursery) c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    // Temporary roots: a collection moves what is in the nursery and
+    // updates these variables.
+    var object: *Object = c.MVM_repr_alloc_init(tc, composed_type);
+    c.MVM_gc_root_temp_push(tc, @ptrCast(&object));
+    // A list, not a boxed small integer: those come from the integer
+    // cache, in the second generation, and do not move.
+    var pushed_value: *Object = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    c.MVM_gc_root_temp_push(tc, @ptrCast(&pushed_value));
+    var hash_key: *c.MVMString = vmString(tc, "key");
+    c.MVM_gc_root_temp_push(tc, @ptrCast(&hash_key));
     const st: *c.MVMSTable = object.st;
+    const address_before = @intFromPtr(object);
+    if (allocation == .nursery) tc.nursery_alloc_limit = tc.nursery_alloc;
     switch (operation) {
-        .push => {
-            st.REPR.*.pos_funcs.push.?(tc, st, object, bodyOf(object), .{ .o = c.MVM_repr_box_int(tc, boot_types.BOOTInt, 1) }, c.MVM_reg_obj);
-            var bound: c.MVMRegister = undefined;
-            st.REPR.*.attr_funcs.get_attribute.?(tc, st, object, bodyOf(object), key, vmString(tc, "$!delegate"), c.MVM_NO_HINT, &bound, c.MVM_reg_obj);
-            childPrint("pushed; the delegate bound has {d} elements; elems {d}\n", .{ c.MVM_repr_elems(tc, bound.o), st.REPR.*.elems.?(tc, st, object, bodyOf(object)) });
-        },
+        .push => st.REPR.*.pos_funcs.push.?(tc, st, object, bodyOf(object), .{ .o = pushed_value }, c.MVM_reg_obj),
         .elems => childPrint("elems {d}\n", .{st.REPR.*.elems.?(tc, st, object, bodyOf(object))}),
         .at_key => {
             var result: c.MVMRegister = undefined;
-            st.REPR.*.ass_funcs.at_key.?(tc, st, object, bodyOf(object), @ptrCast(vmString(tc, "key")), &result, c.MVM_reg_obj);
+            st.REPR.*.ass_funcs.at_key.?(tc, st, object, bodyOf(object), @ptrCast(hash_key), &result, c.MVM_reg_obj);
             childPrint("at_key gave {s}\n", .{if (result.o == null or result.o == tc.instance.*.VMNull) "null" else "an object"});
         },
     }
+    if (allocation == .nursery) childPrint("moved during the operation: {s}\n", .{if (@intFromPtr(object) != address_before) "yes" else "no"});
+    if (operation == .push) {
+        var bound: c.MVMRegister = undefined;
+        st.REPR.*.attr_funcs.get_attribute.?(tc, st, object, bodyOf(object), key, vmString(tc, "$!delegate"), c.MVM_NO_HINT, &bound, c.MVM_reg_obj);
+        const first_element = c.MVM_repr_at_pos_o(tc, bound.o, 0);
+        childPrint("pushed; the delegate bound has {d} elements, the first {s}; elems {d}\n", .{
+            c.MVM_repr_elems(tc, bound.o),
+            if (first_element == pushed_value) "the value pushed" else "another",
+            st.REPR.*.elems.?(tc, st, object, bodyOf(object)),
+        });
+    }
+    c.MVM_gc_root_temp_pop_n(tc, 3);
 }
 
 test "a delegate that was never bound is auto-vivified as get_attribute does" {
@@ -1748,18 +1784,48 @@ test "a delegate that was never bound is auto-vivified as get_attribute does" {
     const Case = struct { operation: DelegateOperation, auto_viv: bool, message: ?[]const u8, printed: []const u8 = "" };
     const cases = [_]Case{
         .{ .operation = .push, .auto_viv = false, .message = "This representation (Null) does not support positional access (for type VMNull)" },
-        .{ .operation = .push, .auto_viv = true, .message = null, .printed = "pushed; the delegate bound has 1 elements; elems 1\n" },
+        .{ .operation = .push, .auto_viv = true, .message = null, .printed = "pushed; the delegate bound has 1 elements, the first the value pushed; elems 1\n" },
         .{ .operation = .elems, .auto_viv = false, .message = "This representation (Null) does not support elems (for type VMNull)" },
         .{ .operation = .elems, .auto_viv = true, .message = null, .printed = "elems 0\n" },
         .{ .operation = .at_key, .auto_viv = false, .message = "This representation (Null) does not support associative access (for type VMNull)" },
+        .{ .operation = .at_key, .auto_viv = true, .message = null, .printed = "at_key gave null\n" },
     };
     for (cases, 0..) |case, case_index| {
         errdefer std.debug.print("case {d}\n", .{case_index});
-        const result = try childRun(delegateOperationInChild, .{ tc, case.operation, case.auto_viv });
+        const result = try childRun(delegateOperationInChild, .{ tc, case.operation, case.auto_viv, DelegateAllocation.gen2 });
         if (case.message) |message| try result.expectThrew(message) else {
             try result.expectReturned();
             try result.expectHas(case.printed);
         }
+    }
+}
+
+test "a delegate auto-vivified in a collection keeps the object, the value and the key" {
+    // OB203's fix (X3) allocates the delegate's clone while it holds the
+    // object, the value to push and the key: it roots them. Here they are
+    // in the nursery and the first allocation inside the operation
+    // collects, so each of them moves while it is held. A root of the
+    // object missed shows as a delegate bound into its old copy (bound has
+    // 0 elements: get_attribute vivifies again), one of the value as an
+    // element that is not the value pushed. The key's old copy reads as
+    // the key until the next collection, so a root of the key missed does
+    // not show here.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const Case = struct { operation: DelegateOperation, printed: []const u8 };
+    const cases = [_]Case{
+        .{ .operation = .push, .printed = "pushed; the delegate bound has 1 elements, the first the value pushed; elems 1\n" },
+        .{ .operation = .elems, .printed = "elems 0\n" },
+        .{ .operation = .at_key, .printed = "at_key gave null\n" },
+    };
+    for (cases, 0..) |case, case_index| {
+        errdefer std.debug.print("case {d}\n", .{case_index});
+        const result = try childRun(delegateOperationInChild, .{ tc, case.operation, true, DelegateAllocation.nursery });
+        try result.expectReturned();
+        try result.expectHas("moved during the operation: yes\n");
+        try result.expectHas(case.printed);
     }
 }
 
