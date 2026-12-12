@@ -224,8 +224,24 @@ static MVMObject * read_container_descriptor(MVMThreadContext *tc, MVMObject *co
     return *container_attribute_address(tc, cont, data->descriptor_offset);
 }
 
+/* A type object of a container type has no body to read a value or a
+ * descriptor from: its fetch gives itself, as a decont of it does, and it
+ * stores nothing (OB219). fetch and can_store are reached with one: fetch
+ * by the argument and result unboxing of args.c, a native callback's result
+ * and the debug server, which do not check; can_store by isrwcont before
+ * OB218's fix. The other entry points that read the body (fetch_i, _u, _n,
+ * _s and atomic_load) are reached only through a concrete check
+ * (MVM_6model_container_decont_*, MVM_6model_container_atomic_load, the
+ * JIT and the specialiser on facts of a concrete object); the stores, cas
+ * and atomic_store read no body here and pass the container to the
+ * language's code. */
 static void value_desc_cont_fetch(MVMThreadContext *tc, MVMObject *cont, MVMRegister *res) {
-    MVMObject *value = read_container_value(tc, cont);
+    MVMObject *value;
+    if (!IS_CONCRETE(cont)) {
+        res->o = cont;
+        return;
+    }
+    value = read_container_value(tc, cont);
     res->o = value ? value : tc->instance->VMNull;
 }
 
@@ -360,7 +376,7 @@ static void value_desc_cont_spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshG
 }
 
 static MVMint32 value_desc_cont_can_store(MVMThreadContext *tc, MVMObject *cont) {
-    return !MVM_is_null(tc, read_container_descriptor(tc, cont));
+    return IS_CONCRETE(cont) && !MVM_is_null(tc, read_container_descriptor(tc, cont));
 }
 
 static void value_desc_cont_cas(MVMThreadContext *tc, MVMObject *cont,

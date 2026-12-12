@@ -1950,6 +1950,54 @@ test "a container whose body was replaced reads its value from the new body" {
     try result.expectHas("fetch Second, atomic load Second, can store 1\n");
 }
 
+/// In a child: a type object of a `value_desc_cont` container type
+/// `Base` (the class `Attributes` with `$!value` and `$!descriptor`),
+/// allocated in the nursery with a list right after it, so that the words
+/// past its 24 bytes are the list's header: the first is 0 (read as a
+/// body's replaced pointer, it is no hop), the next ones are not. Prints
+/// whether the list is its neighbour, and what the container spec's fetch
+/// and can_store give for the type object.
+fn containerTypeObjectInChild(tc: *c.MVMThreadContext) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const types = Types.make(tc);
+    const boot_types = &tc.instance.*.boot_types;
+    const attributes_key = newOpaqueType(tc, "Attributes");
+    const base_type = newOpaqueType(tc, "Base");
+    c.MVM_repr_compose(tc, base_type, composeProtocol(tc, &types, &.{.{ .key = attributes_key, .attributes = &.{ .{ .name = "$!value" }, .{ .name = "$!descriptor" } } }}));
+    configureValueDescContainer(tc, base_type, attributes_key);
+    c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const base_st: *c.MVMSTable = base_type.st;
+    const type_object: *Object = c.MVM_gc_allocate_type_object(tc, base_st);
+    const neighbour: *Object = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    childPrint("the list right after the type object: {s}\n", .{if (@intFromPtr(neighbour) == @intFromPtr(type_object) + @sizeOf(c.MVMObject)) "yes" else "no"});
+
+    const container_spec = base_st.container_spec;
+    var fetched: c.MVMRegister = undefined;
+    container_spec.*.fetch.?(tc, type_object, &fetched);
+    const can_store = container_spec.*.can_store.?(tc, type_object);
+    childPrint("fetch gives {s}, can store {d}\n", .{ if (fetched.o == type_object) "the type object" else "another object", can_store });
+}
+
+test "a container's type object is not read as a container" {
+    // OB219 (the author's ruling R24): value_desc_cont's fetch and
+    // can_store read the value and the descriptor in the body of the
+    // container they are given, a type object too, whose 24 bytes have no
+    // body: they read whatever follows it. can_store is reached with a
+    // type object by isrwcont before OB218's fix, fetch by the argument
+    // and result unboxing of src/core/args.c, a native callback's result
+    // and the debug server. A type object now stores nothing, and its
+    // fetch gives itself, as a decont of it does.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const result = try childRun(containerTypeObjectInChild, .{tc});
+    try result.expectReturned();
+    try result.expectHas("the list right after the type object: yes\n");
+    try result.expectHas("fetch gives the type object, can store 0\n");
+}
+
 // ---- the storage spec --------------------------------------------------------------
 
 test "the storage spec says once that a type with an int and a uint box target boxes an int" {
