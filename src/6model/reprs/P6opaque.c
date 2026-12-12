@@ -2616,7 +2616,9 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
         if (repr_data->unbox_uint_slot >= 0) {
             MVMSTable *embedded_st = repr_data->flattened_stables[repr_data->unbox_uint_slot];
             if (embedded_st->REPR->ID == MVM_REPR_ID_P6bigint) {
-                MVMSpeshFacts *facts = MVM_spesh_get_and_use_facts(tc, g, ins->operands[1]);
+                /* The facts are marked used only where the instruction is
+                 * rewritten on them: a declined rewrite keeps no guard. */
+                MVMSpeshFacts *facts = MVM_spesh_get_facts(tc, g, ins->operands[1]);
                 int have_value = 0;
                 int known_negative_big = 0;
                 MVMint64 value;
@@ -2657,6 +2659,7 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
                 }
                 else if (have_value) {
                     MVMSpeshFacts *target_facts = MVM_spesh_get_and_use_facts(tc, g, ins->operands[0]);
+                    MVM_spesh_use_facts(tc, g, facts);
                     MVM_spesh_graph_add_comment(tc, g, ins, "unboxed literal to value %ld", value);
                     ins->info = MVM_op_get_op(MVM_OP_const_i64);
                     MVM_spesh_usages_delete_by_reg(tc, g, ins->operands[1], ins);
@@ -2666,6 +2669,7 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
                 }
                 else if (facts->flags & MVM_SPESH_FACT_CONCRETE) {
                     MVMSpeshOperand *orig_operands = ins->operands;
+                    MVM_spesh_use_facts(tc, g, facts);
                     MVM_spesh_graph_add_comment(tc, g, ins, "%s a %s",
                         ins->info->name, MVM_6model_get_stable_debug_name(tc, st));
                     ins->info = MVM_op_get_op(MVM_OP_sp_p6oget_bu);
