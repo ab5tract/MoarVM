@@ -4686,13 +4686,10 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                 goto NEXT;
             }
             OP(isrwcont): {
-                MVMObject *obj = GET_REG(cur_op, 2).o;
-                MVMint64 is_rw = 0;
-                if (!MVM_is_null(tc, obj)) {
-                    const MVMContainerSpec *cs = STABLE(obj)->container_spec;
-                    is_rw = cs && cs->can_store(tc, obj);
-                }
-                GET_REG(cur_op, 0).i64 = is_rw;
+                /* As the lego JIT's form: a type object is never an rw
+                 * container, and its container spec is not asked (its
+                 * can_store would read a body the type object has not). */
+                GET_REG(cur_op, 0).i64 = MVM_6model_container_iscont_rw(tc, GET_REG(cur_op, 2).o);
                 cur_op += 4;
                 goto NEXT;
             }

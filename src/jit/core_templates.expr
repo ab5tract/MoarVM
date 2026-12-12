@@ -2702,14 +2702,17 @@
   (if
     (^is_vmnull $1)
     (^zero)
-    (let: (($cs (^getf (^stable $1) MVMSTable container_spec)))
-      (if
-        (nz $cs)
-        (call (^getf $cs MVMContainerSpec can_store)
-          (arglist
-            (carg (tc) ptr)
-            (carg $1 ptr)) int_sz)
-        (^zero)))))
+    (if
+      (^is_type_obj $1)
+      (^zero)
+      (let: (($cs (^getf (^stable $1) MVMSTable container_spec)))
+        (if
+          (nz $cs)
+          (call (^getf $cs MVMContainerSpec can_store)
+            (arglist
+              (carg (tc) ptr)
+              (carg $1 ptr)) int_sz)
+          (^zero))))))
 
 (template: fc
   (call (^func &MVM_string_fc)
