@@ -87,9 +87,6 @@ static void error_concreteness(MVMThreadContext *tc, MVMObject *object, MVMuint1
 
 static int tracing_enabled = 0;
 
-/* Various spesh ops incorporate a fastcreate, so they can decide to not do
- * the allocation and serve a result from a cache instead. This factors the
- * fastcreate logic out. */
 /* The big-integer body at offset (counted from the start of the object) of a
  * P6opaque operand of sp_add_I, sp_sub_I, sp_mul_I and sp_bool_I, in the body
  * the object holds now: the type of an object changed to a mixin type with
@@ -98,6 +95,9 @@ MVM_STATIC_INLINE MVMP6bigintBody * bigint_operand_body(MVMThreadContext *tc, MV
     return (MVMP6bigintBody *)((char *)MVM_p6opaque_real_data(tc, OBJECT_BODY(operand)) + (offset - sizeof(MVMObject)));
 }
 
+/* Various spesh ops incorporate a fastcreate, so they can decide to not do
+ * the allocation and serve a result from a cache instead. This factors the
+ * fastcreate logic out. */
 static MVMObject * fastcreate(MVMThreadContext *tc, MVMuint8 *cur_op) {
     /* Assume we're in normal code, so doing a nursery allocation.
      * Also, that there is no initialize. */
