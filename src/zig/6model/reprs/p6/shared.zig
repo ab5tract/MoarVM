@@ -175,7 +175,9 @@ comptime {
 ///   makes `compose` here refuse an array's P6int or P6num element type
 ///   another width;
 /// - P6opaque (C), for an attribute's type: `compose` and
-///   `deserialize_repr_data`, when the attribute is stored inline.
+///   `deserialize_repr_data`, when the attribute is stored inline;
+/// - the deserializer's `stub_object` (src/6model/serialization.c), for
+///   the type of a concrete object it allocates as a stub.
 ///
 /// This is 6model.h's `MVM_6model_note_type_used` itself, a static inline
 /// function that translate-c hands over, so the C REPRs and these make the

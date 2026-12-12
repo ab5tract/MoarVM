@@ -363,20 +363,25 @@ test "a context without a reader is disclaimed past its empty slots (OB198)" {
     }
 }
 
-// OB81 (the author's ruling R6): a repossession gives an STable that has no
-// REPR data the row's layout and, with it, the size of an object of that
-// layout (exchange_with_read_aside_stable). An STable without REPR data
-// can still have objects: a stub that the reader sized and that was used.
-// Those objects keep their size, and the row's layout of another size was
-// installed over them. Such a row is now refused.
+// OB81 (the author's rulings R6 and R23): a repossession gives an STable
+// that has no REPR data the row's layout and, with it, the size of an
+// object of that layout (exchange_with_read_aside_stable). An STable
+// without REPR data can still have objects: a stub that the reader sized,
+// and of which the reader stubbed objects (stub_object, which notes the
+// type used). Those objects keep their size, and the row's layout of
+// another size was installed over them. Such a row is now refused.
 
 /// In a child: a P6opaque type `Held` of one reference attribute, in a
 /// context of its own, is written into a second context as a repossession
-/// of it. `Held` is then made a stub that has objects: its REPR data is
-/// taken away, its size set to `held_size` and it is noted used. The
-/// second context is read back, which repossesses `Held` with the row
-/// written. Prints the size of an object of the row's layout before the
-/// change, and the size `Held` has after the read.
+/// of it, and an object of `Held` into a third context. `Held` is given
+/// the size `held_size`, as a stub that the reader sized, and the third
+/// context is read back: the reader stubs the object of `Held` with that
+/// size (`held_size` is not below the row's size, so the object's read
+/// stays inside it). `Held`'s REPR data is then taken away, as for a stub
+/// whose REPR data is not read yet, and the second context is read back,
+/// which repossesses `Held` with the row written. Prints the size of an
+/// object of the row's layout, whether `Held` is noted used after its
+/// object's read, and the size `Held` has after the repossession.
 fn repossessOverUsedStubInChild(tc: *c.MVMThreadContext, held_size: u32) void {
     c.MVM_gc_allocate_gen2_default_set(tc);
     const boot_types = &tc.instance.*.boot_types;
@@ -418,6 +423,18 @@ fn repossessOverUsedStubInChild(tc: *c.MVMThreadContext, held_size: u32) void {
     const held_sc: *c.MVMSerializationContext = @ptrCast(@alignCast(c.MVM_sc_create(tc, vmString(tc, "ob81-test-held"))));
     c.MVM_sc_set_description(tc, held_sc, vmString(tc, "held"));
     c.MVM_sc_push_stable(tc, held_sc, held_st);
+    c.MVM_sc_set_stable_sc(tc, held_st, held_sc);
+    c.MVM_sc_set_idx_in_sc(&held_st.header, 0);
+
+    // An object of Held is object 0 of the third context.
+    const objects_sc: *c.MVMSerializationContext = @ptrCast(@alignCast(c.MVM_sc_create(tc, vmString(tc, "ob81-test-objects"))));
+    c.MVM_sc_set_description(tc, objects_sc, vmString(tc, "objects"));
+    const held_object = c.MVM_repr_alloc_init(tc, held_type);
+    c.MVM_sc_set_object(tc, objects_sc, 0, held_object);
+    c.MVM_sc_set_obj_sc(tc, held_object, objects_sc);
+    const objects_heap = c.MVM_repr_alloc_init(tc, boot_types.BOOTStrArray);
+    const objects_serialized: *c.MVMString = @ptrCast(c.MVM_serialization_serialize(tc, objects_sc, objects_heap, null));
+
     const written_sc: *c.MVMSerializationContext = @ptrCast(@alignCast(c.MVM_sc_create(tc, vmString(tc, "ob81-test-written"))));
     c.MVM_sc_set_description(tc, written_sc, vmString(tc, "written"));
     c.MVM_sc_push_stable(tc, written_sc, held_st);
@@ -428,13 +445,20 @@ fn repossessOverUsedStubInChild(tc: *c.MVMThreadContext, held_size: u32) void {
     const writer_heap = c.MVM_repr_alloc_init(tc, boot_types.BOOTStrArray);
     const serialized: *c.MVMString = @ptrCast(c.MVM_serialization_serialize(tc, written_sc, writer_heap, null));
 
-    // Held becomes a stub with objects, owned by its own context again.
-    held_st.REPR_data = null;
-    held_st.size = held_size;
-    c.MVM_6model_note_type_used(held_st);
+    // Held, owned by its own context again, becomes a stub sized
+    // held_size, and the reader of the third context stubs its object
+    // with that size.
     c.MVM_sc_set_stable_sc(tc, held_st, held_sc);
     c.MVM_sc_set_idx_in_sc(&held_st.header, 0);
+    held_st.size = held_size;
     childPrint("row size {d}\n", .{row_size});
+    const objects_read_sc: *c.MVMSerializationContext = @ptrCast(@alignCast(c.MVM_sc_create(tc, vmString(tc, "ob81-test-objects-read"))));
+    c.MVM_serialization_deserialize(tc, objects_read_sc, objects_heap, c.MVM_repr_alloc_init(tc, boot_types.BOOTArray), c.MVM_repr_alloc_init(tc, boot_types.BOOTArray), objects_serialized);
+    const read_object = c.MVM_sc_get_object(tc, objects_read_sc, 0);
+    childPrint("object of Held: {d} bytes; Held used: {s}\n", .{ read_object.*.header.size, if (held_st.type_has_been_used != 0) "yes" else "no" });
+
+    // The stub's REPR data is not read yet.
+    held_st.REPR_data = null;
 
     const read_sc: *c.MVMSerializationContext = @ptrCast(@alignCast(c.MVM_sc_create(tc, vmString(tc, "ob81-test-read"))));
     c.MVM_serialization_deserialize(tc, read_sc, writer_heap, c.MVM_repr_alloc_init(tc, boot_types.BOOTArray), c.MVM_repr_alloc_init(tc, boot_types.BOOTArray), serialized);
@@ -447,11 +471,13 @@ test "a repossession of another size over a sized stub with objects is refused" 
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const refused = try childRun(repossessOverUsedStubInChild, .{ tc, 32 });
+    const refused = try childRun(repossessOverUsedStubInChild, .{ tc, 48 });
     try refused.expectHas("row size 40\n");
-    try refused.expectThrew("Serialization error: the repossessed type Held already has objects of 32 bytes and the row needs 40.");
+    try refused.expectHas("object of Held: 48 bytes; Held used: yes\n");
+    try refused.expectThrew("Serialization error: the repossessed type Held already has objects of 48 bytes and the row needs 40.");
     // A stub of the row's size takes the row's layout, as before.
     const taken = try childRun(repossessOverUsedStubInChild, .{ tc, 40 });
+    try taken.expectHas("object of Held: 40 bytes; Held used: yes\n");
     try taken.expectReturned();
     try taken.expectHas("held size 40, REPR data the row's\n");
 }

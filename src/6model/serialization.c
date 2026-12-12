@@ -2400,8 +2400,13 @@ static void stub_object(MVMThreadContext *tc, MVMSerializationReader *reader, MV
      * repossession. */
     MVMObject *obj = MVM_sc_try_get_object(tc, reader->root.sc, i);
     if (!obj) {
-        if (concrete)
+        if (concrete) {
             obj = st->REPR->allocate(tc, st);
+            /* The type now has an object, of the size its STable has now:
+             * a repossession that would give it another size is refused
+             * (deserialize_stable, OB81). */
+            MVM_6model_note_type_used(st);
+        }
         else
             obj = MVM_gc_allocate_type_object(tc, st);
         MVM_sc_set_object(tc, reader->root.sc, i, obj);
@@ -3129,8 +3134,9 @@ static void deserialize_stable(MVMThreadContext *tc, MVMSerializationReader *rea
         /* A type that has no REPR data gets the row's layout and, with it,
          * the size of an object of that layout (the exchange below). A type
          * without REPR data can still have objects: a stub that a reader
-         * sized and that was used. They keep their size, which the row's
-         * layout must then have. */
+         * sized and of which objects were made (a reader's stub_object
+         * notes the type used when it allocates one). They keep their size,
+         * which the row's layout must then have. */
         if (!st->REPR_data && st->size && read_aside_st->size
                 && st->size != read_aside_st->size && st->type_has_been_used) {
             const char *debug_name = MVM_6model_get_stable_debug_name(tc, st);

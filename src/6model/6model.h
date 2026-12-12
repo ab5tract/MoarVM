@@ -382,7 +382,11 @@ struct MVMSTable {
      *   string, struct or pointer member); CArray, for a numeric element's
      *   type; MultiDimArray, for an element type it takes its slot kind
      *   from; NativeRef, for its referent: at compose, after the last
-     *   check.
+     *   check;
+     * - the deserializer's stub_object (src/6model/serialization.c), for
+     *   the type of a concrete object it allocates as a stub: a
+     *   repossession of the type that would give it another size is then
+     *   refused (deserialize_stable).
      * It is never cleared and not serialized. */
     MVMuint8 type_has_been_used;
 };
