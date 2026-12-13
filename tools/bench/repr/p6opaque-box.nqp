@@ -7,8 +7,10 @@
 # str, a P6bigint (alone, and with another attribute), and an int, a num and
 # a str together; unbox_*, decont_* of each; the uint edges of spec Review
 # Focus 2 (0, 2**31-1, 2**31, 2**63-1, 2**63, 2**64-1 through box_u, unbox_u
-# and decont_u; -1, -2**31, -2**63 and -2**64 into a uint: the small
-# negatives wrap, R13/R14, the big one is refused); the storage spec's
+# and decont_u; -1, -2**31, -2**63 and -2**64 into a uint, each read once
+# and in a loop of 100,000: only -1, which a P6bigint holds as a small
+# value, wraps; -2**31 and below, which nqp::fromstr_I leaves as big values,
+# are refused, R13/R14); the storage spec's
 # can_box (X1, through the can-unbox-to-* syscalls); the big-integer ops of
 # an object with a P6bigint box target reblessed to a mixin type, with a hot
 # bool_I (M10); the refusals of a type without the box target. Then the
@@ -19,7 +21,10 @@
 # compiled from text one copy per type, so that the specialiser's P6opaque
 # hook rewrites them (sp_fastbox_bi, sp_fastcreate with sp_bind_n or
 # sp_bind_s_nowb, sp_p6oget_bi, the constants of a known unbox; the census
-# of tools/bench/repr/spesh-census.py --ops=p6opaque lists what it did).
+# of tools/bench/repr/spesh-census.py --ops=p6opaque lists what it did), and
+# loops of the delegated operations, which the hook has no arm for: it
+# leaves each with the comment "reprop <op> unsupported in P6Opaque <type>"
+# (its default arm), which the census keeps.
 #
 # Every output line is
 #     <case name>: <result>
@@ -85,23 +90,27 @@ sub uint_text(uint $value) { nqp::coerce_us($value) }
 
 # Every way a box reads back: unbox_i, unbox_u, unbox_n, unbox_s, decont_i,
 # decont_u, decont_n, decont_s, and the big-integer ops where the type has a
-# P6bigint box target. With $quiet a read that throws prints only
-# "refused": the unbox of a type object is refused with a text that depends
-# on the path (the interpreter's, or the specialiser's when it knows the
-# type: "to an int." or "to int.", "a P6opaque (T) type object" or "to an
-# unsigned int."), which is not P6opaque's and not the same with every
-# setting.
-sub reads($box, int $quiet = 0) {
+# P6bigint box target. With $type_object (the box is a type object) an
+# unbox_i or unbox_u that throws prints only "refused": the text of those
+# two depends on the path (the interpreter's own, "to an int." and "a
+# P6opaque (T) type object", or that of MVM_repr_get_int and
+# MVM_repr_get_uint, which JIT-compiled code calls: "to int." and "to an
+# unsigned int."), so it is not the same with every setting, and it is not
+# P6opaque's. The other seven reads of a type object print their message:
+# each has one text on every path (unbox_n's is worded alike in the
+# interpreter and in MVM_repr_get_num; unbox_s and the four deconts call
+# the MVM_repr_get_* functions on every path; tostr_I's is bigintops.c's).
+sub reads($box, int $type_object = 0) {
     my @parts := nqp::list_s();
-    nqp::push_s(@parts, 'i=' ~ read_one({ nqp::unbox_i($box) }, $quiet));
-    nqp::push_s(@parts, 'u=' ~ read_one({ uint_text(nqp::unbox_u($box)) }, $quiet));
-    nqp::push_s(@parts, 'n=' ~ read_one({ hex_of_num(nqp::unbox_n($box)) }, $quiet));
-    nqp::push_s(@parts, 's=' ~ read_one({ str_text(nqp::unbox_s($box)) }, $quiet));
-    nqp::push_s(@parts, 'di=' ~ read_one({ nqp::decont_i($box) }, $quiet));
-    nqp::push_s(@parts, 'du=' ~ read_one({ uint_text(nqp::decont_u($box)) }, $quiet));
-    nqp::push_s(@parts, 'dn=' ~ read_one({ hex_of_num(nqp::decont_n($box)) }, $quiet));
-    nqp::push_s(@parts, 'ds=' ~ read_one({ str_text(nqp::decont_s($box)) }, $quiet));
-    nqp::push_s(@parts, 'I=' ~ read_one({ nqp::tostr_I($box) }, $quiet));
+    nqp::push_s(@parts, 'i=' ~ read_one({ nqp::unbox_i($box) }, $type_object));
+    nqp::push_s(@parts, 'u=' ~ read_one({ uint_text(nqp::unbox_u($box)) }, $type_object));
+    nqp::push_s(@parts, 'n=' ~ read_one({ hex_of_num(nqp::unbox_n($box)) }));
+    nqp::push_s(@parts, 's=' ~ read_one({ str_text(nqp::unbox_s($box)) }));
+    nqp::push_s(@parts, 'di=' ~ read_one({ nqp::decont_i($box) }));
+    nqp::push_s(@parts, 'du=' ~ read_one({ uint_text(nqp::decont_u($box)) }));
+    nqp::push_s(@parts, 'dn=' ~ read_one({ hex_of_num(nqp::decont_n($box)) }));
+    nqp::push_s(@parts, 'ds=' ~ read_one({ str_text(nqp::decont_s($box)) }));
+    nqp::push_s(@parts, 'I=' ~ read_one({ nqp::tostr_I($box) }));
     nqp::join(' ', @parts)
 }
 # A read that throws prints the message in brackets ("refused" with $quiet).
@@ -172,8 +181,10 @@ for @box_types -> $type {
 
 # Review Focus 2 in one place: the uint edges through box_u, unbox_u and
 # decont_u of a uint, an int and a big-integer box target, and the
-# negatives into a uint (from a big integer: -1, -2**31, -2**63 wrap,
-# -2**64 is refused).
+# negatives into a uint, from a big-integer box made by nqp::fromstr_I: -1
+# (held as a small value) wraps to 2**64-1; -2**31, -2**63 and -2**64 (held
+# as big values) are refused. An int box target refuses the big integer
+# itself (get_boxed_ref).
 for nqp::list(UintBox, IntBox, BigBox) -> $type {
     my int $index := 0;
     while $index < nqp::elems(@uint_bits) {
@@ -194,6 +205,47 @@ for nqp::list_s('-1', '-2147483648', '-9223372036854775808', '-18446744073709551
         my $box := nqp::fromstr_I($text, IntBox);
         read_one({ uint_text(nqp::unbox_u($box)) })
     });
+}
+# The same negatives hot: each read 100,000 times through a routine the
+# specialiser compiles (negative_unbox_u, negative_decont_u; the census has
+# what it made of them), and the boxing into an int box target 100,000
+# times. The result is the tally of the loop: every distinct outcome (the
+# value read, or the message in brackets) with the number of iterations
+# that gave it, in the order of first appearance; one outcome with all
+# 100,000 on every setting is what the C gives.
+sub negative_unbox_u($box) { nqp::unbox_u($box) }
+sub negative_decont_u($box) { nqp::decont_u($box) }
+sub negative_into_int_box(str $text) { nqp::unbox_u(nqp::fromstr_I($text, IntBox)) }
+sub negative_outcome(&read, $subject) {
+    my str $outcome;
+    try { $outcome := uint_text(read($subject)); CATCH { $outcome := '[' ~ nqp::getmessage($!) ~ ']' } }
+    $outcome
+}
+sub negative_tally(&read, $subject) {
+    my %count_of_outcome := nqp::hash();
+    my @outcomes_in_order := nqp::list_s();
+    my int $iteration := 0;
+    while $iteration < 100000 {
+        my str $outcome := negative_outcome(&read, $subject);
+        if nqp::existskey(%count_of_outcome, $outcome) {
+            %count_of_outcome{$outcome} := %count_of_outcome{$outcome} + 1;
+        }
+        else {
+            %count_of_outcome{$outcome} := 1;
+            nqp::push_s(@outcomes_in_order, $outcome);
+        }
+        $iteration++;
+    }
+    my @parts := nqp::list_s();
+    for @outcomes_in_order -> $outcome { nqp::push_s(@parts, $outcome ~ ' x' ~ %count_of_outcome{$outcome}) }
+    nqp::join(' | ', @parts)
+}
+for nqp::list_s('-1', '-2147483648', '-9223372036854775808', '-18446744073709551616') -> $text {
+    t("uint.negative.loop.$text", {
+        my $box := nqp::fromstr_I($text, BigBox);
+        'unbox_u ' ~ negative_tally(&negative_unbox_u, $box) ~ '; decont_u ' ~ negative_tally(&negative_decont_u, $box)
+    });
+    t("uint.negative.int.loop.$text", { negative_tally(&negative_into_int_box, $text) });
 }
 
 # The big-integer ops of each box with a P6bigint target, and of a box whose
@@ -447,6 +499,94 @@ for nqp::list(nqp::list('IntBox', IntBox, 'int'), nqp::list('Int32Box', Int32Box
         my &loop := nqp::gethllsym('nqp', 'p6opaque_loop');
         my $result := loop(@loop_case[1], 100000);
         @loop_case[2] eq 'num' ?? hex_of_num($result) !! $result
+    });
+}
+
+# The delegated operations hot: one routine per operation, compiled from
+# text per delegate type (census_box_del_<type>_<operation>), called
+# 100,000 times on one object. The specialiser knows the object's type in
+# each routine and asks P6opaque's hook about the operation; the hook has
+# no arm for any of them (its default arm) and leaves the instruction with
+# the comment "reprop <op> unsupported in P6Opaque <type>", so the census
+# has one line per operation. The result is a checksum of what was read.
+my %delegate_loop_sources := nqp::hash();
+%delegate_loop_sources<positional> := '
+sub census_CENSUSNAME_push($delegating, $value) { nqp::push($delegating, $value) }
+sub census_CENSUSNAME_unshift($delegating, $value) { nqp::unshift($delegating, $value) }
+sub census_CENSUSNAME_pop($delegating) { nqp::pop($delegating) }
+sub census_CENSUSNAME_shift($delegating) { nqp::shift($delegating) }
+sub census_CENSUSNAME_atpos($delegating, int $position) { nqp::atpos($delegating, $position) }
+sub census_CENSUSNAME_bindpos($delegating, int $position, $value) { nqp::bindpos($delegating, $position, $value) }
+sub census_CENSUSNAME_existspos($delegating, int $position) { nqp::existspos($delegating, $position) }
+sub census_CENSUSNAME_elems($delegating) { nqp::elems($delegating) }
+sub census_CENSUSNAME_setelems($delegating, int $count) { nqp::setelems($delegating, $count) }
+sub census_CENSUSNAME_loop($delegating, int $count) {
+    my int $sum := 0; my int $index := 0;
+    while $index < $count {
+        census_CENSUSNAME_push($delegating, $index);
+        census_CENSUSNAME_unshift($delegating, $index + 1);
+        census_CENSUSNAME_bindpos($delegating, 1, $index + 2);
+        $sum := $sum + census_CENSUSNAME_atpos($delegating, 0) + census_CENSUSNAME_atpos($delegating, 1) * 3
+            + census_CENSUSNAME_existspos($delegating, 1) + census_CENSUSNAME_existspos($delegating, 99)
+            + census_CENSUSNAME_elems($delegating);
+        $sum := $sum + census_CENSUSNAME_pop($delegating) * 5 + census_CENSUSNAME_shift($delegating) * 7;
+        census_CENSUSNAME_setelems($delegating, nqp::bitand_i($index, 3));
+        $index++;
+    }
+    "sum=$sum elems=" ~ census_CENSUSNAME_elems($delegating)
+}
+nqp::bindhllsym("nqp", "p6opaque_loop", &census_CENSUSNAME_loop);';
+%delegate_loop_sources<positional_int> := '
+sub census_CENSUSNAME_push_i($delegating, int $value) { nqp::push_i($delegating, $value) }
+sub census_CENSUSNAME_unshift_i($delegating, int $value) { nqp::unshift_i($delegating, $value) }
+sub census_CENSUSNAME_pop_i($delegating) { nqp::pop_i($delegating) }
+sub census_CENSUSNAME_shift_i($delegating) { nqp::shift_i($delegating) }
+sub census_CENSUSNAME_atpos_i($delegating, int $position) { nqp::atpos_i($delegating, $position) }
+sub census_CENSUSNAME_bindpos_i($delegating, int $position, int $value) { nqp::bindpos_i($delegating, $position, $value) }
+sub census_CENSUSNAME_elems($delegating) { nqp::elems($delegating) }
+sub census_CENSUSNAME_loop($delegating, int $count) {
+    my int $sum := 0; my int $index := 0;
+    while $index < $count {
+        census_CENSUSNAME_push_i($delegating, $index);
+        census_CENSUSNAME_unshift_i($delegating, $index + 1);
+        census_CENSUSNAME_bindpos_i($delegating, 1, $index + 2);
+        $sum := $sum + census_CENSUSNAME_atpos_i($delegating, 0) + census_CENSUSNAME_atpos_i($delegating, 1) * 3
+            + census_CENSUSNAME_elems($delegating);
+        $sum := $sum + census_CENSUSNAME_pop_i($delegating) * 5 + census_CENSUSNAME_shift_i($delegating) * 7;
+        $index++;
+    }
+    "sum=$sum elems=" ~ census_CENSUSNAME_elems($delegating)
+}
+nqp::bindhllsym("nqp", "p6opaque_loop", &census_CENSUSNAME_loop);';
+%delegate_loop_sources<associative> := '
+sub census_CENSUSNAME_bindkey($delegating, str $key, $value) { nqp::bindkey($delegating, $key, $value) }
+sub census_CENSUSNAME_atkey($delegating, str $key) { nqp::atkey($delegating, $key) }
+sub census_CENSUSNAME_existskey($delegating, str $key) { nqp::existskey($delegating, $key) }
+sub census_CENSUSNAME_deletekey($delegating, str $key) { nqp::deletekey($delegating, $key) }
+sub census_CENSUSNAME_loop($delegating, int $count) {
+    my @keys := nqp::list_s("north", "east", "south", "west");
+    my int $sum := 0; my int $index := 0;
+    while $index < $count {
+        my str $key := nqp::atpos_s(@keys, nqp::bitand_i($index, 3));
+        census_CENSUSNAME_bindkey($delegating, $key, $index);
+        $sum := $sum + census_CENSUSNAME_atkey($delegating, $key) * 3
+            + census_CENSUSNAME_existskey($delegating, nqp::atpos_s(@keys, nqp::bitand_i($index + 1, 3)));
+        census_CENSUSNAME_deletekey($delegating, $key) if nqp::bitand_i($index, 7) == 7;
+        $index++;
+    }
+    "sum=$sum north=" ~ census_CENSUSNAME_existskey($delegating, "north") ~ " west=" ~ census_CENSUSNAME_existskey($delegating, "west")
+}
+nqp::bindhllsym("nqp", "p6opaque_loop", &census_CENSUSNAME_loop);';
+sub bound_positional() { my $object := nqp::create(PosDel); nqp::bindattr($object, PosDel, '$!list', nqp::list()); $object }
+sub bound_positional_int() { my $object := nqp::create(PosDel); nqp::bindattr($object, PosDel, '$!list', nqp::create($native_list_type)); $object }
+sub bound_associative() { my $object := nqp::create(AssDel); nqp::bindattr($object, AssDel, '$!hash', nqp::hash()); $object }
+for nqp::list(nqp::list('PosDel', bound_positional(), 'positional'), nqp::list('PosDel_int', bound_positional_int(), 'positional_int'),
+        nqp::list('VivDel', nqp::create($viv_del), 'positional'),
+        nqp::list('AssDel', bound_associative(), 'associative'), nqp::list('VivDel_ass', nqp::create($viv_del), 'associative')) -> @loop_case {
+    t('loop.del.' ~ @loop_case[0], {
+        $compiler.eval(named_source(%delegate_loop_sources{@loop_case[2]}, 'box_del_' ~ @loop_case[0]));
+        my &loop := nqp::gethllsym('nqp', 'p6opaque_loop');
+        loop(@loop_case[1], 100000)
     });
 }
 
