@@ -38,11 +38,16 @@ interest:
 A specialisation without any such instruction prints `<routine> #<n>: (none)`.
 Instructions of interest: box_*, unbox_*, decont_*, sp_fastbox_*,
 sp_fastcreate, sp_get_*, sp_bind_*, the getattr and bindattr forms and
-sp_p6oget_*, sp_p6obind_*. With --ops=p6opaque also const_i64, const_n64 and
-const_s (P6opaque's hook folds the unbox of a known value into a constant),
-and sp_getvc_o and sp_getvt_o (its getattr of an auto-vivifying attribute
-in a type that is not a mixin), for the P6opaque programs; without the
-option the output is what it was before the option existed.
+sp_p6oget_*, sp_p6obind_*. With --ops=p6opaque, for the P6opaque programs,
+also const_i64, const_n64 and const_s (P6opaque's hook folds the unbox of a
+known value into a constant), sp_getvc_o and sp_getvt_o (its getattr of an
+auto-vivifying attribute in a type that is not a mixin), and any other
+instruction, whatever its name, that carries one of two comments of
+P6opaque's hook: "reprop <op> unsupported in P6Opaque <type>" (the hook was
+asked about an op it has no arm for: elems, atpos_*, atkey_*, existskey and
+the like, left as they are) and "unboxed literal string" (the unbox of a
+known string box, folded into sp_getspeshslot). Without the option the
+output is what it was before the option existed.
 
 Nothing printed is an address: a type is named by the debug name the program
 gave it. tools/bench/repr/diff.sh --programs=p6 makes one census per run of
@@ -59,6 +64,10 @@ INTERESTING = re.compile(
 )
 # What --ops=p6opaque adds to INTERESTING.
 P6OPAQUE_CONSTANTS = re.compile(r"^(?:const_(?:i64|n64|s)|sp_getv[ct]_o)$")
+# With --ops=p6opaque an instruction of any name is kept when one of its
+# comments is one of these two of P6opaque's hook: the default arm's
+# ("reprop %s unsupported in P6Opaque %s") and the string fold's.
+P6OPAQUE_HOOK_COMMENT = re.compile(r"unsupported in P6Opaque |^unboxed literal string$")
 # Operand that carries the type, by position, of the general instructions.
 TYPE_OPERAND = {"box": 2, "unbox": 1, "decont": 1}
 GENERAL = re.compile(r"^(box|unbox|decont)_[iuns]$")
@@ -78,9 +87,9 @@ def squeeze(text):
 
 def main():
     arguments = sys.argv[1:]
-    keep_p6opaque_constants = False
+    keep_p6opaque_instructions = False
     if len(arguments) == 3 and arguments[2] == "--ops=p6opaque":
-        keep_p6opaque_constants = True
+        keep_p6opaque_instructions = True
         arguments = arguments[:2]
     if len(arguments) != 2:
         sys.stderr.write("usage: spesh-census.py SPESH_LOG PROGRAM_FILE [--ops=p6opaque]\n")
@@ -154,13 +163,16 @@ def main():
                 instruction, rest = instruction_match.group(1), instruction_match.group(2)
                 comments = pending_comments
                 pending_comments = []
-                if not (INTERESTING.match(instruction)
-                        or (keep_p6opaque_constants and P6OPAQUE_CONSTANTS.match(instruction))):
+                interesting = bool(INTERESTING.match(instruction)
+                                   or (keep_p6opaque_instructions and P6OPAQUE_CONSTANTS.match(instruction)))
+                if not interesting and not keep_p6opaque_instructions:
                     continue
                 trailing = TRAILING_COMMENT.match(rest)
                 if trailing:
                     rest = trailing.group(1)
                     comments = comments + [squeeze(trailing.group(2))]
+                if not interesting and not any(P6OPAQUE_HOOK_COMMENT.search(comment) for comment in comments):
+                    continue
                 operands = squeeze(rest)
                 type_register = None
                 general = GENERAL.match(instruction)

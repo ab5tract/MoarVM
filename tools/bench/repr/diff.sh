@@ -100,7 +100,12 @@
 # name the program gave the type; an instruction a hook was asked about and
 # left alone has a line that says so. For the P6opaque programs the census
 # is made with --ops=p6opaque, which also keeps const_i64, const_n64 and
-# const_s (what the hook's unbox arms fold a known value into). The census
+# const_s (what the hook's unbox arms fold a known value into), sp_getvc_o
+# and sp_getvt_o (what it makes of a getattr_o of an auto-vivifying
+# attribute in a type that is not a mixin), and any instruction that carries
+# the hook's comment "reprop <op> unsupported in P6Opaque <type>" (an op it
+# has no arm for, left as it is) or "unboxed literal string" (an unbox of a
+# known string box, folded into sp_getspeshslot). The census
 # is taken on the spesh setting only: with a --settings list without spesh
 # there is none. The log is deleted once it is reduced
 # (the Raku one is about 1 GB), and also when the run, the reduction or the
@@ -713,6 +718,8 @@ for program in $census_programs; do
 done
 if [ "$settings" = "spesh nospesh" ]; then
     same_setting_words="the two settings print the same lines"
+elif [ "$settings" = "$first_setting" ]; then
+    same_setting_words="one setting, $settings: no two settings to compare"
 else
     same_setting_words="the settings $settings print the same lines"
 fi
