@@ -92,6 +92,41 @@ size_t moar_probe_sizeof_p6str_body(void) { return sizeof(MVMP6strBody); }
 size_t moar_probe_sizeof_p6str(void) { return sizeof(MVMP6str); }
 size_t moar_probe_offsetof_p6str_body_value(void) { return offsetof(MVMP6str, body.value); }
 size_t moar_probe_alignof_pointer(void) { return MOAR_PROBE_ALIGNOF(void *); }
+/* P6opaque's body, object, name map and REPR data (P6opaque.h), every
+ * field, which a Zig P6opaque has to lay out as the C does: the JIT reads
+ * the body's `replaced` at its offset (P6opaque.h's MVM_p6opaque_real_data),
+ * and the specialiser, serialization and the other REPRs read the REPR data
+ * through these structs. */
+size_t moar_probe_sizeof_p6opaque_body(void) { return sizeof(MVMP6opaqueBody); }
+size_t moar_probe_sizeof_p6opaque(void) { return sizeof(MVMP6opaque); }
+size_t moar_probe_sizeof_p6opaque_name_map(void) { return sizeof(MVMP6opaqueNameMap); }
+size_t moar_probe_sizeof_p6opaque_repr_data(void) { return sizeof(MVMP6opaqueREPRData); }
+size_t moar_probe_offsetof_p6opaque_body_replaced(void) { return offsetof(MVMP6opaqueBody, replaced); }
+size_t moar_probe_offsetof_p6opaque_common(void) { return offsetof(MVMP6opaque, common); }
+size_t moar_probe_offsetof_p6opaque_body(void) { return offsetof(MVMP6opaque, body); }
+size_t moar_probe_offsetof_p6opaque_name_map_class_key(void) { return offsetof(MVMP6opaqueNameMap, class_key); }
+size_t moar_probe_offsetof_p6opaque_name_map_names(void) { return offsetof(MVMP6opaqueNameMap, names); }
+size_t moar_probe_offsetof_p6opaque_name_map_slots(void) { return offsetof(MVMP6opaqueNameMap, slots); }
+size_t moar_probe_offsetof_p6opaque_name_map_num_attrs(void) { return offsetof(MVMP6opaqueNameMap, num_attrs); }
+size_t moar_probe_offsetof_p6opaque_repr_data_num_attributes(void) { return offsetof(MVMP6opaqueREPRData, num_attributes); }
+size_t moar_probe_offsetof_p6opaque_repr_data_pos_del_slot(void) { return offsetof(MVMP6opaqueREPRData, pos_del_slot); }
+size_t moar_probe_offsetof_p6opaque_repr_data_ass_del_slot(void) { return offsetof(MVMP6opaqueREPRData, ass_del_slot); }
+size_t moar_probe_offsetof_p6opaque_repr_data_mi(void) { return offsetof(MVMP6opaqueREPRData, mi); }
+size_t moar_probe_offsetof_p6opaque_repr_data_unbox_int_slot(void) { return offsetof(MVMP6opaqueREPRData, unbox_int_slot); }
+size_t moar_probe_offsetof_p6opaque_repr_data_unbox_uint_slot(void) { return offsetof(MVMP6opaqueREPRData, unbox_uint_slot); }
+size_t moar_probe_offsetof_p6opaque_repr_data_unbox_num_slot(void) { return offsetof(MVMP6opaqueREPRData, unbox_num_slot); }
+size_t moar_probe_offsetof_p6opaque_repr_data_unbox_str_slot(void) { return offsetof(MVMP6opaqueREPRData, unbox_str_slot); }
+size_t moar_probe_offsetof_p6opaque_repr_data_gc_obj_mark_offsets_count(void) { return offsetof(MVMP6opaqueREPRData, gc_obj_mark_offsets_count); }
+size_t moar_probe_offsetof_p6opaque_repr_data_gc_obj_mark_offsets(void) { return offsetof(MVMP6opaqueREPRData, gc_obj_mark_offsets); }
+size_t moar_probe_offsetof_p6opaque_repr_data_attribute_offsets(void) { return offsetof(MVMP6opaqueREPRData, attribute_offsets); }
+size_t moar_probe_offsetof_p6opaque_repr_data_flattened_stables(void) { return offsetof(MVMP6opaqueREPRData, flattened_stables); }
+size_t moar_probe_offsetof_p6opaque_repr_data_auto_viv_values(void) { return offsetof(MVMP6opaqueREPRData, auto_viv_values); }
+size_t moar_probe_offsetof_p6opaque_repr_data_unbox_slots(void) { return offsetof(MVMP6opaqueREPRData, unbox_slots); }
+size_t moar_probe_offsetof_p6opaque_repr_data_name_to_index_mapping(void) { return offsetof(MVMP6opaqueREPRData, name_to_index_mapping); }
+size_t moar_probe_offsetof_p6opaque_repr_data_initialize_slots(void) { return offsetof(MVMP6opaqueREPRData, initialize_slots); }
+size_t moar_probe_offsetof_p6opaque_repr_data_gc_mark_slots(void) { return offsetof(MVMP6opaqueREPRData, gc_mark_slots); }
+size_t moar_probe_offsetof_p6opaque_repr_data_gc_cleanup_slots(void) { return offsetof(MVMP6opaqueREPRData, gc_cleanup_slots); }
+size_t moar_probe_offsetof_p6opaque_repr_data_storage_spec(void) { return offsetof(MVMP6opaqueREPRData, storage_spec); }
 /* The allocation wrappers of alloc.h, compiled as libmoar's C compiles them
  * (Zig code calls translate-c's translation of the same inline functions):
  * alloc_wrappers_test.zig checks that none answers a request for 0 bytes
