@@ -2,11 +2,14 @@
 # REPR differential runner (specs
 # traces/llm/specs/2026-11-16-zig-vmarray-repr-design.md and
 # traces/llm/specs/2026-12-04-zig-p6-family-reprs-design.md, section 7, items
-# 2 and 3 of each): the output of the programs that drive a REPR, compared
-# byte for byte between two prefixes.
+# 2 and 3 of each; traces/llm/specs/2026-12-11-zig-p6opaque-repr-design.md,
+# section 2): the output of the programs that drive a REPR, compared byte for
+# byte between two prefixes.
 #
-# The programs, all in this directory, in two sets. --programs=vmarray (the
-# default) runs the first set, --programs=p6 the second, --programs=all both:
+# The programs, all in this directory, in three sets. --programs=vmarray (the
+# default) runs the first set, --programs=p6 the second, --programs=all both
+# (all stays the VMArray and P6 sets, so that earlier records remain
+# comparable), --programs=p6opaque the third:
 #   vmarray:
 #   diff-nqp   vmarray-diff.nqp    every operation over every slot kind
 #   diff-raku  vmarray-diff.raku   native references, atomics, Rakudo's arrays
@@ -23,14 +26,33 @@
 #                                  attributes, NativeCall's sizes, Num and Str
 #   p6-serial  p6-serial.nqp       serialized bytes of types and boxes of the
 #                                  three REPRs
-# For each side (base, then head), each program and each of two spesh
-# settings the script runs the program K times with
+#   p6opaque:
+#   p6opaque-attrs    p6opaque-attrs.nqp    attributes of every kind, read
+#                                           and bound through each class
+#                                           handle, single and multiple
+#                                           inheritance, replaced bodies
+#   p6opaque-autoviv  p6opaque-autoviv.nqp  auto-vivification,
+#                                           is_attribute_initialized, the
+#                                           atomic attribute operations
+#   p6opaque-box      p6opaque-box.nqp      box and unbox of each primitive,
+#                                           the delegates
+#   p6opaque-mixin    p6opaque-mixin.raku   Rakudo's does and but, rebless
+#   p6opaque-serial   p6opaque-serial.nqp   serialized bytes of P6opaque
+#                                           types and objects
+#   p6opaque-errors   p6opaque-errors.nqp   the error messages of P6opaque.c
+# For each side (base, then head), each program and each setting of
+# --settings (default "spesh nospesh") the script runs the program K times
+# with
 #     LD_LIBRARY_PATH=<prefix>/lib
 # and, for the setting
-#     spesh    MVM_SPESH_DISABLE unset and MVM_SPESH_BLOCKING=1 (the program
-#              waits for the specializer, so what runs specialized and
-#              compiled does not depend on thread timing),
-#     nospesh  MVM_SPESH_DISABLE=1.
+#     spesh        MVM_SPESH_DISABLE unset and MVM_SPESH_BLOCKING=1 (the
+#                  program waits for the specializer, so what runs
+#                  specialized and compiled does not depend on thread
+#                  timing),
+#     nospesh      MVM_SPESH_DISABLE=1,
+#     spesh-async  neither (the specializer runs on its own thread as it
+#                  does by default),
+#     nojit        MVM_SPESH_BLOCKING=1 and MVM_JIT_DISABLE=1.
 # The nqp programs run through --nqp (default
 # /tmp/claude-1000/tune-zig-prefix/bin/nqp-m), the Raku one through --rakudo
 # (default $RAKUDO, else the in-tree
@@ -51,19 +73,23 @@
 # process has mapped (from /proc/self/maps) and the variables of those
 # families it sees; the library must lie under the side's prefix, else the
 # script stops with exit 4. The probes are logged in <DIR>/libmoar.log.
-# Then, per side and per serialization program of the set (serial, p6-serial
-# or both), the serialization cross-read: the side deserializes what the
-# other side serialized,
+# Then, per side and per serialization program of the set (serial,
+# p6-serial, both, or p6opaque-serial), the serialization cross-read: the
+# side deserializes what the other side serialized,
 #     vmarray-serial.nqp --read=<DIR>/<other>-serial-<setting>-1.out
 #         > <DIR>/<side>-serial-read-<setting>.out
 #     p6-serial.nqp --read=<DIR>/<other>-p6-serial-<setting>-1.out
 #         > <DIR>/<side>-p6-serial-read-<setting>.out
+#     p6opaque-serial.nqp --read=<DIR>/<other>-p6opaque-serial-<setting>-1.out
+#         > <DIR>/<side>-p6opaque-serial-read-<setting>.out
 # and that must equal the `.roundtrip` lines of the writer's own output
-# (<DIR>/<other>-serial-<setting>.expect, <DIR>/<other>-p6-serial-<setting>.expect).
+# (<DIR>/<other>-serial-<setting>.expect, <DIR>/<other>-p6-serial-<setting>.expect,
+# <DIR>/<other>-p6opaque-serial-<setting>.expect).
 #
-# The spesh census (P6 set only). The differential programs print values, and
-# a REPR whose spesh hook chose another instruction, or none, can print the
-# same values. So every run of p6int, p6num, p6str and p6-raku with the spesh
+# The spesh census (P6 and P6opaque sets). The differential programs print
+# values, and a REPR whose spesh hook chose another instruction, or none,
+# can print the same values. So every run of p6int, p6num, p6str and
+# p6-raku, and of every P6opaque program but p6opaque-serial, with the spesh
 # setting also has MVM_SPESH_LOG=<DIR>/<side>-<program>-spesh-<i>.spesh.log,
 # and spesh-census.py (beside this script; its header gives the line format)
 # reduces the log to
@@ -72,20 +98,26 @@
 # specialiser left or produced in the program's own routines, keyed by the
 # routine (the loops are named census_<type>_<operation>) and by the debug
 # name the program gave the type; an instruction a hook was asked about and
-# left alone has a line that says so. The log is deleted once it is reduced
+# left alone has a line that says so. For the P6opaque programs the census
+# is made with --ops=p6opaque, which also keeps const_i64, const_n64 and
+# const_s (what the hook's unbox arms fold a known value into). The census
+# is taken on the spesh setting only: with a --settings list without spesh
+# there is none. The log is deleted once it is reduced
 # (the Raku one is about 1 GB), and also when the run, the reduction or the
 # script itself fails before that, unless P6_KEEP_SPESH_LOG=1 is in the
 # environment (then a failure leaves the log of the failed run in DIR). The
 # censuses of a side's K runs must be equal, and the base's equal to the
 # head's. A census must not be empty (exit 4), with --compare-only too.
 #
-# The two settings (P6 set only). Each P6 program prints the same lines with
-# the specialiser and without it, by construction (what would differ is kept
-# out of the output: OB29, OB30 and D9 of traces/llm/bench/p6-differences.md).
-# So for each side and each P6 program the first spesh output must equal the
-# first nospesh output, and likewise the two cross-read outputs. The VMArray
-# set is not held to this: its `*.mega.*` lines differ between the settings
-# by design.
+# The settings (P6 and P6opaque sets). Each P6 program, and each P6opaque
+# program but p6opaque-serial, prints the same lines with the specialiser
+# and without it, by construction (what would differ is kept out of the
+# output: OB29, OB30 and D9 of traces/llm/bench/p6-differences.md). So for
+# each side and each such program the first output of every setting must
+# equal the first output of the first setting of the list (with the default
+# list: the spesh output equals the nospesh output), and likewise the
+# cross-read outputs of p6-serial. The VMArray set is not held to this: its
+# `*.mega.*` lines differ between the settings by design.
 #
 # Checks, in this order:
 #   * a run that exits non-zero, times out or writes to stderr, or a probe
@@ -98,8 +130,9 @@
 #     that undefined-lines.txt (beside this script) does not list, a
 #     different number of lines, or a cross-read that differs: exit 1 naming
 #     the first differing line. So is a census line of the head that differs
-#     from the base's (the first differing line is named), and a P6 program
-#     that prints different lines with the two settings on one side;
+#     from the base's (the first differing line is named), and a P6 or
+#     P6opaque program held to it that prints different lines with two
+#     settings on one side;
 #   * if base and head differ, but only in lines listed in
 #     undefined-lines.txt (lines whose value in C is undefined; it lists
 #     none since the C defines a splice of an array into itself, so today
@@ -115,13 +148,16 @@
 #   * exit 0 "identical" with the line counts.
 #
 # Usage: tools/bench/repr/diff.sh --base=PREFIX --head=PREFIX --out=DIR
-#            [--programs=vmarray|p6|all (default vmarray)]
+#            [--programs=vmarray|p6|p6opaque|all (default vmarray)]
+#            [--settings="LIST" (default "spesh nospesh")]
 #            [--runs=K (default 3)] [--nqp=PATH] [--rakudo=PATH]
-#        tools/bench/repr/diff.sh --compare-only [--programs=SET] [--runs=K] --out=DIR
+#        tools/bench/repr/diff.sh --compare-only [--programs=SET] [--settings="LIST"] [--runs=K] --out=DIR
 #        tools/bench/repr/diff.sh --help
+# LIST holds settings of spesh, nospesh, spesh-async and nojit, separated by
+# blanks, each once; the runs and checks go in the list's order.
 # PREFIX is an install (<prefix>/lib/libmoar.so). DIR must not exist, except
 # with --compare-only, which runs nothing and repeats the checks on the
-# outputs already in DIR (K and SET as in the run that made them; it first deletes
+# outputs already in DIR (K, SET and LIST as in the run that made them; it first deletes
 # the undefined-*.txt and model-*.txt files an earlier pass left there, so
 # its verdict rests on this pass alone). The two
 # PREFIX strings must be of equal length (the install path is baked into
@@ -146,7 +182,7 @@ set -e
 
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 
-base= head= out= runs=3 compare_only= program_set=vmarray
+base= head= out= runs=3 compare_only= program_set=vmarray settings="spesh nospesh"
 nqp=/tmp/claude-1000/tune-zig-prefix/bin/nqp-m
 rakudo=${RAKUDO:-/home/longwalker/code/raku/x.core/zmoarz/rakudo/rakudo-m}
 for a in "$@"; do
@@ -156,6 +192,7 @@ for a in "$@"; do
         --out=*)    out=${a#--out=} ;;
         --runs=*)   runs=${a#--runs=} ;;
         --programs=*) program_set=${a#--programs=} ;;
+        --settings=*) settings=${a#--settings=} ;;
         --nqp=*)    nqp=${a#--nqp=} ;;
         --rakudo=*) rakudo=${a#--rakudo=} ;;
         --compare-only) compare_only=1 ;;
@@ -167,6 +204,18 @@ usage() { echo "diff.sh: $1 (see --help)" >&2; exit 64; }
 [ -n "$out" ] || usage "--out is required"
 case $out in /*) ;; *) out=$PWD/$out ;; esac
 case $runs in ''|*[!0-9]*|0) usage "--runs must be a positive number" ;; esac
+# The settings, each known and named once; blanks squeezed.
+settings_seen=
+for setting in $settings; do
+    case $setting in
+        spesh|nospesh|spesh-async|nojit) ;;
+        *) usage "--settings: unknown setting '$setting' (spesh, nospesh, spesh-async, nojit)" ;;
+    esac
+    case " $settings_seen " in *" $setting "*) usage "--settings names $setting twice" ;; esac
+    settings_seen="${settings_seen:+$settings_seen }$setting"
+done
+[ -n "$settings_seen" ] || usage "--settings is empty"
+settings=$settings_seen
 if [ -n "$compare_only" ]; then
     [ -d "$out" ] || usage "$out is not a directory"
 else
@@ -221,21 +270,27 @@ spesh_census="$root/tools/bench/repr/spesh-census.py"
 vmarray_programs="diff-nqp diff-raku serial devirt"
 p6_programs="p6int p6num p6str p6-raku p6-serial"
 p6_census_programs="p6int p6num p6str p6-raku"
+p6opaque_programs="p6opaque-attrs p6opaque-autoviv p6opaque-box p6opaque-mixin p6opaque-serial p6opaque-errors"
+p6opaque_census_programs="p6opaque-attrs p6opaque-autoviv p6opaque-box p6opaque-mixin p6opaque-errors"
 # serial_programs: the programs of the set that have a cross-read.
 # census_programs: those whose spesh runs are reduced to a census.
-# same_setting_programs: those that must print the same lines with both
-# settings.
+# same_setting_programs: those that must print the same lines with every
+# setting.
 case $program_set in
-    vmarray) programs=$vmarray_programs serial_programs="serial" census_programs= same_setting_programs= ;;
-    p6)      programs=$p6_programs serial_programs="p6-serial" census_programs=$p6_census_programs same_setting_programs=$p6_programs ;;
-    all)     programs="$vmarray_programs $p6_programs" serial_programs="serial p6-serial" census_programs=$p6_census_programs same_setting_programs=$p6_programs ;;
-    *)       usage "--programs must be vmarray, p6 or all, not '$program_set'" ;;
+    vmarray)  programs=$vmarray_programs serial_programs="serial" census_programs= same_setting_programs= ;;
+    p6)       programs=$p6_programs serial_programs="p6-serial" census_programs=$p6_census_programs same_setting_programs=$p6_programs ;;
+    all)      programs="$vmarray_programs $p6_programs" serial_programs="serial p6-serial" census_programs=$p6_census_programs same_setting_programs=$p6_programs ;;
+    p6opaque) programs=$p6opaque_programs serial_programs="p6opaque-serial" census_programs=$p6opaque_census_programs same_setting_programs=$p6opaque_census_programs ;;
+    *)        usage "--programs must be vmarray, p6, p6opaque or all, not '$program_set'" ;;
 esac
+# The census is taken on the spesh setting only.
+case " $settings " in *" spesh "*) ;; *) census_programs= ;; esac
 # has_census PROGRAM: whether PROGRAM's spesh runs are reduced to a census.
 has_census() {
     case " $census_programs " in *" $1 "*) return 0 ;; *) return 1 ;; esac
 }
-settings="spesh nospesh"
+# The setting the others are compared with for same_setting_programs.
+first_setting=${settings%% *}
 max_load=2.0
 
 # first_diff A B: the first line where files A and B differ. Lines are cut
@@ -321,15 +376,17 @@ trap 'exit 143' TERM HUP
 run_env() {
     re_prefix=$1 re_setting=$2
     shift 2
-    if [ "$re_setting" = spesh ]; then
-        spesh_env="MVM_SPESH_BLOCKING=1"
-    else
-        spesh_env="MVM_SPESH_DISABLE=1"
-    fi
+    # The setting's variables, as words for env (none for spesh-async).
+    case $re_setting in
+        spesh)       spesh_env="MVM_SPESH_BLOCKING=1" ;;
+        nospesh)     spesh_env="MVM_SPESH_DISABLE=1" ;;
+        spesh-async) spesh_env= ;;
+        nojit)       spesh_env="MVM_SPESH_BLOCKING=1 MVM_JIT_DISABLE=1" ;;
+    esac
     # shellcheck disable=SC2086
     env $scrub \
         LD_LIBRARY_PATH="$re_prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-        RAKUDO_NO_PRECOMPILATION=1 "$spesh_env" ${spesh_log_file:+MVM_SPESH_LOG=$spesh_log_file} \
+        RAKUDO_NO_PRECOMPILATION=1 $spesh_env ${spesh_log_file:+MVM_SPESH_LOG=$spesh_log_file} \
         systemd-run --user --scope -q -p MemoryMax=8G timeout 900 "$@"
 }
 
@@ -396,6 +453,12 @@ command_of() {
         p6str)     echo "$nqp tools/bench/repr/p6str-diff.nqp" ;;
         p6-raku)   echo "$rakudo $native_call_include tools/bench/repr/p6-diff.raku" ;;
         p6-serial) echo "$nqp tools/bench/repr/p6-serial.nqp" ;;
+        p6opaque-attrs)   echo "$nqp tools/bench/repr/p6opaque-attrs.nqp" ;;
+        p6opaque-autoviv) echo "$nqp tools/bench/repr/p6opaque-autoviv.nqp" ;;
+        p6opaque-box)     echo "$nqp tools/bench/repr/p6opaque-box.nqp" ;;
+        p6opaque-mixin)   echo "$rakudo tools/bench/repr/p6opaque-mixin.raku" ;;
+        p6opaque-serial)  echo "$nqp tools/bench/repr/p6opaque-serial.nqp" ;;
+        p6opaque-errors)  echo "$nqp tools/bench/repr/p6opaque-errors.nqp" ;;
     esac
 }
 # The serialization program behind a cross-read.
@@ -403,6 +466,7 @@ serial_source_of() {
     case $1 in
         serial)    echo tools/bench/repr/vmarray-serial.nqp ;;
         p6-serial) echo tools/bench/repr/p6-serial.nqp ;;
+        p6opaque-serial) echo tools/bench/repr/p6opaque-serial.nqp ;;
     esac
 }
 # The file name of a census program, as the specialiser's log gives it.
@@ -412,6 +476,14 @@ census_source_of() {
         p6num)   echo p6num-diff.nqp ;;
         p6str)   echo p6str-diff.nqp ;;
         p6-raku) echo p6-diff.raku ;;
+        p6opaque-mixin) echo p6opaque-mixin.raku ;;
+        p6opaque-*)     echo "$1.nqp" ;;
+    esac
+}
+# The options of spesh-census.py for a census program (none for the P6 set).
+census_options_of() {
+    case $1 in
+        p6opaque-*) echo --ops=p6opaque ;;
     esac
 }
 
@@ -432,7 +504,8 @@ if [ -z "$compare_only" ]; then
                     # shellcheck disable=SC2046
                     run_one "$prefix" "$setting" "$out/$side-$program-$setting-$i" $(command_of "$program")
                     if [ -n "$spesh_log_file" ]; then
-                        if ! python3 "$spesh_census" "$spesh_log_file" "$(census_source_of "$program")" > "$out/$side-$program-$setting-$i.census"; then
+                        # shellcheck disable=SC2046
+                        if ! python3 "$spesh_census" "$spesh_log_file" "$(census_source_of "$program")" $(census_options_of "$program") > "$out/$side-$program-$setting-$i.census"; then
                             echo "diff.sh: spesh-census.py failed on $spesh_log_file" >&2
                             exit 4
                         fi
@@ -580,22 +653,35 @@ for program in $census_programs; do
         differ=1
     fi
 done
-# The two settings of one side: the same lines.
+# The settings of one side: the same lines. Each setting after the first is
+# compared with the first (spesh against nospesh with the default list).
+# how_differs SETTING: the words of the message for the first setting
+# against SETTING.
+how_differs() {
+    if [ "$first_setting $1" = "spesh nospesh" ]; then
+        echo "with the specialiser and without it"
+    else
+        echo "with the settings $first_setting and $1"
+    fi
+}
 for side in base head; do
     for program in $same_setting_programs; do
-        if ! cmp -s "$out/$side-$program-spesh-1.out" "$out/$side-$program-nospesh-1.out"; then
-            echo "diff.sh: $side prints different lines with the specialiser and without it ($program), first difference at" >&2
-            first_diff "$out/$side-$program-spesh-1.out" "$out/$side-$program-nospesh-1.out" >&2
-            differ=1
-        fi
-        case " $serial_programs " in
-            *" $program "*)
-                if ! cmp -s "$out/$side-$program-read-spesh.out" "$out/$side-$program-read-nospesh.out"; then
-                    echo "diff.sh: $side prints different lines with the specialiser and without it (the cross-read of $program), first difference at" >&2
-                    first_diff "$out/$side-$program-read-spesh.out" "$out/$side-$program-read-nospesh.out" >&2
-                    differ=1
-                fi ;;
-        esac
+        for setting in $settings; do
+            [ "$setting" != "$first_setting" ] || continue
+            if ! cmp -s "$out/$side-$program-$first_setting-1.out" "$out/$side-$program-$setting-1.out"; then
+                echo "diff.sh: $side prints different lines $(how_differs "$setting") ($program), first difference at" >&2
+                first_diff "$out/$side-$program-$first_setting-1.out" "$out/$side-$program-$setting-1.out" >&2
+                differ=1
+            fi
+            case " $serial_programs " in
+                *" $program "*)
+                    if ! cmp -s "$out/$side-$program-read-$first_setting.out" "$out/$side-$program-read-$setting.out"; then
+                        echo "diff.sh: $side prints different lines $(how_differs "$setting") (the cross-read of $program), first difference at" >&2
+                        first_diff "$out/$side-$program-read-$first_setting.out" "$out/$side-$program-read-$setting.out" >&2
+                        differ=1
+                    fi ;;
+            esac
+        done
     done
 done
 [ "$differ" = 0 ] || exit 1
@@ -625,5 +711,10 @@ census_summary=
 for program in $census_programs; do
     census_summary="$census_summary $program $(wc -l < "$out/base-$program-spesh-1.census" | tr -d ' ')"
 done
-echo "diff.sh: identical ($runs runs a side; lines:$summary; cross-read identical${census_summary:+; spesh census identical, lines:$census_summary}${same_setting_programs:+; the two settings print the same lines})" >&2
+if [ "$settings" = "spesh nospesh" ]; then
+    same_setting_words="the two settings print the same lines"
+else
+    same_setting_words="the settings $settings print the same lines"
+fi
+echo "diff.sh: identical ($runs runs a side; lines:$summary; cross-read identical${census_summary:+; spesh census identical, lines:$census_summary}${same_setting_programs:+; $same_setting_words})" >&2
 exit 0

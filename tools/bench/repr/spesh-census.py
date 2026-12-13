@@ -3,7 +3,7 @@
 specialiser left or produced for box, unbox, decont and attribute access in
 the program's own routines.
 
-Usage: spesh-census.py SPESH_LOG PROGRAM_FILE > CENSUS
+Usage: spesh-census.py SPESH_LOG PROGRAM_FILE [--ops=p6opaque] > CENSUS
 
 SPESH_LOG is what a run with MVM_SPESH_LOG=<file> (and MVM_SPESH_BLOCKING=1)
 wrote. PROGRAM_FILE is the program's file name (p6int-diff.nqp): a routine
@@ -38,12 +38,16 @@ interest:
 A specialisation without any such instruction prints `<routine> #<n>: (none)`.
 Instructions of interest: box_*, unbox_*, decont_*, sp_fastbox_*,
 sp_fastcreate, sp_get_*, sp_bind_*, the getattr and bindattr forms and
-sp_p6oget_*, sp_p6obind_*.
+sp_p6oget_*, sp_p6obind_*. With --ops=p6opaque also const_i64, const_n64 and
+const_s (P6opaque's hook folds the unbox of a known value into a constant),
+and sp_getvc_o and sp_getvt_o (its getattr of an auto-vivifying attribute
+in a type that is not a mixin), for the P6opaque programs; without the
+option the output is what it was before the option existed.
 
 Nothing printed is an address: a type is named by the debug name the program
 gave it. tools/bench/repr/diff.sh --programs=p6 makes one census per run of
 the spesh setting and requires the censuses of a side to be equal and the
-base's equal to the head's.
+base's equal to the head's; --programs=p6opaque the same with --ops=p6opaque.
 """
 import re
 import sys
@@ -53,6 +57,8 @@ INTERESTING = re.compile(
     r"|sp_fastbox_\w+|sp_fastcreate|sp_get_\w+|sp_bind_\w+"
     r"|(?:get|bind)attrs?_[iunso]|sp_p6o(?:get|bind)\w*)$"
 )
+# What --ops=p6opaque adds to INTERESTING.
+P6OPAQUE_CONSTANTS = re.compile(r"^(?:const_(?:i64|n64|s)|sp_getv[ct]_o)$")
 # Operand that carries the type, by position, of the general instructions.
 TYPE_OPERAND = {"box": 2, "unbox": 1, "decont": 1}
 GENERAL = re.compile(r"^(box|unbox|decont)_[iuns]$")
@@ -71,10 +77,15 @@ def squeeze(text):
 
 
 def main():
-    if len(sys.argv) != 3:
-        sys.stderr.write("usage: spesh-census.py SPESH_LOG PROGRAM_FILE\n")
+    arguments = sys.argv[1:]
+    keep_p6opaque_constants = False
+    if len(arguments) == 3 and arguments[2] == "--ops=p6opaque":
+        keep_p6opaque_constants = True
+        arguments = arguments[:2]
+    if len(arguments) != 2:
+        sys.stderr.write("usage: spesh-census.py SPESH_LOG PROGRAM_FILE [--ops=p6opaque]\n")
         return 64
-    log_path, program_file = sys.argv[1], sys.argv[2]
+    log_path, program_file = arguments[0], arguments[1]
     specialization_counts = {}
     # state: None outside an After graph; "head" on the line after "After:";
     # "graph" in the instructions; "facts" in the facts.
@@ -143,7 +154,8 @@ def main():
                 instruction, rest = instruction_match.group(1), instruction_match.group(2)
                 comments = pending_comments
                 pending_comments = []
-                if not INTERESTING.match(instruction):
+                if not (INTERESTING.match(instruction)
+                        or (keep_p6opaque_constants and P6OPAQUE_CONSTANTS.match(instruction))):
                     continue
                 trailing = TRAILING_COMMENT.match(rest)
                 if trailing:

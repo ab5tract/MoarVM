@@ -1,8 +1,9 @@
 # tools/bench/repr: the REPR differential programs and their runner
 
-Two sets of programs: the VMArray set (below) and the P6 family set (P6int,
-P6num and P6str; the section "The P6 family set"). `diff.sh` runs either or
-both.
+Three sets of programs: the VMArray set (below), the P6 family set (P6int,
+P6num and P6str; the section "The P6 family set") and the P6opaque set (the
+section "The P6opaque set"). `diff.sh` runs one set, or the first two
+together.
 
 ## The VMArray set
 
@@ -48,7 +49,7 @@ one REPR, or two of the three REPRs, behave differently are listed in
 | `p6str-diff.nqp` | P6str: `compose.*` (it does nothing), `spec.*`, `value.<type>.<value>` (13 strings: empty, short, combining characters, long ones in each storage form, the null string), `kind.*`, `isstr.*`, `clone.*`, `opaque.*`, `gc.*` (boxes held across collections; old objects given new strings through `bindattr_s`, which ends in `MVMP6str_set_str`, and through `bindattr` with a box, which ends in P6str's `copy_to`; the `overwritten` cases read only after the nursery has been written over, see "The collector cases" below), `loop.*`. A string prints as its length, first code points and SHA-1. |
 | `p6-diff.raku` | The Raku half: `type.*` (Rakudo's native types and NativeCall's types with C type codes: spec and `nativesizeof`), `cstruct.*` (a CStruct class with a member of every native type between guard bytes, bound and read through both the signed and the unsigned operations; members with C type codes), `ref.*` (`nqp::getattrref_i`, `_u`, `_n`, `_s` on the attributes of an ordinary class, assigned and read through), `atomic.*`, `box.*` (Rakudo's Num and Str, whose value is a P6num and a P6str inside a P6opaque object), `native.variadic.*` (a P6int object as a variadic argument of the C library's `snprintf`: the one caller of `MVMP6int_is_unsigned`; the call is made, but the function's answer does not change what arrives, see the program), `loop.*`. It needs NativeCall: `diff.sh` passes `-I<rakudo>/lib` when the `rakudo-m` it runs has a `lib/NativeCall.rakumod` beside it. |
 | `p6-serial.nqp` | The serialization record: one serialization context per case with a type and boxes of it (every P6int width and signedness, both P6num widths, a P6str type), boxes of nqp's own types, a list of boot-type boxes (written inline by the serializer), a P6opaque object with an attribute of every kind, and types a failed compose left at a width the deserializers reject or (P6num, the integer widths 1, 2, 4, 8 and 16) accept. Output and `--read=FILE` as in `vmarray-serial.nqp`; before it describes a context the reader asks for every object, collects, writes the nursery over and collects again (the deserialized objects are old and their strings young: P6str's `deserialize` and the inline boot box's `MVMP6str_set_str` need their write barriers for the description to come out). |
-| `spesh-census.py` | `spesh-census.py SPESH_LOG PROGRAM_FILE`: reduces the specialiser's log of one run (`MVM_SPESH_LOG`) to the census of the program's own routines, one line per box, unbox, decont and attribute instruction that the specialiser left or produced, with the comment the REPR's hook wrote on an instruction it rewrote, and `not rewritten, type <name>` on one a hook was asked about and left alone. `diff.sh --programs=p6` runs it; "The spesh census" below. |
+| `spesh-census.py` | `spesh-census.py SPESH_LOG PROGRAM_FILE [--ops=p6opaque]`: reduces the specialiser's log of one run (`MVM_SPESH_LOG`) to the census of the program's own routines, one line per box, unbox, decont and attribute instruction that the specialiser left or produced, with the comment the REPR's hook wrote on an instruction it rewrote, and `not rewritten, type <name>` on one a hook was asked about and left alone. `diff.sh --programs=p6` runs it; "The spesh census" below. With `--ops=p6opaque` (what `diff.sh --programs=p6opaque` passes) it also keeps `const_i64`, `const_n64` and `const_s`, the constants P6opaque's hook leaves where it replaced an unbox of a known box by its value, and `sp_getvc_o`/`sp_getvt_o`, the auto-vivifying reads the hook makes of an attribute read with a container or type object as its auto-viv value; without `--ops` the output is what it was. |
 | `p6-box-bench.nqp` | Not a differential program: the throughput of box, unbox and attribute bind and read, one line per kind (`<kind> <seconds>`). `traces/llm/bench/p6-bench-driver.sh BASE HEAD ROUNDS` runs it on two prefixes, interleaved and pinned to one CPU; the control against itself, and how far a kind's time moves from run to run (5 to 10 percent, pinned), is in `traces/llm/bench/p6-bench-control.md`. Because of that, the comparison of the Zig REPRs with the C ones (`traces/llm/bench/p6-bench.md`; `traces/llm/bench/p6-bench-raw/bar.py CONTROL_DIR RUN_DIR` reads a run against the per-kind bar) also has the sums of kinds (`traces/llm/bench/p6-bench-raw/group-spread.py DIRECTORY`) and, per kind, the user-space instruction count of one process under `perf stat`, which repeats to a few hundredths of a percent: `traces/llm/bench/p6-bench-instructions.sh OUT_DIR BASE HEAD RUNS`. A kind is named on the command line to run it alone (`nqp-m tools/bench/repr/p6-box-bench.nqp attr_i8_read`). |
 
 In these programs a box that is read is first put into an array and taken
@@ -127,6 +128,28 @@ default 16 MB), collect again and only then read. Which deliberate defect in
 `P6str.c` each of them catches was checked on mutated builds:
 `traces/llm/bench/p6-differential.md`, "The mutation check".
 
+## The P6opaque set
+
+Evidence machinery of the P6opaque REPR port
+(`traces/llm/specs/2026-12-11-zig-p6opaque-repr-design.md`, section 2). What
+the C REPR prints, the hook arms and the throw sites each program reaches,
+and the cases left out are recorded in `traces/llm/bench/po-base.md` (raw
+outputs in `traces/llm/bench/po-raw/base/`).
+
+| File | What it is |
+|---|---|
+| `p6opaque-attrs.nqp` | Attributes. Hand-made classes (`nqp::composetype`) laid out four ways: one class, a parent and a child, two parents (the MI flag), and an nqp class with hints. Per layout, every attribute kind (object, int8 to int64, uint8 to uint64, num32, num64, str, a flattened P6bigint) bound with each value of its kind and read with every read op, a patterned bind, a clone, boxed reads and `bindattr` of a box, the hinted ops, the refusals (a mismatched box, a type object, the wrong kind, an unknown attribute). Replaced bodies: an object reblessed through six mixins, a collection after each, then every attribute read. OB67: a container object reblessed and read in a loop. `loop.*`: 100,000 or more binds and reads per attribute, compiled once per attribute from a text in which every routine is named `census_<layout>_<attribute>_<operation>`, as checksums (nums as the hex digits of their bits); object creation loops. |
+| `p6opaque-autoviv.nqp` | Auto-vivification from a list, a hash, a P6opaque template object and a type object, on a plain and a mixin type, `attrinited`; the atomic attribute operations (`casattr`, `atomicbindattr`, the integer ones; their refusals), from four threads with only the totals printed; the vivifying read in loops (plain, mixin, reblessed, an nqp class). |
+| `p6opaque-box.nqp` | Box targets (`is box_target`): int, uint, int and uint together, num, str, a P6bigint, and their combinations, each boxed and read with every unbox op; the unsigned edges (0, 2**31, 2**63, -1 and what each read gives); a big integer box's int cache arm (M10); the refusals; positional and associative delegates, and their natives; loops per box type. A read of a type object prints `refused` without the message, whose wording differs between the settings and is not P6opaque's. |
+| `p6opaque-mixin.raku` | The Raku half: roles mixed into a class with `does` and `but`, a collection between each, every attribute read after; `Int`, `Num` and `Str` mixins (the box reads through the replaced body); loops over constants, so that the hook's literal arms appear in the census. |
+| `p6opaque-serial.nqp` | The serialization record: one context per case (every attribute kind, inheritance, two parents, auto-viv values, each box type, delegates, a reblessed object and a mixin object, objects that refer to each other, a class without attributes, and an uncomposed type, refused by the writer). Output and `--read=FILE` as in `vmarray-serial.nqp`; a P6opaque object prints as its attributes read through the layout its case declares, and its unboxes. |
+| `p6opaque-errors.nqp` | One case per `MVM_exception_throw_adhoc` site of `P6opaque.c` that a program can reach, with the message; the deserializer's sites through blobs that the program crafts from one it serialized (a row parser and writer for the REPR data; see its header). The record lists the sites no program can reach and why. |
+
+The five programs other than `p6opaque-serial.nqp` are run with the
+specialiser's log on the `spesh` setting and reduced to a census
+(`spesh-census.py --ops=p6opaque`), and each is held to printing the same
+lines on every setting of the run.
+
 ## Running
 
     tools/bench/repr/diff.sh --base=/tmp/claude-1000/va-c-base \
@@ -134,7 +157,9 @@ default 16 MB), collect again and only then read. Which deliberate defect in
 
 `--programs=vmarray` (the default) runs the VMArray set, `--programs=p6` the
 P6 family set (five programs and the cross-read of `p6-serial.nqp`),
-`--programs=all` both. The exit codes are the same for every set; 3 can only
+`--programs=p6opaque` the P6opaque set (six programs and the cross-read of
+`p6opaque-serial.nqp`), `--programs=all` the VMArray and the P6 family sets,
+as before the P6opaque set was added. The exit codes are the same for every set; 3 can only
 come from the VMArray set (the P6 set has no line in `undefined-lines.txt`).
 The P6 family's comparison, the control (`-Dzig-reprs=VMArray`: the three
 box REPRs in C) against the default build (all of them in Zig), both sets:
@@ -158,8 +183,20 @@ be on a disk, not in a memory file system.)
 A side is chosen by `LD_LIBRARY_PATH=<prefix>/lib`; the nqp programs run
 through `/tmp/claude-1000/tune-zig-prefix/bin/nqp-m` and the Raku one through
 the in-tree `rakudo-m` with `RAKUDO_NO_PRECOMPILATION=1` (`--nqp=`,
-`--rakudo=` override). The two settings are `spesh` (`MVM_SPESH_DISABLE`
-unset, `MVM_SPESH_BLOCKING=1`) and `nospesh` (`MVM_SPESH_DISABLE=1`).
+`--rakudo=` override). `--settings="LIST"` names the settings, a blank
+separated list of `spesh` (`MVM_SPESH_DISABLE` unset, `MVM_SPESH_BLOCKING=1`),
+`nospesh` (`MVM_SPESH_DISABLE=1`), `spesh-async` (neither: the specialiser
+runs beside the program, as in a normal run) and `nojit`
+(`MVM_SPESH_BLOCKING=1 MVM_JIT_DISABLE=1`); the default is `spesh nospesh`,
+the two settings used before the option existed, and with it every output
+file is what it was. A setting may be named once; an unknown one is misuse
+(exit 64). The census is made on the `spesh` setting only (none if it is not
+in the list), and the same-lines check compares each setting's first output
+with the first setting's. The P6opaque control against itself:
+
+    P=$PWD/.superpowers/pb/po-r-base
+    P6_ALLOW_SAME_SIDE=1 tools/bench/repr/diff.sh --programs=p6opaque         --settings="spesh nospesh spesh-async nojit" --base=$P --head=$P --out=<fresh directory>
+
 `MVM_SPESH_BLOCKING=1` makes the program wait for the specializer, so that
 which code runs specialized and compiled is the same every run; the control's
 output was also the same without it. A full run of the VMArray set on the
