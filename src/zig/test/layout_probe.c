@@ -94,14 +94,23 @@ size_t moar_probe_offsetof_p6str_body_value(void) { return offsetof(MVMP6str, bo
 size_t moar_probe_alignof_pointer(void) { return MOAR_PROBE_ALIGNOF(void *); }
 /* P6opaque's body, object, name map and REPR data (P6opaque.h), every
  * field, which a Zig P6opaque has to lay out as the C does: the JIT reads
- * the body's `replaced` at its offset (P6opaque.h's MVM_p6opaque_real_data),
- * and the specialiser, serialization and the other REPRs read the REPR data
- * through these structs. */
+ * the body's `replaced` at its offset in the object (emit.dasc's
+ * `P6OPAQUE:reg->body.replaced`, macro.expr's `(^getf ,a MVMP6opaque
+ * body.replaced)`), and the specialiser, serialization and the other REPRs
+ * read the REPR data through these structs.
+ * moar_probe_offsetof_p6opaque_body_replaced is that offset, within the
+ * whole object, as the P6 family's moar_probe_offsetof_p6int_body_value,
+ * _p6num_body_value and _p6str_body_value are: it is the one the Zig
+ * P6opaque's layout test compares. moar_probe_offsetof_p6opaque_replaced_in_body
+ * is the offset within MVMP6opaqueBody alone (0), which
+ * MVM_p6opaque_real_data and the REPR functions, handed the body, go by;
+ * the first is the second plus moar_probe_offsetof_p6opaque_body. */
 size_t moar_probe_sizeof_p6opaque_body(void) { return sizeof(MVMP6opaqueBody); }
 size_t moar_probe_sizeof_p6opaque(void) { return sizeof(MVMP6opaque); }
 size_t moar_probe_sizeof_p6opaque_name_map(void) { return sizeof(MVMP6opaqueNameMap); }
 size_t moar_probe_sizeof_p6opaque_repr_data(void) { return sizeof(MVMP6opaqueREPRData); }
-size_t moar_probe_offsetof_p6opaque_body_replaced(void) { return offsetof(MVMP6opaqueBody, replaced); }
+size_t moar_probe_offsetof_p6opaque_body_replaced(void) { return offsetof(MVMP6opaque, body.replaced); }
+size_t moar_probe_offsetof_p6opaque_replaced_in_body(void) { return offsetof(MVMP6opaqueBody, replaced); }
 size_t moar_probe_offsetof_p6opaque_common(void) { return offsetof(MVMP6opaque, common); }
 size_t moar_probe_offsetof_p6opaque_body(void) { return offsetof(MVMP6opaque, body); }
 size_t moar_probe_offsetof_p6opaque_name_map_class_key(void) { return offsetof(MVMP6opaqueNameMap, class_key); }
