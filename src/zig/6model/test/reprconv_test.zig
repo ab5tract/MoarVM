@@ -16,6 +16,13 @@
 //!   interpreter's, the JIT's and the specialiser's `coerce_us` call, gives
 //!   the unsigned decimal form (2**64-1 is not "-1"), cached or not.
 //!
+//! and for OB222 of the P6opaque campaign (traces llm/bench/po-interlude.md
+//! section 7): the integer atomics of a positional or multi-dimensional
+//! reference (`MVM_nativeref_as_atomic_positional_i` and
+//! `MVM_nativeref_as_atomic_multidim_i` of src/6model/reprs/NativeRef.c)
+//! refuse an array type object with the same text, before they ask the
+//! array's REPR for the element's address.
+//!
 //! What throws runs in a forked child (`childRun` of p6int_test.zig).
 //! reprconv.c is C in every `-Dzig-reprs` selection; the array type's REPR
 //! is the Zig VMArray when the selection has it.
@@ -30,6 +37,7 @@ const expectEqual = std.testing.expectEqual;
 const Object = c.MVMObject;
 
 const childRun = int_test.childRun;
+const childPrint = int_test.childPrint;
 
 fn vmString(tc: *c.MVMThreadContext, text: [*:0]const u8) *c.MVMString {
     return c.MVM_string_ascii_decode_nt(tc, tc.instance.*.VMString, text);
@@ -161,6 +169,141 @@ test "at_pos_o and at_key_o hand a type object back as null" {
 
     try expectEqual(tc.instance.*.VMNull, c.MVM_repr_at_pos_o(tc, boot_types.BOOTArray, 0));
     try expectEqual(tc.instance.*.VMNull, c.MVM_repr_at_key_o(tc, boot_types.BOOTHash, vmString(tc, "key")));
+}
+
+// ---- the integer atomics of a reference to an array element -------------------------
+
+/// How a native reference names its element: by one index, or by a list of
+/// indices.
+const ReferenceKind = enum { positional, multidim };
+
+/// The REPR of the array a reference points into.
+const ArrayRepr = enum { vmarray, multidim_array };
+
+/// A new native integer reference type of `reference_kind`, composed as
+/// `nqp::composetype` is given one. The caller has set the gen2 default.
+fn integerReferenceType(tc: *c.MVMThreadContext, reference_kind: ReferenceKind) *Object {
+    const str_consts = &tc.instance.*.str_consts;
+    const boot_types = &tc.instance.*.boot_types;
+    const reference_type: *Object = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_NativeRef).*.type_object_for.?(tc, null);
+    const reference_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    c.MVM_repr_bind_key_o(tc, reference_info, str_consts.type, boot_types.BOOTInt);
+    const kind_name = switch (reference_kind) {
+        .positional => str_consts.positional,
+        .multidim => str_consts.multidim,
+    };
+    c.MVM_repr_bind_key_o(tc, reference_info, str_consts.refkind, c.MVM_repr_box_str(tc, boot_types.BOOTStr, kind_name));
+    const type_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    c.MVM_repr_bind_key_o(tc, type_info, str_consts.nativeref, reference_info);
+    c.MVM_repr_compose(tc, reference_type, type_info);
+    return reference_type;
+}
+
+/// The type of the arrays of `array_repr`: the VM's integer array type, or
+/// a new one-dimensional MultiDimArray type of 64-bit integers named
+/// `Grid`. The caller has set the gen2 default.
+fn integerArrayType(tc: *c.MVMThreadContext, array_repr: ArrayRepr) *Object {
+    const str_consts = &tc.instance.*.str_consts;
+    const boot_types = &tc.instance.*.boot_types;
+    switch (array_repr) {
+        .vmarray => return boot_types.BOOTIntArray,
+        .multidim_array => {
+            const grid_type: *Object = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_MultiDimArray).*.type_object_for.?(tc, null);
+            c.MVM_6model_set_debug_name(tc, grid_type, vmString(tc, "Grid"));
+            const array_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+            c.MVM_repr_bind_key_o(tc, array_info, str_consts.type, boot_types.BOOTInt);
+            c.MVM_repr_bind_key_o(tc, array_info, str_consts.dimensions, c.MVM_repr_box_int(tc, boot_types.BOOTInt, 1));
+            const type_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+            c.MVM_repr_bind_key_o(tc, type_info, str_consts.array, array_info);
+            c.MVM_repr_compose(tc, grid_type, type_info);
+            return grid_type;
+        },
+    }
+}
+
+/// In a child: `MVM_6model_container_atomic_load_i` (the op `atomicload_i`)
+/// of a reference of `reference_kind` to element 1 of an array of
+/// `array_repr`. The array is one of three elements holding 41 at index 1
+/// when `concrete`, else a type object of the array type, allocated in the
+/// nursery with a list right after it: a type object is 24 bytes and has
+/// no body, so what the REPR's `pos_as_atomic` reads as one is the list's
+/// header. Prints whether the list is the type object's neighbour, and the
+/// value loaded when the load returns.
+fn atomicLoadThroughReferenceInChild(tc: *c.MVMThreadContext, reference_kind: ReferenceKind, array_repr: ArrayRepr, concrete: bool) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const boot_types = &tc.instance.*.boot_types;
+    const reference_type = integerReferenceType(tc, reference_kind);
+    const array_type = integerArrayType(tc, array_repr);
+    const index_list = c.MVM_repr_alloc_init(tc, boot_types.BOOTIntArray);
+    c.MVM_repr_push_i(tc, index_list, 1);
+    const dimension_list = c.MVM_repr_alloc_init(tc, boot_types.BOOTIntArray);
+    c.MVM_repr_push_i(tc, dimension_list, 3);
+    c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    var array: *Object = undefined;
+    if (concrete) {
+        array = c.MVM_repr_alloc_init(tc, array_type);
+        switch (array_repr) {
+            .vmarray => c.MVM_repr_pos_set_elems(tc, array, 3),
+            .multidim_array => c.MVM_repr_set_dimensions(tc, array, dimension_list),
+        }
+        c.MVM_repr_bind_pos_i(tc, array, 1, 41);
+    } else {
+        array = c.MVM_gc_allocate_type_object(tc, array_type.*.st);
+        const neighbour: *Object = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+        childPrint("the list right after the type object: {s}\n", .{if (@intFromPtr(neighbour) == @intFromPtr(array) + @sizeOf(c.MVMObject)) "yes" else "no"});
+    }
+    // In the nursery, after the array: the reference's pointers need no
+    // barrier.
+    const reference: *c.MVMNativeRef = @ptrCast(@alignCast(c.MVM_gc_allocate_object(tc, reference_type.*.st)));
+    switch (reference_kind) {
+        .positional => {
+            reference.body.u.positional.obj = array;
+            reference.body.u.positional.idx = 1;
+        },
+        .multidim => {
+            reference.body.u.multidim.obj = array;
+            reference.body.u.multidim.indices = index_list;
+        },
+    }
+    childPrint("loaded {d}\n", .{c.MVM_6model_container_atomic_load_i(tc, @ptrCast(reference))});
+}
+
+test "an integer atomic through a reference to an element of an array type object is refused" {
+    // OB222 (the author's ruling R28): the two functions that turn a
+    // positional or a multi-dimensional reference into the address of its
+    // element gave the REPR's `pos_as_atomic` the body of whatever the
+    // reference names, a type object too, which has none: VMArray read its
+    // element count from the memory after the type object, MultiDimArray
+    // its dimensions. They refuse a type object now, as a read through the
+    // reference does (`MVM_repr_at_pos_i`'s text; the op of a read by a
+    // list of indices is `atposnd_i`).
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    var message_buffer: [256]u8 = undefined;
+    for (std.enums.values(ReferenceKind)) |reference_kind| {
+        for (std.enums.values(ArrayRepr)) |array_repr| {
+            errdefer std.debug.print("a {s} reference into a {s}\n", .{ @tagName(reference_kind), @tagName(array_repr) });
+            const op_name = switch (reference_kind) {
+                .positional => "atpos_i",
+                .multidim => "atposnd_i",
+            };
+            const type_name = switch (array_repr) {
+                .vmarray => "BOOTIntArray",
+                .multidim_array => "Grid",
+            };
+            const message = std.fmt.bufPrint(&message_buffer, "{s} requires a concrete object (got a {s} type object instead)", .{ op_name, type_name }) catch unreachable;
+            const refused = try childRun(atomicLoadThroughReferenceInChild, .{ tc, reference_kind, array_repr, false });
+            try refused.expectHas("the list right after the type object: yes\n");
+            try refused.expectThrew(message);
+            // An element of an array that exists is loaded, as before.
+            const loaded = try childRun(atomicLoadThroughReferenceInChild, .{ tc, reference_kind, array_repr, true });
+            try loaded.expectReturned();
+            try loaded.expectHas("loaded 41\n");
+        }
+    }
 }
 
 test "box_uint shares the int cache's object for 0 to 14, tested as unsigned" {

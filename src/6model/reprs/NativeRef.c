@@ -776,6 +776,12 @@ AO_t * MVM_nativeref_as_atomic_attribute_i(MVMThreadContext *tc, MVMObject *ref_
 AO_t * MVM_nativeref_as_atomic_positional_i(MVMThreadContext *tc, MVMObject *ref_obj) {
     MVMNativeRef *ref = (MVMNativeRef *)ref_obj;
     MVMObject *obj = ref->body.u.positional.obj;
+    /* A reference can be made to an element of an array type object
+     * (posref does not ask), which has no body for pos_as_atomic to find
+     * the element in: refused as a read through the reference is, in
+     * MVM_repr_at_pos_i. */
+    if (!IS_CONCRETE(obj))
+        MVM_exception_throw_not_concrete(tc, "atpos_i", obj);
     return REPR(obj)->pos_funcs.pos_as_atomic(tc, STABLE(obj), obj, OBJECT_BODY(obj),
         ref->body.u.positional.idx);
 }
@@ -783,6 +789,10 @@ AO_t * MVM_nativeref_as_atomic_multidim_i(MVMThreadContext *tc, MVMObject *ref_o
     MVMNativeRef *ref = (MVMNativeRef *)ref_obj;
     MVMObject *obj = ref->body.u.multidim.obj;
     MVMint64 num_indices;
+    /* As for a positional reference; a read by a list of indices is the op
+     * atposnd_i. */
+    if (!IS_CONCRETE(obj))
+        MVM_exception_throw_not_concrete(tc, "atposnd_i", obj);
     MVM_repr_populate_indices_array(tc, ref->body.u.multidim.indices, &num_indices);
     return REPR(obj)->pos_funcs.pos_as_atomic_multidim(tc, STABLE(obj), obj, OBJECT_BODY(obj),
         num_indices, tc->multi_dim_indices);
