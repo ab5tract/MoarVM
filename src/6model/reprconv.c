@@ -915,7 +915,12 @@ MVM_PUBLIC MVMint64    MVM_repr_hint_for(MVMThreadContext *tc, MVMObject *object
 MVM_PUBLIC void MVM_repr_atomic_bind_attr_o(MVMThreadContext *tc, MVMObject *object,
                                             MVMObject *type, MVMString *name,
                                             MVMObject *value) {
-    AO_t *target = REPR(object)->attr_funcs.attribute_as_atomic(tc, STABLE(object),
+    AO_t *target;
+    /* A type object has no body for attribute_as_atomic to find the
+     * attribute in: refused as a bind of the attribute is. */
+    if (!IS_CONCRETE(object))
+        MVM_exception_throw_adhoc(tc, "Cannot bind attributes in a %s type object. Did you forget a '.new'?", MVM_6model_get_debug_name(tc, object));
+    target = REPR(object)->attr_funcs.attribute_as_atomic(tc, STABLE(object),
         OBJECT_BODY(object), type, name, MVM_reg_obj);
     MVM_store(target, value);
     MVM_gc_write_barrier(tc, (MVMCollectable *)object, (MVMCollectable *)value);
@@ -925,9 +930,14 @@ MVM_PUBLIC void MVM_repr_atomic_bind_attr_o(MVMThreadContext *tc, MVMObject *obj
 MVM_PUBLIC MVMObject * MVM_repr_casattr_o(MVMThreadContext *tc, MVMObject *object,
                                           MVMObject *type, MVMString *name,
                                           MVMObject *expected, MVMObject *value) {
-    AO_t *target = REPR(object)->attr_funcs.attribute_as_atomic(tc, STABLE(object),
+    AO_t *target;
+    MVMObject *witness;
+    /* As in MVM_repr_atomic_bind_attr_o: no body, no attribute. */
+    if (!IS_CONCRETE(object))
+        MVM_exception_throw_adhoc(tc, "Cannot bind attributes in a %s type object. Did you forget a '.new'?", MVM_6model_get_debug_name(tc, object));
+    target = REPR(object)->attr_funcs.attribute_as_atomic(tc, STABLE(object),
         OBJECT_BODY(object), type, name, MVM_reg_obj);
-    MVMObject *witness = (MVMObject *)MVM_casptr(target, expected, value);
+    witness = (MVMObject *)MVM_casptr(target, expected, value);
     MVM_gc_write_barrier(tc, (MVMCollectable *)object, (MVMCollectable *)value);
     MVM_SC_WB_OBJ(tc, object);
     return witness;

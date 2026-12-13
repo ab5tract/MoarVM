@@ -764,6 +764,12 @@ AO_t * MVM_nativeref_as_atomic_lex_i(MVMThreadContext *tc, MVMObject *ref_obj) {
 AO_t * MVM_nativeref_as_atomic_attribute_i(MVMThreadContext *tc, MVMObject *ref_obj) {
     MVMNativeRef *ref = (MVMNativeRef *)ref_obj;
     MVMObject *obj = ref->body.u.attribute.obj;
+    /* A reference can be made to an attribute of a type object (attrref
+     * does not ask), which has no body for attribute_as_atomic to find
+     * the attribute in: refused as a read through the reference is, in
+     * MVM_repr_get_attr_i. */
+    if (!IS_CONCRETE(obj))
+        MVM_exception_throw_adhoc(tc, "Cannot look up attributes in a %s type object. Did you forget a '.new'?", MVM_6model_get_debug_name(tc, obj));
     return REPR(obj)->attr_funcs.attribute_as_atomic(tc, STABLE(obj), OBJECT_BODY(obj),
         ref->body.u.attribute.class_handle, ref->body.u.attribute.name, MVM_reg_int64);
 }

@@ -1848,6 +1848,106 @@ test "an atomic integer operation on a big-integer attribute is refused" {
     try given.expectHas("atomic reference given\n");
 }
 
+/// What a child does to an attribute through the entry points of the
+/// atomic ops.
+const AttributeAtomic = enum {
+    /// `MVM_repr_atomic_bind_attr_o` (the op `atomicbindattr_o`) of a list
+    /// into `$!o`.
+    atomic_bind,
+    /// `MVM_repr_casattr_o` (the op `casattr_o`) on `$!o`, expecting null.
+    compare_and_swap,
+    /// `MVM_6model_container_atomic_load_i` (the op `atomicload_i`) of an
+    /// attribute reference to `$!int`.
+    integer_load,
+};
+
+/// In a child: a type `Composed` of one class with the reference attribute
+/// `$!o` and the 64-bit integer `$!int`, and a target in the nursery with
+/// a list allocated right after it. The target is an object of the type
+/// when `concrete`, else a type object of it, whose 24 bytes have no body:
+/// what `attribute_as_atomic` takes for one is the list's header (its
+/// first word is 0, so read as the body's replaced pointer it is no hop;
+/// `$!o` then lies on the word of the owner, the flags and the size, and
+/// `$!int` on the STable pointer). Prints whether the list is the
+/// target's neighbour (for a type object) and, when `operation` on the
+/// target returns, whether the list's header is what it was.
+fn attributeAtomicInChild(tc: *c.MVMThreadContext, operation: AttributeAtomic, concrete: bool) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const types = Types.make(tc);
+    const boot_types = &tc.instance.*.boot_types;
+    const str_consts = &tc.instance.*.str_consts;
+    const key = newOpaqueType(tc, "Key");
+    const composed_type = newOpaqueType(tc, "Composed");
+    c.MVM_repr_compose(tc, composed_type, composeProtocol(tc, &types, &.{.{ .key = key, .attributes = &.{ .{ .name = "$!o" }, .{ .name = "$!int", .kind = .int64 } } }}));
+    // An attribute reference type for integers, composed as
+    // `nqp::composetype` is given one.
+    const reference_type: *Object = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_NativeRef).*.type_object_for.?(tc, null);
+    const reference_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    c.MVM_repr_bind_key_o(tc, reference_info, str_consts.type, types.int64);
+    c.MVM_repr_bind_key_o(tc, reference_info, str_consts.refkind, c.MVM_repr_box_str(tc, boot_types.BOOTStr, str_consts.attribute));
+    const reference_type_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    c.MVM_repr_bind_key_o(tc, reference_type_info, str_consts.nativeref, reference_info);
+    c.MVM_repr_compose(tc, reference_type, reference_type_info);
+    const value = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    const object_name = vmString(tc, "$!o");
+    const integer_name = vmString(tc, "$!int");
+    c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const composed_st: *c.MVMSTable = composed_type.st;
+    const target: *Object = if (concrete) c.MVM_repr_alloc_init(tc, composed_type) else c.MVM_gc_allocate_type_object(tc, composed_st);
+    const neighbour: *Object = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    if (!concrete)
+        childPrint("the list right after the type object: {s}\n", .{if (@intFromPtr(neighbour) == @intFromPtr(target) + @sizeOf(c.MVMObject)) "yes" else "no"});
+    const neighbour_before = neighbour.*;
+    switch (operation) {
+        .atomic_bind => c.MVM_repr_atomic_bind_attr_o(tc, target, key, object_name, value),
+        .compare_and_swap => _ = c.MVM_repr_casattr_o(tc, target, key, object_name, null, value),
+        .integer_load => {
+            // In the nursery, after the list: the reference's pointers
+            // need no barrier.
+            const reference: *c.MVMNativeRef = @ptrCast(@alignCast(c.MVM_gc_allocate_object(tc, reference_type.st)));
+            reference.body.u.attribute.obj = target;
+            reference.body.u.attribute.class_handle = key;
+            reference.body.u.attribute.name = integer_name;
+            _ = c.MVM_6model_container_atomic_load_i(tc, @ptrCast(reference));
+        },
+    }
+    childPrint("the list's header and STable: {s}\n", .{if (std.mem.eql(u8, std.mem.asBytes(&neighbour_before), std.mem.asBytes(neighbour))) "as they were" else "changed"});
+}
+
+test "an atomic operation on an attribute of a type object is refused" {
+    // OB221 (the author's ruling R26): `MVM_repr_atomic_bind_attr_o`,
+    // `MVM_repr_casattr_o` and the integer atomics of an attribute
+    // reference (`MVM_nativeref_as_atomic_attribute_i`) gave
+    // `attribute_as_atomic` the body of whatever they were handed, a type
+    // object too, which has none: the address it answered lay in the
+    // memory after the type object (or wherever the word there pointed),
+    // and the store went there. They refuse a type object now, with the
+    // words `bindattr` and `getattr` have for one.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const bind_refusal = "Cannot bind attributes in a Composed type object. Did you forget a '.new'?";
+    const lookup_refusal = "Cannot look up attributes in a Composed type object. Did you forget a '.new'?";
+    const Case = struct { operation: AttributeAtomic, refusal: []const u8 };
+    const cases = [_]Case{
+        .{ .operation = .atomic_bind, .refusal = bind_refusal },
+        .{ .operation = .compare_and_swap, .refusal = bind_refusal },
+        .{ .operation = .integer_load, .refusal = lookup_refusal },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("operation {s}\n", .{@tagName(case.operation)});
+        const refused = try childRun(attributeAtomicInChild, .{ tc, case.operation, false });
+        try refused.expectHas("the list right after the type object: yes\n");
+        try refused.expectThrew(case.refusal);
+        // An object's attribute is operated on, as before.
+        const done = try childRun(attributeAtomicInChild, .{ tc, case.operation, true });
+        try done.expectReturned();
+        try done.expectHas("the list's header and STable: as they were\n");
+    }
+}
+
 // ---- the big-integer offset ----------------------------------------------------------
 
 test "the big-integer offset of an uncomposed type is 0" {
