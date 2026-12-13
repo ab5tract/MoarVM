@@ -5,7 +5,11 @@
  * they call the REPR: JIT-compiled code calls them for an op whose operand
  * is not known to be concrete, and a REPR's function reads the body of the
  * object it is given (OB23). MVM_repr_at_pos_o and MVM_repr_at_key_o hand a
- * type object back as null instead, as the interpreter's ops do. */
+ * type object back as null instead, as the interpreter's ops do.
+ * The functions that take more than one index (atposnd_*, atpos2d_*,
+ * atpos3d_* and the bind forms) refuse a type object with the same text:
+ * the interpreter's ops call them with no check of their own, and so do the
+ * reads and writes through a multi-dimensional reference (OB223). */
 #define CHECK_CONCRETE(obj, op_name) do { \
     if (MVM_UNLIKELY(!IS_CONCRETE(obj))) \
         MVM_exception_throw_not_concrete(tc, op_name, obj); \
@@ -194,8 +198,9 @@ MVMObject * MVM_repr_at_pos_o(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx
     return tc->instance->VMNull;
 }
 
-static void at_pos_multidim(MVMThreadContext *tc, MVMObject *obj, MVMObject *indices, MVMRegister *value, MVMuint16 kind) {
+static void at_pos_multidim(MVMThreadContext *tc, MVMObject *obj, MVMObject *indices, MVMRegister *value, MVMuint16 kind, const char *op_name) {
     MVMint64 num_indices;
+    CHECK_CONCRETE(obj, op_name);
     MVM_repr_populate_indices_array(tc, indices, &num_indices);
     REPR(obj)->pos_funcs.at_pos_multidim(tc, STABLE(obj), obj,
         OBJECT_BODY(obj), num_indices, tc->multi_dim_indices, value, kind);
@@ -203,103 +208,105 @@ static void at_pos_multidim(MVMThreadContext *tc, MVMObject *obj, MVMObject *ind
 
 MVMint64 MVM_repr_at_pos_multidim_i(MVMThreadContext *tc, MVMObject *obj, MVMObject *indices) {
     MVMRegister r;
-    at_pos_multidim(tc, obj, indices, &r, MVM_reg_int64);
+    at_pos_multidim(tc, obj, indices, &r, MVM_reg_int64, "atposnd_i");
     return r.i64;
 }
 
 MVMuint64 MVM_repr_at_pos_multidim_u(MVMThreadContext *tc, MVMObject *obj, MVMObject *indices) {
     MVMRegister r;
-    at_pos_multidim(tc, obj, indices, &r, MVM_reg_uint64);
+    at_pos_multidim(tc, obj, indices, &r, MVM_reg_uint64, "atposnd_u");
     return r.u64;
 }
 
 MVMnum64 MVM_repr_at_pos_multidim_n(MVMThreadContext *tc, MVMObject *obj, MVMObject *indices) {
     MVMRegister r;
-    at_pos_multidim(tc, obj, indices, &r, MVM_reg_num64);
+    at_pos_multidim(tc, obj, indices, &r, MVM_reg_num64, "atposnd_n");
     return r.n64;
 }
 
 MVMString * MVM_repr_at_pos_multidim_s(MVMThreadContext *tc, MVMObject *obj, MVMObject *indices) {
     MVMRegister r;
-    at_pos_multidim(tc, obj, indices, &r, MVM_reg_str);
+    at_pos_multidim(tc, obj, indices, &r, MVM_reg_str, "atposnd_s");
     return r.s;
 }
 
 MVMObject * MVM_repr_at_pos_multidim_o(MVMThreadContext *tc, MVMObject *obj, MVMObject *indices) {
     MVMRegister r;
-    at_pos_multidim(tc, obj, indices, &r, MVM_reg_obj);
+    at_pos_multidim(tc, obj, indices, &r, MVM_reg_obj, "atposnd_o");
     return r.o;
 }
 
-static void at_pos_2d(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMRegister *value, MVMuint16 kind) {
+static void at_pos_2d(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMRegister *value, MVMuint16 kind, const char *op_name) {
     MVMint64 c_indices[2] = { idx1, idx2 };
+    CHECK_CONCRETE(obj, op_name);
     REPR(obj)->pos_funcs.at_pos_multidim(tc, STABLE(obj), obj,
         OBJECT_BODY(obj), 2, c_indices, value, kind);
 }
 
 MVMint64 MVM_repr_at_pos_2d_i(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2) {
     MVMRegister r;
-    at_pos_2d(tc, obj, idx1, idx2, &r, MVM_reg_int64);
+    at_pos_2d(tc, obj, idx1, idx2, &r, MVM_reg_int64, "atpos2d_i");
     return r.i64;
 }
 
 MVMuint64 MVM_repr_at_pos_2d_u(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2) {
     MVMRegister r;
-    at_pos_2d(tc, obj, idx1, idx2, &r, MVM_reg_uint64);
+    at_pos_2d(tc, obj, idx1, idx2, &r, MVM_reg_uint64, "atpos2d_u");
     return r.u64;
 }
 
 MVMnum64 MVM_repr_at_pos_2d_n(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2) {
     MVMRegister r;
-    at_pos_2d(tc, obj, idx1, idx2, &r, MVM_reg_num64);
+    at_pos_2d(tc, obj, idx1, idx2, &r, MVM_reg_num64, "atpos2d_n");
     return r.n64;
 }
 
 MVMString * MVM_repr_at_pos_2d_s(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2) {
     MVMRegister r;
-    at_pos_2d(tc, obj, idx1, idx2, &r, MVM_reg_str);
+    at_pos_2d(tc, obj, idx1, idx2, &r, MVM_reg_str, "atpos2d_s");
     return r.s;
 }
 
 MVMObject * MVM_repr_at_pos_2d_o(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2) {
     MVMRegister r;
-    at_pos_2d(tc, obj, idx1, idx2, &r, MVM_reg_obj);
+    at_pos_2d(tc, obj, idx1, idx2, &r, MVM_reg_obj, "atpos2d_o");
     return r.o;
 }
 
-static void at_pos_3d(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMint64 idx3, MVMRegister *value, MVMuint16 kind) {
+static void at_pos_3d(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMint64 idx3, MVMRegister *value, MVMuint16 kind, const char *op_name) {
     MVMint64 c_indices[3] = { idx1, idx2, idx3 };
+    CHECK_CONCRETE(obj, op_name);
     REPR(obj)->pos_funcs.at_pos_multidim(tc, STABLE(obj), obj,
         OBJECT_BODY(obj), 3, c_indices, value, kind);
 }
 
 MVMint64 MVM_repr_at_pos_3d_i(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMint64 idx3) {
     MVMRegister r;
-    at_pos_3d(tc, obj, idx1, idx2, idx3, &r, MVM_reg_int64);
+    at_pos_3d(tc, obj, idx1, idx2, idx3, &r, MVM_reg_int64, "atpos3d_i");
     return r.i64;
 }
 
 MVMuint64 MVM_repr_at_pos_3d_u(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMint64 idx3) {
     MVMRegister r;
-    at_pos_3d(tc, obj, idx1, idx2, idx3, &r, MVM_reg_uint64);
+    at_pos_3d(tc, obj, idx1, idx2, idx3, &r, MVM_reg_uint64, "atpos3d_u");
     return r.u64;
 }
 
 MVMnum64 MVM_repr_at_pos_3d_n(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMint64 idx3) {
     MVMRegister r;
-    at_pos_3d(tc, obj, idx1, idx2, idx3, &r, MVM_reg_num64);
+    at_pos_3d(tc, obj, idx1, idx2, idx3, &r, MVM_reg_num64, "atpos3d_n");
     return r.n64;
 }
 
 MVMString * MVM_repr_at_pos_3d_s(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMint64 idx3) {
     MVMRegister r;
-    at_pos_3d(tc, obj, idx1, idx2, idx3, &r, MVM_reg_str);
+    at_pos_3d(tc, obj, idx1, idx2, idx3, &r, MVM_reg_str, "atpos3d_s");
     return r.s;
 }
 
 MVMObject * MVM_repr_at_pos_3d_o(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMint64 idx3) {
     MVMRegister r;
-    at_pos_3d(tc, obj, idx1, idx2, idx3, &r, MVM_reg_obj);
+    at_pos_3d(tc, obj, idx1, idx2, idx3, &r, MVM_reg_obj, "atpos3d_o");
     return r.o;
 }
 
@@ -358,8 +365,9 @@ MVMint64 MVM_repr_read_buf(MVMThreadContext *tc, MVMObject *obj, MVMint64 offset
     return REPR(obj)->pos_funcs.read_buf(tc, STABLE(obj), obj, OBJECT_BODY(obj), offset, size);
 }
 
-static void bind_pos_multidim(MVMThreadContext *tc, MVMObject *obj, MVMObject *indices, MVMRegister value, MVMuint16 kind) {
+static void bind_pos_multidim(MVMThreadContext *tc, MVMObject *obj, MVMObject *indices, MVMRegister value, MVMuint16 kind, const char *op_name) {
     MVMint64 num_indices;
+    CHECK_CONCRETE(obj, op_name);
     MVM_repr_populate_indices_array(tc, indices, &num_indices);
     REPR(obj)->pos_funcs.bind_pos_multidim(tc, STABLE(obj), obj,
         OBJECT_BODY(obj), num_indices, tc->multi_dim_indices, value, kind);
@@ -368,31 +376,32 @@ static void bind_pos_multidim(MVMThreadContext *tc, MVMObject *obj, MVMObject *i
 void MVM_repr_bind_pos_multidim_i(MVMThreadContext *tc, MVMObject *obj, MVMObject *indices, MVMint64 value) {
     MVMRegister r;
     r.i64 = value;
-    bind_pos_multidim(tc, obj, indices, r, MVM_reg_int64);
+    bind_pos_multidim(tc, obj, indices, r, MVM_reg_int64, "bindposnd_i");
 }
 void MVM_repr_bind_pos_multidim_u(MVMThreadContext *tc, MVMObject *obj, MVMObject *indices, MVMuint64 value) {
     MVMRegister r;
     r.u64 = value;
-    bind_pos_multidim(tc, obj, indices, r, MVM_reg_uint64);
+    bind_pos_multidim(tc, obj, indices, r, MVM_reg_uint64, "bindposnd_u");
 }
 void MVM_repr_bind_pos_multidim_n(MVMThreadContext *tc, MVMObject *obj, MVMObject *indices, MVMnum64 value) {
     MVMRegister r;
     r.n64 = value;
-    bind_pos_multidim(tc, obj, indices, r, MVM_reg_num64);
+    bind_pos_multidim(tc, obj, indices, r, MVM_reg_num64, "bindposnd_n");
 }
 void MVM_repr_bind_pos_multidim_s(MVMThreadContext *tc, MVMObject *obj, MVMObject *indices, MVMString *value) {
     MVMRegister r;
     r.s = value;
-    bind_pos_multidim(tc, obj, indices, r, MVM_reg_str);
+    bind_pos_multidim(tc, obj, indices, r, MVM_reg_str, "bindposnd_s");
 }
 void MVM_repr_bind_pos_multidim_o(MVMThreadContext *tc, MVMObject *obj, MVMObject *indices, MVMObject *value) {
     MVMRegister r;
     r.o = value;
-    bind_pos_multidim(tc, obj, indices, r, MVM_reg_obj);
+    bind_pos_multidim(tc, obj, indices, r, MVM_reg_obj, "bindposnd_o");
 }
 
-static void bind_pos_2d(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMRegister value, MVMuint16 kind) {
+static void bind_pos_2d(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMRegister value, MVMuint16 kind, const char *op_name) {
     MVMint64 c_indices[2] = { idx1, idx2 };
+    CHECK_CONCRETE(obj, op_name);
     REPR(obj)->pos_funcs.bind_pos_multidim(tc, STABLE(obj), obj,
         OBJECT_BODY(obj), 2, c_indices, value, kind);
 }
@@ -400,31 +409,32 @@ static void bind_pos_2d(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVM
 void MVM_repr_bind_pos_2d_i(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMint64 value) {
     MVMRegister r;
     r.i64 = value;
-    bind_pos_2d(tc, obj, idx1, idx2, r, MVM_reg_int64);
+    bind_pos_2d(tc, obj, idx1, idx2, r, MVM_reg_int64, "bindpos2d_i");
 }
 void MVM_repr_bind_pos_2d_u(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMuint64 value) {
     MVMRegister r;
     r.u64 = value;
-    bind_pos_2d(tc, obj, idx1, idx2, r, MVM_reg_uint64);
+    bind_pos_2d(tc, obj, idx1, idx2, r, MVM_reg_uint64, "bindpos2d_u");
 }
 void MVM_repr_bind_pos_2d_n(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMnum64 value) {
     MVMRegister r;
     r.n64 = value;
-    bind_pos_2d(tc, obj, idx1, idx2, r, MVM_reg_num64);
+    bind_pos_2d(tc, obj, idx1, idx2, r, MVM_reg_num64, "bindpos2d_n");
 }
 void MVM_repr_bind_pos_2d_s(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMString *value) {
     MVMRegister r;
     r.s = value;
-    bind_pos_2d(tc, obj, idx1, idx2, r, MVM_reg_str);
+    bind_pos_2d(tc, obj, idx1, idx2, r, MVM_reg_str, "bindpos2d_s");
 }
 void MVM_repr_bind_pos_2d_o(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMObject *value) {
     MVMRegister r;
     r.o = value;
-    bind_pos_2d(tc, obj, idx1, idx2, r, MVM_reg_obj);
+    bind_pos_2d(tc, obj, idx1, idx2, r, MVM_reg_obj, "bindpos2d_o");
 }
 
-static void bind_pos_3d(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMint64 idx3, MVMRegister value, MVMuint16 kind) {
+static void bind_pos_3d(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMint64 idx3, MVMRegister value, MVMuint16 kind, const char *op_name) {
     MVMint64 c_indices[3] = { idx1, idx2, idx3 };
+    CHECK_CONCRETE(obj, op_name);
     REPR(obj)->pos_funcs.bind_pos_multidim(tc, STABLE(obj), obj,
         OBJECT_BODY(obj), 3, c_indices, value, kind);
 }
@@ -432,27 +442,27 @@ static void bind_pos_3d(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVM
 void MVM_repr_bind_pos_3d_i(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMint64 idx3, MVMint64 value) {
     MVMRegister r;
     r.i64 = value;
-    bind_pos_3d(tc, obj, idx1, idx2, idx3, r, MVM_reg_int64);
+    bind_pos_3d(tc, obj, idx1, idx2, idx3, r, MVM_reg_int64, "bindpos3d_i");
 }
 void MVM_repr_bind_pos_3d_u(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMint64 idx3, MVMuint64 value) {
     MVMRegister r;
     r.u64 = value;
-    bind_pos_3d(tc, obj, idx1, idx2, idx3, r, MVM_reg_uint64);
+    bind_pos_3d(tc, obj, idx1, idx2, idx3, r, MVM_reg_uint64, "bindpos3d_u");
 }
 void MVM_repr_bind_pos_3d_n(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMint64 idx3, MVMnum64 value) {
     MVMRegister r;
     r.n64 = value;
-    bind_pos_3d(tc, obj, idx1, idx2, idx3, r, MVM_reg_num64);
+    bind_pos_3d(tc, obj, idx1, idx2, idx3, r, MVM_reg_num64, "bindpos3d_n");
 }
 void MVM_repr_bind_pos_3d_s(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMint64 idx3, MVMString *value) {
     MVMRegister r;
     r.s = value;
-    bind_pos_3d(tc, obj, idx1, idx2, idx3, r, MVM_reg_str);
+    bind_pos_3d(tc, obj, idx1, idx2, idx3, r, MVM_reg_str, "bindpos3d_s");
 }
 void MVM_repr_bind_pos_3d_o(MVMThreadContext *tc, MVMObject *obj, MVMint64 idx1, MVMint64 idx2, MVMint64 idx3, MVMObject *value) {
     MVMRegister r;
     r.o = value;
-    bind_pos_3d(tc, obj, idx1, idx2, idx3, r, MVM_reg_obj);
+    bind_pos_3d(tc, obj, idx1, idx2, idx3, r, MVM_reg_obj, "bindpos3d_o");
 }
 
 void MVM_repr_push_i(MVMThreadContext *tc, MVMObject *obj, MVMint64 pushee) {
