@@ -2595,20 +2595,22 @@ static void walk_set_looking_for_unbox(MVMThreadContext *tc, MVMSpeshGraph *g, M
 /* Whether a box of a native of the register kind into the type that the box
  * instruction's facts know, unboxed again, gives back every value: only then
  * may the pair become a set (a box into a narrower type changes the value,
- * as the interpreter shows; OB29). A string box keeps its string. */
+ * as the interpreter shows; OB29). A string box keeps its string. The pair
+ * may also be a box and a decont_* of it, and for a type with a container
+ * spec that decont is the spec's fetch, not a read of the box: such a type
+ * is asked nothing else and never keeps the pair's value (OB225). */
 static MVMint32 box_keeps_value(MVMThreadContext *tc, MVMSpeshGraph *g, MVMSpeshIns *box_ins,
                                 MVMuint16 kind) {
-    MVMSpeshFacts *type_facts;
-    MVMObject *type;
-    if (kind == MVM_reg_str)
-        return 1;
-    type_facts = MVM_spesh_get_facts(tc, g, box_ins->operands[2]);
+    MVMSpeshFacts *type_facts = MVM_spesh_get_facts(tc, g, box_ins->operands[2]);
+    MVMObject *type = NULL;
     if (type_facts->flags & MVM_SPESH_FACT_KNOWN_TYPE)
         type = type_facts->type;
     else if (type_facts->flags & MVM_SPESH_FACT_KNOWN_VALUE)
         type = type_facts->value.o;
-    else
+    if (type && STABLE(type)->container_spec)
         return 0;
+    if (kind == MVM_reg_str)
+        return 1;
     if (!type)
         return 0;
     switch (REPR(type)->ID) {
