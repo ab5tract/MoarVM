@@ -3020,7 +3020,12 @@ static void dump_p6opaque(MVMThreadContext *tc, MVMObject *obj, int nested) {
                                 else
                                     fprintf(stderr, "<already seen>");
                             }
-                            else if (value != NULL && REPR(value)->ID == MVM_REPR_ID_MVMCode) {
+                            else if (value != NULL && REPR(value)->ID == MVM_REPR_ID_MVMCode
+                                    && IS_CONCRETE(value) && ((MVMCode *)value)->body.sf != NULL) {
+                                /* A code object with a static frame. A type object of the
+                                 * code REPR has no body to read a frame from, and a code
+                                 * object that was only allocated has no frame: both are
+                                 * printed by the arm below, as an object of any other REPR. */
                                 MVMCode *code = (MVMCode*)value;
                                 MVMStaticFrame *sf = code->body.sf;
                                 /* The encoded names are the caller's to free. */
