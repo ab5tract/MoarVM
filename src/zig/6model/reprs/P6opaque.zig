@@ -32,6 +32,26 @@
 //! The specialiser hook (the `spesh` slot) is not ported yet: the slot is
 //! null, and a build with this table specialises no P6opaque instruction.
 //!
+//! # The REPR data's conventions and its owners
+//!
+//! The REPR data is the C's struct with the C's conventions, which every
+//! reader of it goes by, the header's inline readers, the specialiser and
+//! serialization.c among them:
+//!
+//! - the name map ends with an entry whose class key is NULL;
+//! - `initialize_slots`, `gc_mark_slots` and `gc_cleanup_slots` end with -1;
+//! - -1 says "no slot" for the four box targets and the two delegates;
+//! - `unbox_slots`, when a type has it, has `MVM_REPR_MAX_COUNT` entries,
+//!   0xFFFF for a REPR the type has no box target of;
+//! - the storage spec is handed out by its address inside the REPR data.
+//!
+//! The STable owns its REPR data block and every table of it: compose or
+//! the reader allocates them, the exchange moves the block whole to
+//! another STable, and `gc_free_repr_data` frees them. The object owns a
+//! replaced body: `change_type` or `deserialize` allocates it, `gc_free`
+//! frees it, and one that a second change replaces is freed at the next
+//! safepoint. All of them are blocks of the VM's allocator.
+//!
 //! # Where the REPR data is NULL
 //!
 //! Three paths make or move a type's REPR data: `compose`, the reader
