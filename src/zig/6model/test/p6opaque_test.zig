@@ -35,6 +35,12 @@
 //! type, is tested on a made-up instruction too, and tells the table test
 //! which of the two tables the library has.
 //!
+//! The dump (`reprs/p6opaque/dump.zig`, `MVM_dump_p6opaque`) is compiled
+//! with `-Ddebug-helpers` only, and so are its tests (`dump_tests`): what
+//! it prints for an object with an attribute of every kind is held to
+//! what the C prints, and for the four things the C gets wrong to what
+//! the port prints instead.
+//!
 //! The programs of traces llm/bench/ob-repro/KB3-p6opaque show the same
 //! defects on whole programs; the record is traces
 //! llm/bench/kb-p6opaque.md.
@@ -4460,6 +4466,437 @@ fn expectContainerDecontLeftBy(side: *const Side) !void {
             }
         }
     }
+}
+
+// ---- the dump (-Ddebug-helpers) ------------------------------------------------------
+
+/// Whether this binary was built with `-Ddebug-helpers`, the option the
+/// dump is compiled with. Asked with `@hasDecl` because the test came
+/// before the option.
+const debug_helpers_enabled: bool = @hasDecl(zig_options, "debug_helpers") and zig_options.debug_helpers;
+
+/// The tests of the dump, `MVM_dump_p6opaque` (reprs/p6opaque/dump.zig):
+/// the namespace below with `-Ddebug-helpers`, an empty one without, so
+/// that a build without the option compiles neither the tests nor the file
+/// they import. The `comptime` block after it refers to the namespace,
+/// which is what makes the test runner see its tests.
+///
+/// What the dump prints is held to the C's `dump_p6opaque` (P6opaque.c
+/// 2971-3112, compiled under DEBUG_HELPERS only, which no zig build
+/// defines): the expected text is written here from the C's format
+/// strings, and was compared once, byte for byte, with what
+/// `call MVM_dump_p6opaque(tc, obj)` printed under gdb for the same object
+/// on a `perl Configure.pl --debug` build (traces llm/bench/po-dump.md).
+const dump_tests = if (debug_helpers_enabled) struct {
+    const dump = @import("../reprs/p6opaque/dump.zig");
+
+    /// The linked library's dump, which it exports when it was built with
+    /// `-Ddebug-helpers` and has P6opaque in Zig. No header declares it.
+    extern fn MVM_dump_p6opaque(tc: [*c]c.MVMThreadContext, object: [*c]Object) void;
+
+    const DumpFunction = *const fn ([*c]c.MVMThreadContext, [*c]Object) callconv(.c) void;
+
+    /// Whose dump a test calls.
+    const Dumper = struct { name: []const u8, function: DumpFunction };
+
+    /// The Zig function in this binary, and the library's export where the
+    /// library has one: a library whose P6opaque is C has no dump in a zig
+    /// build, with the option or without. Generates a list of one or two
+    /// entries; the extern is referred to only in the second.
+    const dumpers: []const Dumper = if (library_has_zig_p6opaque)
+        &.{ .{ .name = "the Zig function", .function = &dump.dumpP6opaque }, .{ .name = "the library's export", .function = &MVM_dump_p6opaque } }
+    else
+        &.{.{ .name = "the Zig function", .function = &dump.dumpP6opaque }};
+
+    /// A code object, as a compilation unit's reader makes one: a static
+    /// frame with a name and a compilation unit's id for the frame, and the
+    /// code object's own name; null leaves a name out. The caller has set
+    /// the gen2 default.
+    fn newCodeObject(tc: *c.MVMThreadContext, code_name: ?[*:0]const u8, frame_name: ?[*:0]const u8, frame_cuuid: ?[*:0]const u8) *Object {
+        const boot_types = &tc.instance.*.boot_types;
+        const static_frame: *c.MVMStaticFrame = @ptrCast(@alignCast(c.MVM_repr_alloc_init(tc, boot_types.BOOTStaticFrame)));
+        if (frame_name) |text| static_frame.body.name = vmString(tc, text);
+        if (frame_cuuid) |text| static_frame.body.cuuid = vmString(tc, text);
+        const code: *c.MVMCode = @ptrCast(@alignCast(c.MVM_repr_alloc_init(tc, boot_types.BOOTCode)));
+        code.body.sf = static_frame;
+        if (code_name) |text| code.body.name = vmString(tc, text);
+        return @ptrCast(code);
+    }
+
+    fn bindAttribute(tc: *c.MVMThreadContext, object: *Object, key: *Object, name: [*:0]const u8, value: c.MVMRegister, register_kind: u16) void {
+        const st: *c.MVMSTable = object.st;
+        st.REPR.*.attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), key, vmString(tc, name), c.MVM_NO_HINT, value, register_kind);
+    }
+
+    /// `%p` of `pointer`, as the C library prints it.
+    fn pointerText(buffer: *[32]u8, pointer: *const anyopaque) []const u8 {
+        const length = c.snprintf(buffer, buffer.len, "%p", pointer);
+        return buffer[0..@intCast(length)];
+    }
+
+    /// `text` with each `<placeholder>` of `substitutions` replaced by its
+    /// text. The caller frees the result.
+    fn substituted(text: []const u8, substitutions: []const [2][]const u8) ![]u8 {
+        var result = try std.testing.allocator.dupe(u8, text);
+        for (substitutions) |substitution| {
+            const replaced = try std.mem.replaceOwned(u8, std.testing.allocator, result, substitution[0], substitution[1]);
+            std.testing.allocator.free(result);
+            result = replaced;
+        }
+        return result;
+    }
+
+    /// In a child: `dumper` on each of `objects`, in turn.
+    fn dumpInChild(dumper: DumpFunction, tc: *c.MVMThreadContext, objects: []const *Object) void {
+        for (objects) |object| dumper(tc, object);
+    }
+
+    /// The attributes of the class `Shared` of the dumped object: one of
+    /// every kind, the references first (each is bound to another shape of
+    /// value, or left unbound).
+    const shared_attributes = [_]Attribute{
+        .{ .name = "$!unset" },
+        .{ .name = "$!nested" },
+        .{ .name = "$!type" },
+        .{ .name = "$!again" },
+        .{ .name = "$!uncomposed" },
+        .{ .name = "$!list" },
+        .{ .name = "$!code" },
+        .{ .name = "$!anonymous" },
+        .{ .name = "$!text", .kind = .str },
+        .{ .name = "$!empty", .kind = .str },
+        .{ .name = "$!long", .kind = .str },
+        .{ .name = "$!count", .kind = .int64 },
+        .{ .name = "$!narrow", .kind = .int8 },
+        .{ .name = "$!short", .kind = .int16 },
+        .{ .name = "$!word", .kind = .int32 },
+        .{ .name = "$!unsigned", .kind = .uint64 },
+        .{ .name = "$!byte", .kind = .uint8 },
+        .{ .name = "$!ushort", .kind = .uint16 },
+        .{ .name = "$!uword", .kind = .uint32 },
+        .{ .name = "$!big", .kind = .bigint },
+        .{ .name = "$!negative", .kind = .bigint },
+        .{ .name = "$!small", .kind = .bigint },
+        .{ .name = "$!ratio", .kind = .num64 },
+        .{ .name = "$!single", .kind = .num32 },
+        .{ .name = "$!handle", .kind = .native_call },
+    };
+
+    /// What the C prints for the object `makeDumped` makes, format string
+    /// by format string (P6opaque.c 2975-3105). `<list>`, `<code>` and
+    /// `<anonymous>` stand for the `%p` of those three objects and
+    /// `<256 x>` for 256 times the letter x.
+    ///
+    /// - `%s.new(`, the debug name of the object's type; `)\n` at the end.
+    /// - "#`(from %s) " before the attributes of a class that has any: the
+    ///   name map's order, so the class the mixin shares with the base
+    ///   first; the class `Empty` has none and prints nothing.
+    /// - `%s` for the attribute's name, then, for a reference: nothing for
+    ///   NULL; `=` and the object, dumped in turn, for a P6opaque (a type
+    ///   object as `(%s`, `)`; one without REPR data as `%s`; one the dump
+    ///   has met before, and the object itself, as `<already seen>`);
+    ///   `=%p %s (%s/cuuid %s)` for a code object, `<null>` for a name it
+    ///   does not have; `=%s (%s) %p` for any other object, with its
+    ///   REPR's name and its type's debug name.
+    /// - For a flattened string `='%s'`, `<null>` for the null string, and
+    ///   `='%s'(...%lu bytes)` with the first 256 bytes of a longer one;
+    ///   for a P6int `=%` PRIi64 (the unsigned ones here are below their
+    ///   sign bit; the test after the next has the others); for a big
+    ///   integer `=0x%s`, its
+    ///   hexadecimal digits behind the sign, or `=%` PRIi32 ` (small)`;
+    ///   for any other flattened type `[%d]=%s`, the attribute's offset in
+    ///   the body and the type's debug name.
+    /// - `, ` after every attribute but the type's last.
+    const expected_object_line =
+        "Mixin.new(" ++
+        "#`(from Shared) " ++
+        "$!unset, " ++
+        "$!nested=Inner.new(#`(from InnerKey) $!outer=<already seen>, $!depth=2, $!self=<already seen>), " ++
+        "$!type=(Base), " ++
+        "$!again=<already seen>, " ++
+        "$!uncomposed=Stub, " ++
+        "$!list=VMArray (BOOTArray) <list>, " ++
+        "$!code=<code> routine (frame/cuuid 12), " ++
+        "$!anonymous=<anonymous> <null> (<null>/cuuid <null>), " ++
+        "$!text='text', " ++
+        "$!empty='<null>', " ++
+        "$!long='<256 x>'(...300 bytes), " ++
+        "$!count=-1099511627779, " ++
+        "$!narrow=-8, " ++
+        "$!short=-30000, " ++
+        "$!word=-1073741824, " ++
+        "$!unsigned=1099511627783, " ++
+        "$!byte=100, " ++
+        "$!ushort=30000, " ++
+        "$!uword=1073741824, " ++
+        "$!big=0x10000000000, " ++
+        "$!negative=0x-10000000000, " ++
+        "$!small=-42 (small), " ++
+        "$!ratio[152]=Num64, " ++
+        "$!single[160]=Num32, " ++
+        "$!handle[168]=Handle, " ++
+        "#`(from Added) $!added=<already seen>)\n";
+
+    /// What a test dumps.
+    const Dumped = struct {
+        /// The mixed-in object.
+        object: *Object,
+        mixin_type: *Object,
+        base_type: *Object,
+        /// A P6opaque type that is not composed.
+        stub_type: *Object,
+        list: *Object,
+        code: *Object,
+        anonymous_code: *Object,
+    };
+
+    /// An object of a type `Base` whose one class `Shared` has
+    /// `shared_attributes`, each bound to the value `expected_object_line`
+    /// shows, changed to a mixin type `Mixin` of the classes `Added` (one
+    /// reference, bound to the object itself), `Empty` (no attribute) and
+    /// `Shared`: the body is replaced. `$!nested` holds an object of a type
+    /// `Inner` that refers to the outer object and to itself. On the side
+    /// under test; the caller has set the gen2 default, so nothing moves.
+    fn makeDumped(tc: *c.MVMThreadContext) Dumped {
+        const boot_types = &tc.instance.*.boot_types;
+        const types = Types.make(tc);
+        c.MVM_6model_set_debug_name(tc, types.num64, vmString(tc, "Num64"));
+        c.MVM_6model_set_debug_name(tc, types.num32, vmString(tc, "Num32"));
+        c.MVM_6model_set_debug_name(tc, types.native_call, vmString(tc, "Handle"));
+
+        const shared_key = newOpaqueType(tc, "Shared");
+        const empty_key = newOpaqueType(tc, "Empty");
+        const added_key = newOpaqueType(tc, "Added");
+        const inner_key = newOpaqueType(tc, "InnerKey");
+        const stub_type = newOpaqueType(tc, "Stub");
+        const base_type = newOpaqueType(tc, "Base");
+        c.MVM_repr_compose(tc, base_type, composeProtocol(tc, &types, &.{.{ .key = shared_key, .attributes = &shared_attributes }}));
+        const mixin_type = newMixinType(tc, "Mixin");
+        c.MVM_repr_compose(tc, mixin_type, composeProtocol(tc, &types, &.{
+            .{ .key = added_key, .attributes = &.{.{ .name = "$!added" }} },
+            .{ .key = empty_key, .attributes = &.{} },
+            .{ .key = shared_key, .attributes = &shared_attributes },
+        }));
+        const inner_type = newOpaqueType(tc, "Inner");
+        c.MVM_repr_compose(tc, inner_type, composeProtocol(tc, &types, &.{.{ .key = inner_key, .attributes = &.{
+            .{ .name = "$!outer" },
+            .{ .name = "$!depth", .kind = .int64 },
+            .{ .name = "$!self" },
+        } }}));
+
+        const object: *Object = c.MVM_repr_alloc_init(tc, base_type);
+        const inner: *Object = c.MVM_repr_alloc_init(tc, inner_type);
+        bindAttribute(tc, inner, inner_key, "$!outer", .{ .o = object }, c.MVM_reg_obj);
+        bindAttribute(tc, inner, inner_key, "$!depth", .{ .i64 = 2 }, c.MVM_reg_int64);
+        bindAttribute(tc, inner, inner_key, "$!self", .{ .o = inner }, c.MVM_reg_obj);
+
+        const list: *Object = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+        const code = newCodeObject(tc, "routine", "frame", "12");
+        const anonymous_code = newCodeObject(tc, null, null, null);
+        var long_text: [301]u8 = @splat('x');
+        long_text[300] = 0;
+
+        bindAttribute(tc, object, shared_key, "$!nested", .{ .o = inner }, c.MVM_reg_obj);
+        bindAttribute(tc, object, shared_key, "$!type", .{ .o = base_type }, c.MVM_reg_obj);
+        bindAttribute(tc, object, shared_key, "$!again", .{ .o = base_type }, c.MVM_reg_obj);
+        bindAttribute(tc, object, shared_key, "$!uncomposed", .{ .o = stub_type }, c.MVM_reg_obj);
+        bindAttribute(tc, object, shared_key, "$!list", .{ .o = list }, c.MVM_reg_obj);
+        bindAttribute(tc, object, shared_key, "$!code", .{ .o = code }, c.MVM_reg_obj);
+        bindAttribute(tc, object, shared_key, "$!anonymous", .{ .o = anonymous_code }, c.MVM_reg_obj);
+        bindAttribute(tc, object, shared_key, "$!text", .{ .s = vmString(tc, "text") }, c.MVM_reg_str);
+        bindAttribute(tc, object, shared_key, "$!long", .{ .s = vmString(tc, long_text[0..300 :0]) }, c.MVM_reg_str);
+        bindAttribute(tc, object, shared_key, "$!count", .{ .i64 = -(@as(i64, 1) << 40) - 3 }, c.MVM_reg_int64);
+        bindAttribute(tc, object, shared_key, "$!narrow", .{ .i64 = -8 }, c.MVM_reg_int64);
+        bindAttribute(tc, object, shared_key, "$!short", .{ .i64 = -30000 }, c.MVM_reg_int64);
+        bindAttribute(tc, object, shared_key, "$!word", .{ .i64 = -(@as(i64, 1) << 30) }, c.MVM_reg_int64);
+        bindAttribute(tc, object, shared_key, "$!unsigned", .{ .u64 = (@as(u64, 1) << 40) + 7 }, c.MVM_reg_uint64);
+        bindAttribute(tc, object, shared_key, "$!byte", .{ .u64 = 100 }, c.MVM_reg_uint64);
+        bindAttribute(tc, object, shared_key, "$!ushort", .{ .u64 = 30000 }, c.MVM_reg_uint64);
+        bindAttribute(tc, object, shared_key, "$!uword", .{ .u64 = @as(u64, 1) << 30 }, c.MVM_reg_uint64);
+        bindAttribute(tc, object, shared_key, "$!big", .{ .i64 = @as(i64, 1) << 40 }, c.MVM_reg_int64);
+        bindAttribute(tc, object, shared_key, "$!negative", .{ .i64 = -(@as(i64, 1) << 40) }, c.MVM_reg_int64);
+        bindAttribute(tc, object, shared_key, "$!small", .{ .i64 = -42 }, c.MVM_reg_int64);
+        bindAttribute(tc, object, shared_key, "$!ratio", .{ .n64 = 1.5 }, c.MVM_reg_num64);
+        bindAttribute(tc, object, shared_key, "$!single", .{ .n64 = 2.25 }, c.MVM_reg_num64);
+
+        const base_st: *c.MVMSTable = base_type.st;
+        base_st.REPR.*.change_type.?(tc, object, mixin_type);
+        bindAttribute(tc, object, added_key, "$!added", .{ .o = object }, c.MVM_reg_obj);
+        return .{ .object = object, .mixin_type = mixin_type, .base_type = base_type, .stub_type = stub_type, .list = list, .code = code, .anonymous_code = anonymous_code };
+    }
+
+    test "the dump prints a mixed-in object with an attribute of every kind, a nested object and a cycle as the C does" {
+        for (both_sides) |side| {
+            side_under_test = side;
+            for (dumpers) |dumper| {
+                errdefer std.debug.print("side: {s}, dumped by {s}\n", .{ side.name, dumper.name });
+                const instance = c.MVM_vm_create_instance();
+                defer c.MVM_vm_destroy_instance(instance);
+                const tc: *c.MVMThreadContext = instance.*.main_thread;
+                c.MVM_gc_allocate_gen2_default_set(tc);
+                defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+                const dumped = makeDumped(tc);
+                // The body was replaced: the attributes are read from it.
+                const body: *const c.MVMP6opaqueBody = @ptrCast(@alignCast(bodyOf(dumped.object)));
+                try expect(body.replaced != null);
+
+                const first_256_bytes: [256]u8 = @splat('x');
+                var list_buffer: [32]u8 = undefined;
+                var code_buffer: [32]u8 = undefined;
+                var anonymous_buffer: [32]u8 = undefined;
+                const expected_line = try substituted(expected_object_line, &.{
+                    .{ "<list>", pointerText(&list_buffer, dumped.list) },
+                    .{ "<code>", pointerText(&code_buffer, dumped.code) },
+                    .{ "<anonymous>", pointerText(&anonymous_buffer, dumped.anonymous_code) },
+                    .{ "<256 x>", &first_256_bytes },
+                });
+                defer std.testing.allocator.free(expected_line);
+
+                // The object twice: the second dump starts with nothing
+                // seen. Then the three shapes of a type object: composed (in
+                // parentheses), not composed (its name), and one the object
+                // has in an attribute, which a dump of its own prints whole.
+                const result = try childRun(dumpInChild, .{ dumper.function, tc, @as([]const *Object, &.{ dumped.object, dumped.object, dumped.mixin_type, dumped.stub_type, dumped.base_type }) });
+                const expected_output = try std.mem.concat(std.testing.allocator, u8, &.{ expected_line, expected_line, "(Mixin)\n", "Stub\n", "(Base)\n", "returned\n" });
+                defer std.testing.allocator.free(expected_output);
+                try std.testing.expectEqualStrings(expected_output, result.text());
+                try expectEqual(@as(?u8, 0), result.exit_code);
+            }
+        }
+    }
+
+    test "the dump prints a code type object and a code object without a frame as any other object" {
+        for (both_sides) |side| {
+            side_under_test = side;
+            for (dumpers) |dumper| {
+                errdefer std.debug.print("side: {s}, dumped by {s}\n", .{ side.name, dumper.name });
+                // The C reads a code object's static frame and names from
+                // whatever has the code REPR: from the memory after a type
+                // object, which has no body, and through the NULL frame of
+                // a code object that was only allocated (traces
+                // llm/bench/po-dump.md has what it prints and where it
+                // stops). The Zig dump prints both as it prints an object of
+                // any other REPR: `=%s (%s) %p`.
+                const instance = c.MVM_vm_create_instance();
+                defer c.MVM_vm_destroy_instance(instance);
+                const tc: *c.MVMThreadContext = instance.*.main_thread;
+                c.MVM_gc_allocate_gen2_default_set(tc);
+                defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+                const boot_types = &tc.instance.*.boot_types;
+                const types = Types.make(tc);
+                const holder_key = newOpaqueType(tc, "HolderKey");
+                const holder_type = newOpaqueType(tc, "Holder");
+                c.MVM_repr_compose(tc, holder_type, composeProtocol(tc, &types, &.{.{ .key = holder_key, .attributes = &.{
+                    .{ .name = "$!code_type" },
+                    .{ .name = "$!frameless" },
+                } }}));
+                const holder: *Object = c.MVM_repr_alloc_init(tc, holder_type);
+                const code_type: *Object = boot_types.BOOTCode;
+                const frameless_code: *Object = c.MVM_repr_alloc_init(tc, boot_types.BOOTCode);
+                bindAttribute(tc, holder, holder_key, "$!code_type", .{ .o = code_type }, c.MVM_reg_obj);
+                bindAttribute(tc, holder, holder_key, "$!frameless", .{ .o = frameless_code }, c.MVM_reg_obj);
+
+                var code_type_buffer: [32]u8 = undefined;
+                var frameless_buffer: [32]u8 = undefined;
+                const expected_output = try substituted("Holder.new(#`(from HolderKey) $!code_type=MVMCode (BOOTCode) <code type>, $!frameless=MVMCode (BOOTCode) <frameless>)\nreturned\n", &.{
+                    .{ "<code type>", pointerText(&code_type_buffer, code_type) },
+                    .{ "<frameless>", pointerText(&frameless_buffer, frameless_code) },
+                });
+                defer std.testing.allocator.free(expected_output);
+                const result = try childRun(dumpInChild, .{ dumper.function, tc, @as([]const *Object, &.{holder}) });
+                try std.testing.expectEqualStrings(expected_output, result.text());
+                try expectEqual(@as(?u8, 0), result.exit_code);
+            }
+        }
+    }
+
+    test "the dump prints an unsigned native attribute as unsigned" {
+        for (both_sides) |side| {
+            side_under_test = side;
+            for (dumpers) |dumper| {
+                errdefer std.debug.print("side: {s}, dumped by {s}\n", .{ side.name, dumper.name });
+                // The C reads every P6int attribute with `get_int`, which
+                // takes the attribute's bits as signed whatever the type,
+                // and prints with PRIi64: these four as -56, -5536,
+                // -2147483648 and -9223372036854775803 (traces
+                // llm/bench/po-dump.md). The Zig dump reads an unsigned type
+                // with `get_uint` and prints with PRIu64.
+                const instance = c.MVM_vm_create_instance();
+                defer c.MVM_vm_destroy_instance(instance);
+                const tc: *c.MVMThreadContext = instance.*.main_thread;
+                c.MVM_gc_allocate_gen2_default_set(tc);
+                defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+                const types = Types.make(tc);
+                const counters_key = newOpaqueType(tc, "CountersKey");
+                const counters_type = newOpaqueType(tc, "Counters");
+                c.MVM_repr_compose(tc, counters_type, composeProtocol(tc, &types, &.{.{ .key = counters_key, .attributes = &.{
+                    .{ .name = "$!byte", .kind = .uint8 },
+                    .{ .name = "$!ushort", .kind = .uint16 },
+                    .{ .name = "$!uword", .kind = .uint32 },
+                    .{ .name = "$!unsigned", .kind = .uint64 },
+                    .{ .name = "$!signed", .kind = .int8 },
+                } }}));
+                const counters: *Object = c.MVM_repr_alloc_init(tc, counters_type);
+                bindAttribute(tc, counters, counters_key, "$!byte", .{ .u64 = 200 }, c.MVM_reg_uint64);
+                bindAttribute(tc, counters, counters_key, "$!ushort", .{ .u64 = 60000 }, c.MVM_reg_uint64);
+                bindAttribute(tc, counters, counters_key, "$!uword", .{ .u64 = @as(u64, 1) << 31 }, c.MVM_reg_uint64);
+                bindAttribute(tc, counters, counters_key, "$!unsigned", .{ .u64 = (@as(u64, 1) << 63) + 5 }, c.MVM_reg_uint64);
+                bindAttribute(tc, counters, counters_key, "$!signed", .{ .i64 = -56 }, c.MVM_reg_int64);
+
+                const result = try childRun(dumpInChild, .{ dumper.function, tc, @as([]const *Object, &.{counters}) });
+                try std.testing.expectEqualStrings(
+                    "Counters.new(#`(from CountersKey) $!byte=200, $!ushort=60000, $!uword=2147483648, $!unsigned=9223372036854775813, $!signed=-56)\nreturned\n",
+                    result.text(),
+                );
+                try expectEqual(@as(?u8, 0), result.exit_code);
+            }
+        }
+    }
+
+    /// As many attributes of one byte as a type can have.
+    const widest_attributes: [layout.max_attributes]Attribute = @splat(.{ .name = "$!a", .kind = .int8 });
+
+    test "the dump separates the attributes of a type that has as many as a type can have" {
+        for (both_sides) |side| {
+            side_under_test = side;
+            for (dumpers) |dumper| {
+                errdefer std.debug.print("side: {s}, dumped by {s}\n", .{ side.name, dumper.name });
+                // The C counts the attributes it has printed in 16 signed
+                // bits and compares with the type's count narrowed to the
+                // same: for 32,768 attributes that count is -32,768, and no
+                // attribute is followed by ", " (traces
+                // llm/bench/po-dump.md). The Zig dump counts in 32 bits.
+                const instance = c.MVM_vm_create_instance();
+                defer c.MVM_vm_destroy_instance(instance);
+                const tc: *c.MVMThreadContext = instance.*.main_thread;
+                c.MVM_gc_allocate_gen2_default_set(tc);
+                defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+                const types = Types.make(tc);
+                const wide_key = newOpaqueType(tc, "WideKey");
+                const wide_type = newOpaqueType(tc, "Wide");
+                c.MVM_repr_compose(tc, wide_type, composeProtocol(tc, &types, &.{.{ .key = wide_key, .attributes = &widest_attributes }}));
+                try expectEqual(@as(u16, layout.max_attributes), reprDataOf(wide_type.st).?.num_attributes);
+                const wide: *Object = c.MVM_repr_alloc_init(tc, wide_type);
+
+                // The parent keeps the first 4096 bytes of what the child
+                // prints and closes the pipe: the rest of the child's
+                // writes fail, or end it.
+                const result = try childRun(dumpInChild, .{ dumper.function, tc, @as([]const *Object, &.{wide}) });
+                try std.testing.expectStringStartsWith(result.text(), "Wide.new(#`(from WideKey) $!a=0, $!a=0, $!a=0, ");
+                try expectEqual(@as(usize, result.output.len), result.length);
+            }
+        }
+    }
+} else struct {};
+
+// Generates nothing: the reference that has the test runner collect the
+// tests of `dump_tests` (there are none without `-Ddebug-helpers`).
+comptime {
+    _ = dump_tests;
 }
 
 // ---- the table ---------------------------------------------------------------------
