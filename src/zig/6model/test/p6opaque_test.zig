@@ -38,6 +38,7 @@ const attrs = @import("../reprs/p6opaque/attrs.zig");
 const box = @import("../reprs/p6opaque/box.zig");
 const delegate = @import("../reprs/p6opaque/delegate.zig");
 const table = @import("../reprs/p6opaque/table.zig");
+const spesh_hook = @import("../reprs/p6opaque/spesh.zig");
 const zig_options = @import("zig_options");
 const int_test = @import("p6int_test.zig");
 
@@ -3954,6 +3955,165 @@ test "twins: a collection moves an object's references and flattened strings the
     for (&twin_cases) |*twin_case| {
         current_twin_case = twin_case;
         try expectTwinTranscripts(tc, &types, twin_case, transcribeCollection);
+    }
+}
+
+// ---- the specialiser hook: a big integer as the uint box target -------------------
+
+/// The body of a big integer that is stored small (in 32 bits, with the
+/// flag that says so).
+fn smallBody(value: i32) c.MVMP6bigintBody {
+    return .{ .u = .{ .smallint = .{ .flag = c.MVM_BIGINT_32_FLAG, .value = value } } };
+}
+
+/// A big integer that is stored big, for a test: `magnitude`, or 2**64 when
+/// `two_to_the_64` is set, negated when `negative` is. `deinit` frees it.
+const BigValue = struct {
+    number: c.mp_int,
+
+    fn init(big_value: *BigValue, magnitude: u64, two_to_the_64: bool, negative: bool) !void {
+        try expectEqual(@as(c_int, c.MP_OKAY), c.mp_init(&big_value.number));
+        if (two_to_the_64) {
+            try expectEqual(@as(c_int, c.MP_OKAY), c.mp_2expt(&big_value.number, 64));
+        } else c.mp_set_u64(&big_value.number, magnitude);
+        if (negative) try expectEqual(@as(c_int, c.MP_OKAY), c.mp_neg(&big_value.number, &big_value.number));
+    }
+    fn deinit(big_value: *BigValue) void {
+        c.mp_clear(&big_value.number);
+    }
+    fn body(big_value: *BigValue) c.MVMP6bigintBody {
+        return .{ .u = .{ .bigint = &big_value.number } };
+    }
+};
+
+/// Holds the comment the hook writes for a fold of `folded` to the C's: the
+/// C's format (P6opaque.c 2594 and 2663) printed by the C library with the
+/// argument the C passes, `c_argument`, against the hook's format printed
+/// with the value the decision folds.
+fn expectFoldComment(c_argument: c_long, folded: c.MVMint64) !void {
+    var c_text: [64]u8 = undefined;
+    var hook_text: [64]u8 = undefined;
+    const c_length: usize = @intCast(c.snprintf(&c_text, c_text.len, "unboxed literal to value %ld", c_argument));
+    const hook_length: usize = @intCast(c.snprintf(&hook_text, hook_text.len, spesh_hook.unboxed_integer_comment, folded));
+    try std.testing.expectEqualStrings(c_text[0..c_length], hook_text[0..hook_length]);
+}
+
+/// Holds the decision of `unbox_u` / `decont_u` on a known body to
+/// `expected`, with the object known to be concrete and not: `fold` and
+/// `decline` do not go by that, and `emit` is `decline` for an object not
+/// known to be concrete. A fold's comment is held to the C's, whose
+/// argument is `c_argument`.
+fn expectUnsignedDecision(body: *const c.MVMP6bigintBody, expected: spesh_hook.UnboxDecision, c_argument: c_long) !void {
+    for ([_]bool{ true, false }) |known_concrete| {
+        const decision = spesh_hook.bigIntegerUnboxDecision(.unsigned, body, known_concrete);
+        const expected_here: spesh_hook.UnboxDecision = if (expected == .emit and !known_concrete) .decline else expected;
+        try expectEqual(expected_here, decision);
+        if (decision == .fold) try expectFoldComment(c_argument, decision.fold);
+    }
+}
+
+test "the hook's decision on unbox_u of a known big integer: wrap a small one, fold up to 2**64 - 1, decline a big negative" {
+    // The C's `value` of a small body is `body->u.smallint.value` and of a
+    // big one `mp_get_mag_u64(i)`, both stored in an MVMint64 and printed
+    // with %ld: the rows hand `expectFoldComment` that expression.
+
+    // Small 5.
+    var small_five = smallBody(5);
+    try expectUnsignedDecision(&small_five, .{ .fold = 5 }, small_five.u.smallint.value);
+
+    // Small -1 wraps, as P6bigint's get_uint gives 2**64 - 1 for it (R14):
+    // the register's bits are those of -1, and the comment says -1.
+    var small_minus_one = smallBody(-1);
+    try expectUnsignedDecision(&small_minus_one, .{ .fold = -1 }, small_minus_one.u.smallint.value);
+    try expectEqual(@as(u64, std.math.maxInt(u64)), @as(u64, @bitCast(spesh_hook.bigIntegerUnboxDecision(.unsigned, &small_minus_one, true).fold)));
+
+    // Small -2**31, the least a small body holds, wraps too.
+    var small_least = smallBody(std.math.minInt(i32));
+    try expectUnsignedDecision(&small_least, .{ .fold = std.math.minInt(i32) }, small_least.u.smallint.value);
+
+    // Big 2**63: folded; printed signed, as the C prints it.
+    var two_to_the_63: BigValue = undefined;
+    try two_to_the_63.init(1 << 63, false, false);
+    defer two_to_the_63.deinit();
+    var body = two_to_the_63.body();
+    try expectUnsignedDecision(&body, .{ .fold = std.math.minInt(i64) }, @bitCast(c.mp_get_mag_u64(&two_to_the_63.number)));
+    try expectEqual(@as(u64, 1 << 63), @as(u64, @bitCast(spesh_hook.bigIntegerUnboxDecision(.unsigned, &body, true).fold)));
+
+    // Big 2**64 - 1: folded; printed as -1.
+    var two_to_the_64_less_one: BigValue = undefined;
+    try two_to_the_64_less_one.init(std.math.maxInt(u64), false, false);
+    defer two_to_the_64_less_one.deinit();
+    body = two_to_the_64_less_one.body();
+    try expectUnsignedDecision(&body, .{ .fold = -1 }, @bitCast(c.mp_get_mag_u64(&two_to_the_64_less_one.number)));
+
+    // Big 2**64: too big to fold; the read is emitted, which throws when it
+    // runs as the unbox does.
+    var two_to_the_64: BigValue = undefined;
+    try two_to_the_64.init(0, true, false);
+    defer two_to_the_64.deinit();
+    body = two_to_the_64.body();
+    try expectUnsignedDecision(&body, .emit, 0);
+
+    // A big negative is declined, whatever it holds: -2**63, -2**64, and
+    // -2**31, which is big when a big-integer operation made it (OB224).
+    inline for (.{ .{ 1 << 63, false }, .{ 0, true }, .{ 1 << 31, false } }) |negative_row| {
+        var negative: BigValue = undefined;
+        try negative.init(negative_row[0], negative_row[1], true);
+        defer negative.deinit();
+        body = negative.body();
+        try expectUnsignedDecision(&body, .decline, 0);
+    }
+
+    // No known value: the read for an object known to be concrete.
+    try expectEqual(spesh_hook.UnboxDecision.emit, spesh_hook.bigIntegerUnboxDecision(.unsigned, null, true));
+    try expectEqual(spesh_hook.UnboxDecision.decline, spesh_hook.bigIntegerUnboxDecision(.unsigned, null, false));
+}
+
+test "the hook's decision on unbox_i of a known big integer: fold what fits an int64" {
+    // The signed arm, which programs reach (the census has its lines); its
+    // decision is the other half of the function tested above.
+    var small_minus_one = smallBody(-1);
+    try expectEqual(spesh_hook.UnboxDecision{ .fold = -1 }, spesh_hook.bigIntegerUnboxDecision(.signed, &small_minus_one, false));
+
+    const Row = struct { magnitude: u64, two_to_the_64: bool = false, negative: bool, expected: spesh_hook.UnboxDecision };
+    for ([_]Row{
+        .{ .magnitude = 1 << 62, .negative = false, .expected = .{ .fold = 1 << 62 } },
+        .{ .magnitude = 1 << 62, .negative = true, .expected = .{ .fold = -(1 << 62) } },
+        .{ .magnitude = (1 << 63) - 1, .negative = false, .expected = .{ .fold = std.math.maxInt(i64) } },
+        .{ .magnitude = 1 << 63, .negative = true, .expected = .{ .fold = std.math.minInt(i64) } },
+        // Out of an int64's range: the read, which throws when it runs.
+        .{ .magnitude = 1 << 63, .negative = false, .expected = .emit },
+        .{ .magnitude = (1 << 63) + 1, .negative = true, .expected = .emit },
+        .{ .magnitude = 0, .two_to_the_64 = true, .negative = false, .expected = .emit },
+        .{ .magnitude = 0, .two_to_the_64 = true, .negative = true, .expected = .emit },
+    }) |row| {
+        var big_value: BigValue = undefined;
+        try big_value.init(row.magnitude, row.two_to_the_64, row.negative);
+        defer big_value.deinit();
+        var body = big_value.body();
+        try expectEqual(row.expected, spesh_hook.bigIntegerUnboxDecision(.signed, &body, true));
+        const not_concrete: spesh_hook.UnboxDecision = if (row.expected == .emit) .decline else row.expected;
+        try expectEqual(not_concrete, spesh_hook.bigIntegerUnboxDecision(.signed, &body, false));
+        if (row.expected == .fold) try expectFoldComment(row.expected.fold, row.expected.fold);
+    }
+}
+
+test "the hook boxes into a big integer with the unsigned instruction for box_u, the int cache's form for a cached type" {
+    // The place of a type in the int cache is 0 to 3, and below 0 for a
+    // type outside it. The opcodes are held to the names the VM's op table
+    // has for them too.
+    const Row = struct { index: i32, signed_name: []const u8, unsigned_name: []const u8 };
+    for ([_]Row{
+        .{ .index = -1, .signed_name = "sp_fastbox_bi", .unsigned_name = "sp_fastbox_bu" },
+        .{ .index = 0, .signed_name = "sp_fastbox_bi_ic", .unsigned_name = "sp_fastbox_bu_ic" },
+        .{ .index = 3, .signed_name = "sp_fastbox_bi_ic", .unsigned_name = "sp_fastbox_bu_ic" },
+    }) |row| {
+        const unsigned_op = spesh_hook.bigIntegerBoxOp(.unsigned, row.index);
+        const signed_op = spesh_hook.bigIntegerBoxOp(.signed, row.index);
+        try expectEqual(@as(u16, if (row.index < 0) c.MVM_OP_sp_fastbox_bu else c.MVM_OP_sp_fastbox_bu_ic), unsigned_op);
+        try expectEqual(@as(u16, if (row.index < 0) c.MVM_OP_sp_fastbox_bi else c.MVM_OP_sp_fastbox_bi_ic), signed_op);
+        try std.testing.expectEqualStrings(row.unsigned_name, std.mem.span(@as([*:0]const u8, moar.opNameOf(c.MVM_op_get_op(unsigned_op)))));
+        try std.testing.expectEqualStrings(row.signed_name, std.mem.span(@as([*:0]const u8, moar.opNameOf(c.MVM_op_get_op(signed_op)))));
     }
 }
 
