@@ -3995,10 +3995,14 @@ const BigValue = struct {
     }
 };
 
-/// Holds the comment the hook writes for a fold of `folded` to the C's: the
-/// C's format (P6opaque.c 2594 and 2663) printed by the C library with the
-/// argument the C passes, `c_argument`, against the hook's format printed
-/// with the value the decision folds.
+/// Holds the comment the hook writes for a fold of `folded` to the C's.
+/// Two texts are printed by the C library's `snprintf` and compared: the
+/// C's format with the argument the C passes, `c_argument`, and the hook's
+/// format constant with the value the decision folds. The C's format is a
+/// copy by hand of the literal at P6opaque.c 2594 and 2663 (a test cannot
+/// reach the string in the C file), so what this holds is the hook's
+/// constant and the folded value against that copy and the C's argument,
+/// printed as the C prints it (`%ld` of an int64, for the unsigned arm too).
 fn expectFoldComment(c_argument: c_long, folded: c.MVMint64) !void {
     var c_text: [64]u8 = undefined;
     var hook_text: [64]u8 = undefined;
@@ -4078,11 +4082,23 @@ test "the hook's decision on unbox_u of a known big integer: wrap a small one, f
     try expectEqual(spesh_hook.UnboxDecision.decline, spesh_hook.bigIntegerUnboxDecision(.unsigned, null, false));
 }
 
+/// The argument the C's `unbox_i` arm prints for a big body it folds,
+/// from the C's two expressions (P6opaque.c 2576 and 2582) and not from the
+/// hook: `MP_NEG == i->sign ? -res : res` of the magnitude for at most 63
+/// bits, and `-9223372036854775807ULL - 1` for -2**63.
+fn signedFoldArgumentOfTheC(number: *const c.mp_int) c_long {
+    const magnitude: u64 = c.mp_get_mag_u64(number);
+    if (c.mp_count_bits(number) <= 63) return @bitCast(if (number.sign == c.MP_NEG) 0 -% magnitude else magnitude);
+    return @bitCast(@as(u64, 0) -% 9223372036854775807 -% 1);
+}
+
 test "the hook's decision on unbox_i of a known big integer: fold what fits an int64" {
     // The signed arm, which programs reach (the census has its lines); its
     // decision is the other half of the function tested above.
     var small_minus_one = smallBody(-1);
-    try expectEqual(spesh_hook.UnboxDecision{ .fold = -1 }, spesh_hook.bigIntegerUnboxDecision(.signed, &small_minus_one, false));
+    const small_decision = spesh_hook.bigIntegerUnboxDecision(.signed, &small_minus_one, false);
+    try expectEqual(spesh_hook.UnboxDecision{ .fold = -1 }, small_decision);
+    try expectFoldComment(small_minus_one.u.smallint.value, small_decision.fold);
 
     const Row = struct { magnitude: u64, two_to_the_64: bool = false, negative: bool, expected: spesh_hook.UnboxDecision };
     for ([_]Row{
@@ -4100,10 +4116,13 @@ test "the hook's decision on unbox_i of a known big integer: fold what fits an i
         try big_value.init(row.magnitude, row.two_to_the_64, row.negative);
         defer big_value.deinit();
         var body = big_value.body();
-        try expectEqual(row.expected, spesh_hook.bigIntegerUnboxDecision(.signed, &body, true));
+        const decision = spesh_hook.bigIntegerUnboxDecision(.signed, &body, true);
+        try expectEqual(row.expected, decision);
         const not_concrete: spesh_hook.UnboxDecision = if (row.expected == .emit) .decline else row.expected;
         try expectEqual(not_concrete, spesh_hook.bigIntegerUnboxDecision(.signed, &body, false));
-        if (row.expected == .fold) try expectFoldComment(row.expected.fold, row.expected.fold);
+        // The comment of a fold: the C's argument, computed here as the C
+        // computes it, against the value the hook's decision folds.
+        if (decision == .fold) try expectFoldComment(signedFoldArgumentOfTheC(&big_value.number), decision.fold);
     }
 }
 
@@ -4373,7 +4392,9 @@ test "twins: the hook's arms for a big integer as the uint box target leave a ma
 
 /// Whether the hook of `side` rewrites the `decont_s` of a concrete object
 /// of a type that has a str box target and a container spec. The C's hook
-/// does (into `sp_p6oget_s`); the Zig one leaves it.
+/// does (into `sp_p6oget_s`; OB225 of traces llm/bench/cfix-open-bugs.md,
+/// open in the C); the Zig one leaves it. The hook is called directly, on a
+/// made-up instruction: the specialiser's own passes do not run.
 fn hookRewritesTheDecontOfAContainer(side: *const Side) !bool {
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
@@ -4409,11 +4430,12 @@ test "the Zig hook leaves the decont of a container type to the container's fetc
     // the container's `fetch_s`, and so for the other three: what the
     // container holds, not the type's own box target. The C's hook rewrites
     // it into a read of the box target all the same, so that a program reads
-    // another value once it is specialised (traces llm/bench/po-spesh.md has
-    // the program). The port does not carry that, so this is a test of the
-    // Zig hook: of the Zig side, and of the library's when its P6opaque is
-    // the Zig one. (In a build whose P6opaque is C the two sides differ
-    // here, which is how the table test below tells which one is linked.)
+    // another value once it is specialised: OB225 of traces
+    // llm/bench/cfix-open-bugs.md, registered and left open in the C. The
+    // port does not carry that, so this is a test of the Zig hook: of the
+    // Zig side, and of the library's when its P6opaque is the Zig one. (In
+    // a build whose P6opaque is C the two sides differ here, which is how
+    // the table test below tells which one is linked.)
     try expectContainerDecontLeftBy(&zig_side);
     if (library_has_zig_p6opaque) try expectContainerDecontLeftBy(&library_side);
 }
@@ -4547,9 +4569,24 @@ test "the table built from the Zig functions dumps as the recorded C table with 
     // themselves. The dump told the two apart while the Zig table had no
     // hook; now they dump alike, and what tells them apart is the one
     // thing the two hooks do differently: the C's rewrites the decont of a
-    // container, the Zig one leaves it (`decontIsAFetch` of
-    // reprs/p6opaque/spesh.zig). Should the C stop doing that, this fails
-    // in the builds whose P6opaque is C and needs another way to tell.
+    // container (OB225, open in the C), the Zig one leaves it
+    // (`decontIsAFetch` of reprs/p6opaque/spesh.zig).
+    //
+    // When this stops telling them apart, and how it shows:
+    // - OB225 fixed inside the C's hook (P6opaque.c): the second assertion
+    //   fails in the selections whose P6opaque is C (the control and
+    //   `false`), where it expects the linked hook to rewrite.
+    // - OB225 fixed at the hook's caller instead (optimize.c
+    //   `post_inline_visit_bb`): nothing changes here and the test goes on
+    //   passing and telling, since it calls the hook itself.
+    // - `decontIsAFetch` taken out of the Zig hook: the first assertion
+    //   fails in every selection.
+    // Each of these failures is an assertion that fails; none is a test
+    // that passes without telling. The way that would not rest on
+    // behaviour is a table of the selected Zig REPRs' ops exported from
+    // src/zig/root.zig (`MVM_zig_repr_ops`, about ten lines and one more
+    // exported name, 3050 for 3049); the author ruled it out for now
+    // (2026-12-14) and kept this one.
     try expect(!try hookRewritesTheDecontOfAContainer(&zig_side));
     const linked_is_c = try hookRewritesTheDecontOfAContainer(&library_side);
     try expectEqual(!library_has_zig_p6opaque, linked_is_c);
