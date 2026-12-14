@@ -130,6 +130,9 @@ pub fn build(b: *std.Build) void {
     stats_opts.addOption(bool, "uni_swiss", opts.uni_swiss);
     // The exports files, which the stats test links into its own binary, read it.
     stats_opts.addOption(bool, "lto", opts.lto);
+    // The REPRs the linked library has in Zig: a REPR's twin tests check by
+    // it which table the library side of a comparison is (repr-test).
+    stats_opts.addOption([]const []const u8, "zig_reprs", zig_repr_names);
     const stats_options = stats_opts.createModule();
     // Unit tests of the build helpers; `test` runs them first.
     const unit_step = b.step("unit-test", "Run the unit tests of the build helpers");

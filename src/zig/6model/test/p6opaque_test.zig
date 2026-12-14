@@ -38,6 +38,7 @@ const attrs = @import("../reprs/p6opaque/attrs.zig");
 const box = @import("../reprs/p6opaque/box.zig");
 const delegate = @import("../reprs/p6opaque/delegate.zig");
 const table = @import("../reprs/p6opaque/table.zig");
+const zig_options = @import("zig_options");
 const int_test = @import("p6int_test.zig");
 
 const expect = std.testing.expect;
@@ -112,6 +113,17 @@ const library_side: Side = .{
 /// of the same case.
 const both_sides = [_]*const Side{ &zig_side, &library_side };
 
+/// Whether the linked library has P6opaque in Zig: whether the build's
+/// selection of Zig REPRs names it (`zig_options.zig_reprs`, the names
+/// that `-Dzig-reprs` selected, as src/zig/root.zig reads them). Evaluated
+/// at compile time. The table test holds the library side to it.
+const library_has_zig_p6opaque: bool = selected: {
+    for (zig_options.zig_reprs) |selected_name| {
+        if (std.mem.eql(u8, selected_name, "P6opaque")) break :selected true;
+    }
+    break :selected false;
+};
+
 /// The side the helpers below make their types on and ask. A test sets it
 /// (each of the tests that name no side is a loop over `both_sides`); a
 /// forked child has its parent's.
@@ -177,7 +189,31 @@ fn reportLiveBytesGrowth() void {
 
 /// What an attribute of a hand-made class holds: a reference, or a value of
 /// a type that P6opaque flattens into the object.
-const Kind = enum { object, int8, int64, num64, str, bigint, native_call, uint64 };
+const Kind = enum {
+    object,
+    int8,
+    int64,
+    num64,
+    str,
+    bigint,
+    native_call,
+    uint64,
+    int16,
+    int32,
+    uint8,
+    uint16,
+    uint32,
+    num32,
+
+    /// Whether an attribute of the kind is a native narrower than the 64
+    /// bits a register has.
+    fn isNarrow(kind: Kind) bool {
+        return switch (kind) {
+            .int8, .int16, .int32, .uint8, .uint16, .uint32, .num32 => true,
+            .object, .int64, .num64, .str, .bigint, .native_call, .uint64 => false,
+        };
+    }
+};
 
 /// The types of the flattened kinds. One set per test, so that two classes
 /// of a test flatten the same STables. They are types of the test's own
@@ -193,31 +229,59 @@ const Types = struct {
     native_call: *Object,
     /// An unsigned P6int of 64 bits, whose storage spec boxes a uint.
     uint64: *Object,
+    /// The narrow natives: P6ints of 16 and 32 bits, unsigned ones of 8,
+    /// 16 and 32 (which box a uint too), and a P6num of 32 bits.
+    int16: *Object,
+    int32: *Object,
+    uint8: *Object,
+    uint16: *Object,
+    uint32: *Object,
+    num32: *Object,
 
-    fn make(tc: *c.MVMThreadContext) Types {
+    /// A new P6int type composed with `bits` bits, unsigned or not: the
+    /// protocol `{ integer => { bits => ..., unsigned => 1 } }`.
+    fn makeInteger(tc: *c.MVMThreadContext, bits: i64, unsigned: bool) *Object {
         const str_consts = &tc.instance.*.str_consts;
         const boot_types = &tc.instance.*.boot_types;
-        const int8: *Object = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int).*.type_object_for.?(tc, null);
+        const integer_type: *Object = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int).*.type_object_for.?(tc, null);
         const integer_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
-        c.MVM_repr_bind_key_o(tc, integer_info, str_consts.bits, c.MVM_repr_box_int(tc, boot_types.BOOTInt, 8));
+        c.MVM_repr_bind_key_o(tc, integer_info, str_consts.bits, c.MVM_repr_box_int(tc, boot_types.BOOTInt, bits));
+        if (unsigned) c.MVM_repr_bind_key_o(tc, integer_info, str_consts.unsigned_str, c.MVM_repr_box_int(tc, boot_types.BOOTInt, 1));
         const info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
         c.MVM_repr_bind_key_o(tc, info, str_consts.integer, integer_info);
-        c.MVM_repr_compose(tc, int8, info);
-        const uint64: *Object = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int).*.type_object_for.?(tc, null);
-        const unsigned_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
-        c.MVM_repr_bind_key_o(tc, unsigned_info, str_consts.bits, c.MVM_repr_box_int(tc, boot_types.BOOTInt, 64));
-        c.MVM_repr_bind_key_o(tc, unsigned_info, str_consts.unsigned_str, c.MVM_repr_box_int(tc, boot_types.BOOTInt, 1));
-        const uint64_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
-        c.MVM_repr_bind_key_o(tc, uint64_info, str_consts.integer, unsigned_info);
-        c.MVM_repr_compose(tc, uint64, uint64_info);
+        c.MVM_repr_compose(tc, integer_type, info);
+        return integer_type;
+    }
+
+    /// A new P6num type composed with `bits` bits: the protocol
+    /// `{ float => { bits => ... } }`.
+    fn makeFloat(tc: *c.MVMThreadContext, bits: i64) *Object {
+        const str_consts = &tc.instance.*.str_consts;
+        const boot_types = &tc.instance.*.boot_types;
+        const float_type: *Object = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6num).*.type_object_for.?(tc, null);
+        const float_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+        c.MVM_repr_bind_key_o(tc, float_info, str_consts.bits, c.MVM_repr_box_int(tc, boot_types.BOOTInt, bits));
+        const info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+        c.MVM_repr_bind_key_o(tc, info, str_consts.float_str, float_info);
+        c.MVM_repr_compose(tc, float_type, info);
+        return float_type;
+    }
+
+    fn make(tc: *c.MVMThreadContext) Types {
         return .{
-            .int8 = int8,
+            .int8 = makeInteger(tc, 8, false),
             .int64 = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int).*.type_object_for.?(tc, null),
             .num64 = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6num).*.type_object_for.?(tc, null),
             .str = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6str).*.type_object_for.?(tc, null),
             .bigint = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6bigint).*.type_object_for.?(tc, null),
             .native_call = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_MVMNativeCall).*.type_object_for.?(tc, null),
-            .uint64 = uint64,
+            .uint64 = makeInteger(tc, 64, true),
+            .int16 = makeInteger(tc, 16, false),
+            .int32 = makeInteger(tc, 32, false),
+            .uint8 = makeInteger(tc, 8, true),
+            .uint16 = makeInteger(tc, 16, true),
+            .uint32 = makeInteger(tc, 32, true),
+            .num32 = makeFloat(tc, 32),
         };
     }
 
@@ -233,6 +297,12 @@ const Types = struct {
             .bigint => types.bigint,
             .native_call => types.native_call,
             .uint64 => types.uint64,
+            .int16 => types.int16,
+            .int32 => types.int32,
+            .uint8 => types.uint8,
+            .uint16 => types.uint16,
+            .uint32 => types.uint32,
+            .num32 => types.num32,
         };
     }
 };
@@ -3016,6 +3086,33 @@ const twin_cases = [_]TwinCase{
         .{ .name = "$!flag", .kind = .int8 },
         .{ .name = "$!value", .kind = .bigint, .box_target = true },
     } }} },
+    .{ .name = "narrow natives of every width between wider attributes, two classes", .classes = &.{
+        .{ .parent_count = 1, .attributes = &.{
+            .{ .name = "$!u8", .kind = .uint8 },
+            .{ .name = "$!n32", .kind = .num32 },
+            .{ .name = "$!u16", .kind = .uint16 },
+            .{ .name = "$!wide", .kind = .num64 },
+        } },
+        .{ .attributes = &.{
+            .{ .name = "$!i16", .kind = .int16 },
+            .{ .name = "$!reference" },
+            .{ .name = "$!i32", .kind = .int32 },
+            .{ .name = "$!u32", .kind = .uint32 },
+        } },
+    } },
+    .{ .name = "an int16 box target after a byte", .classes = &.{.{ .attributes = &.{
+        .{ .name = "$!flag", .kind = .int8 },
+        .{ .name = "$!value", .kind = .int16, .box_target = true },
+    } }} },
+    .{ .name = "an int32 and a uint8 box target", .classes = &.{.{ .attributes = &.{
+        .{ .name = "$!unsigned", .kind = .uint8, .box_target = true },
+        .{ .name = "$!signed", .kind = .int32, .box_target = true },
+    } }} },
+    .{ .name = "a uint16 box target", .classes = &.{.{ .attributes = &.{.{ .name = "$!value", .kind = .uint16, .box_target = true }} }} },
+    .{ .name = "a uint32 and a num32 box target", .classes = &.{.{ .attributes = &.{
+        .{ .name = "$!ratio", .kind = .num32, .box_target = true },
+        .{ .name = "$!value", .kind = .uint32, .box_target = true },
+    } }} },
     .{ .name = "a positional delegate without a value to vivify", .classes = &.{.{ .attributes = &.{.{ .name = "$!list", .positional_delegate = true }} }} },
     .{ .name = "bytes between wider attributes, and a native call site", .classes = &.{
         .{ .parent_count = 1, .attributes = &.{ .{ .name = "$!site", .kind = .native_call }, .{ .name = "$!last", .kind = .int8 } } },
@@ -3295,8 +3392,10 @@ fn expectTwinTranscripts(tc: *c.MVMThreadContext, types: *const Types, twin_case
     var kept_alive: *Object = c.MVM_repr_alloc_init(tc, tc.instance.*.boot_types.BOOTArray);
     c.MVM_gc_root_temp_push(tc, @ptrCast(&kept_alive));
     defer c.MVM_gc_root_temp_pop(tc);
-    for ([_]*Object{ twins.zig_type, twins.library_type, types.int8, types.int64, types.num64, types.str, types.bigint, types.native_call, types.uint64 }) |kept_object|
-        c.MVM_repr_push_o(tc, kept_alive, kept_object);
+    c.MVM_repr_push_o(tc, kept_alive, twins.zig_type);
+    c.MVM_repr_push_o(tc, kept_alive, twins.library_type);
+    // Unrolled over the fields of `Types`: one push per flattened type.
+    inline for (@typeInfo(Types).@"struct".field_names) |type_field_name| c.MVM_repr_push_o(tc, kept_alive, @field(types, type_field_name));
     for (twins.keys[0..twin_case.classes.len]) |key| c.MVM_repr_push_o(tc, kept_alive, key);
     var transcripts: [2]Transcript = .{ .init(), .init() };
     defer for (&transcripts) |*transcript| transcript.deinit();
@@ -3332,9 +3431,9 @@ fn slotNames(twin_case: *const TwinCase, twins: *const Twins, buffer: *[16]SlotN
 fn registerKindOf(kind: Kind) u16 {
     return switch (kind) {
         .object, .native_call => c.MVM_reg_obj,
-        .int8, .int64, .bigint => c.MVM_reg_int64,
-        .uint64 => c.MVM_reg_uint64,
-        .num64 => c.MVM_reg_num64,
+        .int8, .int16, .int32, .int64, .bigint => c.MVM_reg_int64,
+        .uint8, .uint16, .uint32, .uint64 => c.MVM_reg_uint64,
+        .num32, .num64 => c.MVM_reg_num64,
         .str => c.MVM_reg_str,
     };
 }
@@ -3350,9 +3449,9 @@ fn printRegister(transcript: *Transcript, tc: *c.MVMThreadContext, kind: Kind, v
             }
             transcript.print("an object of REPR {d}, {s}", .{ value.o.*.st.*.REPR.*.ID, if (value.o.*.header.flags1 & c.MVM_CF_TYPE_OBJECT != 0) "a type object" else "concrete" });
         },
-        .int8, .int64, .bigint => transcript.print("{d}", .{value.i64}),
-        .uint64 => transcript.print("{d}", .{value.u64}),
-        .num64 => transcript.print("{d}", .{value.n64}),
+        .int8, .int16, .int32, .int64, .bigint => transcript.print("{d}", .{value.i64}),
+        .uint8, .uint16, .uint32, .uint64 => transcript.print("{d}", .{value.u64}),
+        .num32, .num64 => transcript.print("{d}", .{value.n64}),
         .str => {
             if (value.s == null) return transcript.print("the null string", .{});
             var text_buffer: [64]u8 = undefined;
@@ -3372,6 +3471,16 @@ fn valueToBind(tc: *c.MVMThreadContext, kind: Kind, position: usize, known_objec
         .bigint => .{ .i64 = (@as(i64, 1) << 50) + @as(i64, @intCast(position)) },
         .uint64 => .{ .u64 = (@as(u64, 1) << 63) + position },
         .num64 => .{ .n64 = 1.5 + @as(f64, @floatFromInt(position)) },
+        // The narrow ones: one value that fits the width, and one that
+        // does not (a position of 4 or more), of which the attribute keeps
+        // the low bits.
+        .int16 => .{ .i64 = if (position < 4) -30000 - @as(i64, @intCast(position)) else 70000 + @as(i64, @intCast(position)) },
+        .int32 => .{ .i64 = if (position < 4) -(@as(i64, 1) << 30) - @as(i64, @intCast(position)) else (@as(i64, 1) << 33) + @as(i64, @intCast(position)) },
+        .uint8 => .{ .u64 = if (position < 4) 200 + position else 1000 + position },
+        .uint16 => .{ .u64 = if (position < 4) 60000 + position else 70000 + position },
+        .uint32 => .{ .u64 = if (position < 4) (@as(u64, 1) << 31) + position else (@as(u64, 1) << 40) + position },
+        // 2.25 and its neighbours are exact in 32 bits; 0.1 is not.
+        .num32 => .{ .n64 = if (position < 4) 2.25 + @as(f64, @floatFromInt(position)) else 0.1 + @as(f64, @floatFromInt(position)) },
         .str => .{ .s = vmString(tc, if (position % 2 == 0) "even" else "odd") },
     };
 }
@@ -3434,9 +3543,9 @@ fn transcribeAttributes(tc: *c.MVMThreadContext, side: *const Side, twins: *cons
         }
         const offset = side.attr_offset(tc, composed_type, slot.key, name);
         transcript.print(", offset {d}, slot {d}", .{ offset, side.offset_to_attr_idx(tc, composed_type, offset) });
-        // A byte and a big integer are no arguments (the refusals are
-        // tested above).
-        if (kind != .int8 and kind != .bigint) {
+        // A native narrower than 64 bits and a big integer are no
+        // arguments (the refusals are tested above).
+        if (!kind.isNarrow() and kind != .bigint) {
             var offset_out: usize = 0;
             var arg_type: c.MVMCallsiteFlags = 0;
             side.attr_offset_and_arg_type(tc, composed_type, slot.key, name, &offset_out, &arg_type);
@@ -3884,7 +3993,10 @@ test "the table built from the Zig functions dumps as the recorded C table with 
     try repr.dumpOps(test_table, &out.writer);
     try std.testing.expectEqualStrings(expected.written(), out.written());
 
-    // The linked table: the C's, which dumps as recorded, or the Zig one.
+    // The linked table: the C's, which dumps as recorded, or the Zig one,
+    // and which of the two is what the build selected. A control build
+    // that linked the Zig table would make every twin test a comparison of
+    // the Zig functions with themselves.
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
@@ -3892,7 +4004,8 @@ test "the table built from the Zig functions dumps as the recorded C table with 
     defer linked.deinit();
     try repr.dumpOps(opaqueOpsOf(tc, &library_side), &linked.writer);
     const linked_is_c = std.mem.eql(u8, linked.written(), @embedFile("p6opaque_vtable_c.tsv"));
-    try expect(linked_is_c or std.mem.eql(u8, linked.written(), expected.written()));
+    try expectEqual(!library_has_zig_p6opaque, linked_is_c);
+    if (!linked_is_c) try std.testing.expectEqualStrings(expected.written(), linked.written());
 }
 
 test "the four positional slots of a REPR without dimensions hold the VM's functions, and the fifth associative slot none" {
