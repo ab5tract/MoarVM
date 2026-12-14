@@ -32,6 +32,11 @@
 //! - table.zig: the declaration and the table, which the unit tests build
 //!   in their own binary.
 //!
+//! One file of p6opaque/ is not reached from here: dump.zig, the dump of an
+//! object for a debugger (`MVM_dump_p6opaque`). src/zig/root.zig imports
+//! it beside this file when the build has -Ddebug-helpers, and it exports
+//! its one symbol itself.
+//!
 //! # The REPR data's conventions and its owners
 //!
 //! The REPR data is the C's struct with the C's conventions, which every
