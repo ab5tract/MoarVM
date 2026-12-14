@@ -177,7 +177,7 @@ pub fn nurserySize(raw: ?u32) u32 {
 }
 
 pub const debug_helpers_default: bool = false;
-pub const debug_helpers_help = "Compile the debugger helpers of the Zig implementations: libmoar exports MVM_dump_p6opaque(tc, obj), which prints a P6opaque object to stderr (`call (void)MVM_dump_p6opaque(tc, obj)` in gdb, which asks for the cast of a Zig function that returns nothing), when -Dzig-reprs selects P6opaque; it defines no DEBUG_HELPERS for the C files, so a build whose P6opaque is C has no dump (default false)";
+pub const debug_helpers_help = "Compile the debugger helpers of the Zig implementations: libmoar exports MVM_dump_p6opaque(tc, obj), which prints a P6opaque object to stderr (`call (void)MVM_dump_p6opaque(tc, obj)` in gdb: the cast is for a build without debug info, as this one is unless -Dstrip=false or -Doptimize=debug), when -Dzig-reprs selects P6opaque; it defines no DEBUG_HELPERS for the C files, so a build whose P6opaque is C has no dump (default false)";
 
 /// The -Ddebug-helpers value, defaulted.
 pub fn debugHelpers(raw: ?bool) bool {

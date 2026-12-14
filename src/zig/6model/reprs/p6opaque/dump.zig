@@ -5,13 +5,17 @@
 //! of src/6model/reprs/P6opaque.c (2971-3131), which the C compiles under
 //! `DEBUG_HELPERS`.
 //!
-//! In gdb the call is `call (void)MVM_dump_p6opaque(tc, obj)`, with the
-//! cast. Zig describes `void` to the debugger as an unspecified type, which
-//! gdb takes for a return type it does not know, with or without the
-//! build's debug info: it refuses the plain `call MVM_dump_p6opaque(tc,
-//! obj)` that the C's dump answers ("has unknown return type; cast the call
-//! to its declared return type"). Nothing in this file can change that
-//! short of returning a value, which the C's function does not.
+//! In gdb the call is `call (void)MVM_dump_p6opaque(tc, obj)`. The cast is
+//! for a build whose Zig object has no debug info (a zig build strips it
+//! unless -Dstrip=false or -Doptimize=debug): gdb then does not know what
+//! the function returns and refuses the plain call ("has unknown return
+//! type; cast the call to its declared return type"). With debug info, as
+//! on a `perl Configure.pl --debug --zig` build, the plain `call
+//! MVM_dump_p6opaque(tc, obj)` that the C's dump answers works too. It did
+//! not while the Debug object was made by Zig's own backend, which
+//! describes `void` to the debugger as an unspecified type
+//! (build/zig/zigimpl.zig has the object built by LLVM since; traces
+//! llm/bench/po-dump.md).
 //!
 //! The file is analysed only with `-Ddebug-helpers` (src/zig/root.zig
 //! imports it then, where P6opaque is Zig; Zig loads the file in every

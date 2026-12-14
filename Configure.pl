@@ -1443,8 +1443,7 @@ F<build.zig>. Independent of C<--cc=zig>, which only selects zig as the C
 compiler. With C<--debug> the object is built with C<-Ddebug-helpers=true>,
 which keeps the debugger helper C<MVM_dump_p6opaque> in a build whose
 P6opaque is one of the Zig implementations (in gdb,
-C<call (void)MVM_dump_p6opaque(tc, obj)>: gdb asks for the cast of a Zig
-function that returns nothing).
+C<call MVM_dump_p6opaque(tc, obj)>, as for the C's).
 
 =item --march LEVEL
 
