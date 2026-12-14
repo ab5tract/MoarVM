@@ -2976,8 +2976,10 @@ static void dump_p6opaque(MVMThreadContext *tc, MVMObject *obj, int nested) {
     MVMP6opaqueREPRData *repr_data = (MVMP6opaqueREPRData *)STABLE(obj)->REPR_data;
     MVM_VECTOR_PUSH(dump_p6opaque_seen, obj);
     if (repr_data) {
-        MVMint16 const num_attributes = repr_data->num_attributes;
-        MVMint16 cur_attribute = 0;
+        /* 32 bits: a type may have 32,768 attributes, which 16 signed bits
+         * do not count. */
+        MVMuint32 const num_attributes = repr_data->num_attributes;
+        MVMuint32 cur_attribute = 0;
         MVMP6opaqueNameMap * const name_to_index_mapping = repr_data->name_to_index_mapping;
         MVMP6opaqueBody *data;
         if (!IS_CONCRETE(obj)) {
@@ -3108,7 +3110,7 @@ static void dump_p6opaque(MVMThreadContext *tc, MVMObject *obj, int nested) {
                             /*MVM_free(str);*/
                         }
                     }
-                    if (cur_attribute++ < num_attributes - 1)
+                    if (++cur_attribute < num_attributes)
                         fprintf(stderr, ", ");
                 }
                 cur_map_entry++;
