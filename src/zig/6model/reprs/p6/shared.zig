@@ -26,9 +26,14 @@
 //! | `valueAt` | its union | its union | its string pointer |
 //! | `reprDataOf` | `c.MVMP6intREPRData` | `c.MVMP6numREPRData` | not used |
 //! | `lowerToDirectRead` | `c.MVMP6int`, the `sp_get_*` of the width | `c.MVMP6num`, `sp_get_n` | `c.MVMP6str`, `sp_get_s` |
+//! | `decontIsAFetch` | inside `lowerToDirectRead`, which leaves the `decont_*` of a container type (OB225) | as P6int | as P6int |
 //! | `boxIntoNewObject` | not used (its box rewrite is one `sp_fastbox_*` instruction) | `c.MVMP6num`, `sp_bind_n` | `c.MVMP6str`, `sp_bind_s_nowb` |
 //! | `valueOffset` | in its layout assert and in its box rewrite (`boxRewrite`); its unbox rewrite gets it inside `lowerToDirectRead` | in its layout assert; its spesh hook gets it only inside the shared rewrites (`lowerToDirectRead`, `boxIntoNewObject`) | as P6num |
 //! | `exportSymbols` | the four symbols of P6int.h | the one of P6num.h | the three of P6str.h |
+//!
+//! P6opaque (reprs/p6opaque/) takes from here the pointer types,
+//! `noteTypeUsed` and, for its own hook, `decontIsAFetch`: the one question
+//! the four hooks ask before they lower a `decont_*`.
 //!
 //! Nothing here is exported (`exportSymbols` exports only where a REPR's
 //! top file calls it, and the unit tests do not), so the unit tests link
@@ -430,6 +435,27 @@ pub fn boxSerializer(
 
 // ---- the specializer ---------------------------------------------------------
 
+/// Whether `opcode` on an object of `st` is not an unbox but the fetch of
+/// a container: a `decont_*` of a type with a container spec. Such an
+/// instruction calls the container spec's `fetch_*` for a concrete object
+/// (`MVM_6model_container_decont_*`, containers.c), which gives what the
+/// container holds and not the type's own box value; an `unbox_*` reads
+/// the box value whatever the type is.
+///
+/// The C's hooks do not ask this (the specialiser hands them every
+/// `decont_*` of a known type, optimize.c `post_inline_visit_bb`) and
+/// rewrite the `decont_*` of a container type into a read of the box
+/// value, so a program reads another value once it is specialised: OB225
+/// of traces llm/bench/cfix-open-bugs.md, open in the C. The ports leave
+/// the instruction as it is: the three native box REPRs through
+/// `lowerToDirectRead`, P6opaque in its own hook (p6opaque/spesh.zig).
+pub inline fn decontIsAFetch(st: St, opcode: c.MVMuint16) bool {
+    return switch (opcode) {
+        c.MVM_OP_decont_i, c.MVM_OP_decont_u, c.MVM_OP_decont_n, c.MVM_OP_decont_s => st.*.container_spec != null,
+        else => false,
+    };
+}
+
 /// The unbox rewrite of all three REPRs (P6int.c 348-371 and 373-396,
 /// P6num.c 266-284, P6str.c 102-120): turns `unbox_*` or `decont_*` of an
 /// object whose type is known, and which is known to be concrete (its
@@ -446,6 +472,11 @@ pub fn boxSerializer(
 /// literal. An object not known to be concrete is left alone: a type
 /// object has no value to read, and the interpreter refuses it (OB183's
 /// sibling).
+///
+/// A `decont_*` of a type with a container spec is left alone too, before
+/// its facts are read (so no guard is kept for it): it is the container's
+/// fetch and not an unbox (`decontIsAFetch`). The C lowers it all the same
+/// (OB225, open in the C).
 pub inline fn lowerToDirectRead(
     comptime Instance: type,
     tc: Tc,
@@ -454,6 +485,7 @@ pub inline fn lowerToDirectRead(
     ins: Ins,
     direct_read_op: c.MVMuint16,
 ) void {
+    if (decontIsAFetch(st, moar.opcodeOf(ins.*.info))) return;
     if ((c.MVM_spesh_get_and_use_facts(tc, graph, ins.*.operands[1]).*.flags & c.MVM_SPESH_FACT_CONCRETE) == 0) return;
     const orig_operands = ins.*.operands;
 

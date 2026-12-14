@@ -4517,7 +4517,7 @@ test "the table built from the Zig functions dumps as the recorded C table with 
     // hook; now they dump alike, and what tells them apart is the one
     // thing the two hooks do differently: the C's rewrites the decont of a
     // container (OB225, open in the C), the Zig one leaves it
-    // (`decontIsAFetch` of reprs/p6opaque/spesh.zig).
+    // (`decontIsAFetch` of reprs/p6/shared.zig, which the hook asks first).
     //
     // When this stops telling them apart, and how it shows:
     // - OB225 fixed inside the C's hook (P6opaque.c): the second assertion
@@ -4526,8 +4526,8 @@ test "the table built from the Zig functions dumps as the recorded C table with 
     // - OB225 fixed at the hook's caller instead (optimize.c
     //   `post_inline_visit_bb`): nothing changes here and the test goes on
     //   passing and telling, since it calls the hook itself.
-    // - `decontIsAFetch` taken out of the Zig hook: the first assertion
-    //   fails in every selection.
+    // - the hook's call of `decontIsAFetch` taken out of the Zig hook: the
+    //   first assertion fails in every selection.
     // Each of these failures is an assertion that fails; none is a test
     // that passes without telling. The way that would not rest on
     // behaviour is a table of the selected Zig REPRs' ops exported from

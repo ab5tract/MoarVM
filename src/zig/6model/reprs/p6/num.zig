@@ -417,9 +417,11 @@ pub fn TypeHooks(comptime Source: type) type {
 ///   with a finalizer are left alone;
 /// - `unbox_n` and `decont_n` of a type of 64 bits become `sp_get_n`
 ///   (`shared.lowerToDirectRead`) on an object known to be concrete
-///   (OB183's sibling). A finalizer does not matter here. A
-///   32-bit type is left alone. (The C also took a width of 0 here, which a
-///   failed compose could leave; no path stores one any more.)
+///   (OB183's sibling). A `decont_n` of a type with a container spec is
+///   left alone: it is the container's fetch (OB225, open in the C). A
+///   finalizer does not matter here. A 32-bit type is left alone. (The C
+///   also took a width of 0 here, which a failed compose could leave; no
+///   path stores one any more.)
 /// - every other instruction is left as it is.
 pub fn spesh(tc: Tc, st: St, graph: shared.Graph, basic_block: shared.BasicBlock, ins: shared.Ins) callconv(.c) void {
     const repr_data = shared.reprDataOf(ReprData, st);

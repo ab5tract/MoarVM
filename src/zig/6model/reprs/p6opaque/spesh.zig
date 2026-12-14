@@ -14,8 +14,9 @@
 //! - the unbox instructions (`unbox_*` and `decont_*`) become the constant
 //!   they read, when the object is a known one, or a read of the box target.
 //!   A `decont_*` on a type with a container spec is left as it is
-//!   (`decontIsAFetch`): there the C's hook rewrites it all the same, which
-//!   is a defect this port does not carry (OB225).
+//!   (`shared.decontIsAFetch`, of ../p6/shared.zig): there the C's hook
+//!   rewrites it all the same, which is a defect this port does not carry
+//!   (OB225).
 //!
 //! Every other instruction it is asked about is left as it is, with a
 //! comment. An arm that does not hold for the type or the operands leaves
@@ -714,39 +715,25 @@ fn unboxStr(tc: Tc, st: St, repr_data: *const ReprData, graph: Graph, ins: Ins) 
     }
 }
 
-/// Whether `opcode` on an object of `st` is not an unbox but the fetch of
-/// a container: a `decont_*` of a type with a container spec. Such an
-/// instruction calls the container spec's `fetch_*` for a concrete object
-/// (`MVM_6model_container_decont_*`, containers.c), which gives what the
-/// container holds and not the type's own box target; an `unbox_*` reads
-/// the box target whatever the type is.
-///
-/// The C's hook does not ask this (the specialiser hands it every
-/// `decont_*` of a known type, optimize.c `post_inline_visit_bb`) and
-/// rewrites the `decont_*` of a container type with a box target into a
-/// read of that box target, so a program reads another value once it is
-/// specialised: OB225 of traces llm/bench/cfix-open-bugs.md, open in the
-/// C. The port leaves the instruction as it is. The table test of
-/// test/p6opaque_test.zig tells the C's hook from this one by that.
-inline fn decontIsAFetch(st: St, opcode: c.MVMuint16) bool {
-    return switch (opcode) {
-        c.MVM_OP_decont_i, c.MVM_OP_decont_u, c.MVM_OP_decont_n, c.MVM_OP_decont_s => st.*.container_spec != null,
-        else => false,
-    };
-}
-
 // ---- the hook ----------------------------------------------------------------------
 
 /// The REPR's `spesh` (P6opaque.c 2100-2751): the arm of the instruction's
 /// op, for a composed type; a type without REPR data is left alone, and so
-/// is a `decont_*` that is a container's fetch (`decontIsAFetch`). An op
-/// without an arm (the specialiser asks about the positional and
+/// is a `decont_*` that is a container's fetch (`shared.decontIsAFetch`,
+/// the question the hooks of the native box REPRs ask too). There the C's
+/// hook rewrites the `decont_*` of a container type with a box target into
+/// a read of that box target, so a program reads another value once it is
+/// specialised: OB225 of traces llm/bench/cfix-open-bugs.md, open in the
+/// C. The table test of test/p6opaque_test.zig tells the C's hook from
+/// this one by that.
+///
+/// An op without an arm (the specialiser asks about the positional and
 /// associative ones too, which a P6opaque type delegates) gets the comment
 /// "reprop <op> unsupported in P6Opaque <type>" and stays.
 pub fn spesh(tc: Tc, st: St, graph: Graph, basic_block: BasicBlock, ins: Ins) callconv(.c) void {
     const repr_data = layout.reprDataOf(st) orelse return;
     const opcode = moar.opcodeOf(ins.*.info);
-    if (decontIsAFetch(st, opcode)) return;
+    if (shared.decontIsAFetch(st, opcode)) return;
     switch (opcode) {
         c.MVM_OP_create => create(tc, st, repr_data, graph, ins),
         c.MVM_OP_getattr_o, c.MVM_OP_getattrs_o => referenceAttribute(.get, tc, st, repr_data, graph, ins, opcode == c.MVM_OP_getattrs_o),
