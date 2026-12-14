@@ -1,9 +1,17 @@
 //! `MVM_dump_p6opaque(tc, obj)`: prints a P6opaque object to stderr, its
 //! type and every attribute with its value, in the shape of a constructor
-//! call. It is called from a debugger (`call MVM_dump_p6opaque(tc, obj)` in
-//! gdb) and by nothing in the VM, and no header declares it. The port of
-//! `dump_p6opaque` and `MVM_dump_p6opaque` of src/6model/reprs/P6opaque.c
-//! (2971-3112), which the C compiles under `DEBUG_HELPERS`.
+//! call. It is called from a debugger and by nothing in the VM, and no
+//! header declares it. The port of `dump_p6opaque` and `MVM_dump_p6opaque`
+//! of src/6model/reprs/P6opaque.c (2971-3112), which the C compiles under
+//! `DEBUG_HELPERS`.
+//!
+//! In gdb the call is `call (void)MVM_dump_p6opaque(tc, obj)`, with the
+//! cast. Zig describes `void` to the debugger as an unspecified type, which
+//! gdb takes for a return type it does not know, with or without the
+//! build's debug info: it refuses the plain `call MVM_dump_p6opaque(tc,
+//! obj)` that the C's dump answers ("has unknown return type; cast the call
+//! to its declared return type"). Nothing in this file can change that
+//! short of returning a value, which the C's function does not.
 //!
 //! The file is compiled only with `-Ddebug-helpers` (src/zig/root.zig
 //! imports it then, where P6opaque is Zig) and exports the one symbol. The
