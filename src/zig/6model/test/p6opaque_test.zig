@@ -4470,11 +4470,6 @@ fn expectContainerDecontLeftBy(side: *const Side) !void {
 
 // ---- the dump (-Ddebug-helpers) ------------------------------------------------------
 
-/// Whether this binary was built with `-Ddebug-helpers`, the option the
-/// dump is compiled with. Asked with `@hasDecl` because the test came
-/// before the option.
-const debug_helpers_enabled: bool = @hasDecl(zig_options, "debug_helpers") and zig_options.debug_helpers;
-
 /// The tests of the dump, `MVM_dump_p6opaque` (reprs/p6opaque/dump.zig):
 /// the namespace below with `-Ddebug-helpers`, an empty one without, so
 /// that a build without the option compiles neither the tests nor the file
@@ -4487,7 +4482,7 @@ const debug_helpers_enabled: bool = @hasDecl(zig_options, "debug_helpers") and z
 /// strings, and was compared once, byte for byte, with what
 /// `call MVM_dump_p6opaque(tc, obj)` printed under gdb for the same object
 /// on a `perl Configure.pl --debug` build (traces llm/bench/po-dump.md).
-const dump_tests = if (debug_helpers_enabled) struct {
+const dump_tests = if (zig_options.debug_helpers) struct {
     const dump = @import("../reprs/p6opaque/dump.zig");
 
     /// The linked library's dump, which it exports when it was built with

@@ -74,6 +74,9 @@ pub fn add(b: *std.Build, opts: Options, config: ConfigSource, zig_repr_names: [
     // Likewise: a 6model/reprs/ file is imported only if -Dzig-reprs
     // selected it; this is the list of the selected REPRs' names.
     zig_opts.addOption([]const []const u8, "zig_reprs", zig_repr_names);
+    // And: the debugger helpers are imported only with -Ddebug-helpers
+    // (6model/reprs/p6opaque/dump.zig, when P6opaque is among `zig_reprs`).
+    zig_opts.addOption(bool, "debug_helpers", opts.debug_helpers);
     const root_mod = b.createModule(.{
         .root_source_file = b.path("src/zig/root.zig"),
         .target = opts.target,

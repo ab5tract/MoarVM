@@ -5,6 +5,7 @@
 //! A [zig-reprs] file is imported only if -Dzig-reprs selected its REPR
 //! (the default with the Zig collector selects all of them, `false` none,
 //! a list of names those named); a REPR not selected stays C.
+//! The debugger helpers are imported only with -Ddebug-helpers.
 const std = @import("std");
 const zig_options = @import("zig_options");
 
@@ -51,4 +52,10 @@ comptime {
     if (reprSelected("P6num")) _ = @import("6model/reprs/P6num.zig");
     if (reprSelected("P6str")) _ = @import("6model/reprs/P6str.zig");
     if (reprSelected("P6opaque")) _ = @import("6model/reprs/P6opaque.zig");
+    // The debugger helpers, with -Ddebug-helpers. The dump of a P6opaque
+    // object goes with the Zig P6opaque: where the REPR is C, the C file
+    // has its own `MVM_dump_p6opaque` (under DEBUG_HELPERS, which the Perl
+    // build's --debug defines and which passes -Ddebug-helpers too), and
+    // the two would be one symbol twice.
+    if (zig_options.debug_helpers and reprSelected("P6opaque")) _ = @import("6model/reprs/p6opaque/dump.zig");
 }

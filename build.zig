@@ -133,6 +133,9 @@ pub fn build(b: *std.Build) void {
     // The REPRs the linked library has in Zig: a REPR's twin tests check by
     // it which table the library side of a comparison is (repr-test).
     stats_opts.addOption([]const []const u8, "zig_reprs", zig_repr_names);
+    // -Ddebug-helpers: the dump's unit test (repr-test) is compiled only
+    // with it.
+    stats_opts.addOption(bool, "debug_helpers", opts.debug_helpers);
     const stats_options = stats_opts.createModule();
     // Unit tests of the build helpers; `test` runs them first.
     const unit_step = b.step("unit-test", "Run the unit tests of the build helpers");

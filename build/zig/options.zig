@@ -60,6 +60,14 @@ pub const Options = struct {
     /// `asan`. `-Dasan-runtime`, or the system clang's.
     /// The port was run with clang 23's; see the docs for gcc's.
     asan_runtime: ?[]const u8,
+    /// Compile the debugger helpers of the Zig implementations
+    /// (`-Ddebug-helpers`). There is one: `MVM_dump_p6opaque`
+    /// (src/zig/6model/reprs/p6opaque/dump.zig), which libmoar then
+    /// exports when `zig_reprs` selects P6opaque, and which the dump's unit
+    /// test is compiled for. It defines nothing for the C files: their
+    /// `DEBUG_HELPERS` code stays out of a zig build, so a build whose
+    /// P6opaque is C has no dump with or without it.
+    debug_helpers: bool,
 };
 
 pub const gc_debug_default: u8 = 0;
@@ -168,6 +176,14 @@ pub fn nurserySize(raw: ?u32) u32 {
     return raw orelse nursery_size_default;
 }
 
+pub const debug_helpers_default: bool = false;
+pub const debug_helpers_help = "Compile the debugger helpers of the Zig implementations: libmoar exports MVM_dump_p6opaque(tc, obj), which prints a P6opaque object to stderr (`call MVM_dump_p6opaque(tc, obj)` in gdb), when -Dzig-reprs selects P6opaque; it defines no DEBUG_HELPERS for the C files, so a build whose P6opaque is C has no dump (default false)";
+
+/// The -Ddebug-helpers value, defaulted.
+pub fn debugHelpers(raw: ?bool) bool {
+    return raw orelse debug_helpers_default;
+}
+
 pub fn parse(b: *std.Build) Options {
     var target = b.standardTargetOptions(.{
         .default_target = .{ .cpu_model = .baseline },
@@ -205,6 +221,8 @@ pub fn parse(b: *std.Build) Options {
     const gc_debug = gcDebugLevel(b.option(u8, "gc-debug", "MVM_GC_DEBUG level 0..3 for the C sources and translate-c; 1 and up compile in the per-collection log ($MVM_GC_LOG) and the RSS pin ($MVM_GC_DEBUG_RSS) (default 0)")) catch
         std.process.fatal("{s}", .{gc_debug_range_message});
     const nursery_size = nurserySize(b.option(u32, "nursery-size", "MVM_NURSERY_SIZE, the maximum nursery size in bytes; small values stress the GC (default 16777216)"));
+
+    const debug_helpers = debugHelpers(b.option(bool, "debug-helpers", debug_helpers_help));
 
     const uni_swiss = b.option(bool, "uni-swiss", "Compile the Swiss set (strategy 1) of the Unicode hash tables into libmoar; no internal site uses it, the uni benchmark and the strategy tests do (default false)") orelse false;
 
@@ -254,6 +272,7 @@ pub fn parse(b: *std.Build) Options {
         .config_h = config_h,
         .hash_stats = hash_stats,
         .uni_swiss = uni_swiss,
+        .debug_helpers = debug_helpers,
         .gc_debug = gc_debug,
         .nursery_size = nursery_size,
         .strip = if (hash_stats or asan) false else strip,
@@ -269,6 +288,17 @@ test "gc-debug and nursery-size default and parse" {
     try std.testing.expectEqual(@as(u32, 524288), nurserySize(524288));
     try std.testing.expectError(error.GcDebugOutOfRange, gcDebugLevel(4));
     try std.testing.expectEqualStrings("-Dgc-debug must be 0..3", gc_debug_range_message);
+}
+
+test "debug-helpers is off unless asked for, and its help says what it leaves out" {
+    try std.testing.expectEqual(false, debugHelpers(null));
+    try std.testing.expectEqual(false, debugHelpers(false));
+    try std.testing.expectEqual(true, debugHelpers(true));
+    // The two things a reader of `zig build --help` cannot guess: the
+    // symbol the option adds, and that it is not the C's DEBUG_HELPERS.
+    try std.testing.expect(std.mem.find(u8, debug_helpers_help, "MVM_dump_p6opaque(tc, obj)") != null);
+    try std.testing.expect(std.mem.find(u8, debug_helpers_help, "defines no DEBUG_HELPERS for the C files") != null);
+    try std.testing.expect(std.mem.endsWith(u8, debug_helpers_help, "(default false)"));
 }
 
 test "asan turns mimalloc off and refuses it when asked for" {
