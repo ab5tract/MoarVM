@@ -872,6 +872,11 @@ if (defined $args{zig}) {
     # Always explicit: the zig build's own default is LTO on, which a gcc
     # link cannot consume.
     $config{zig_build_flags} .= $args{'zig-lto'} ? ' -Dlto=true' : ' -Dlto=false';
+    # --debug defines DEBUG_HELPERS for the C files; the Zig object's share
+    # of the debugger helpers (MVM_dump_p6opaque, when P6opaque is one of
+    # the Zig REPRs and its C file, which has the C's, is left out) is
+    # compiled with -Ddebug-helpers.
+    $config{zig_build_flags} .= ' -Ddebug-helpers=true' if $args{debug};
     if (defined $args{march}) {
         # zig's model names use underscores: x86-64-v3 -> x86_64_v3.
         (my $zig_cpu = $args{march}) =~ s/-/_/g;
@@ -1435,7 +1440,9 @@ Build the Zig implementations listed in the C<[zig]> section of
 F<build/sources.list> with the given zig binary (0.17.1), in place of the C
 files they replace. The object is produced by C<zig build zig-objects> from
 F<build.zig>. Independent of C<--cc=zig>, which only selects zig as the C
-compiler.
+compiler. With C<--debug> the object is built with C<-Ddebug-helpers=true>,
+which keeps the debugger helper C<MVM_dump_p6opaque> in a build whose
+P6opaque is one of the Zig implementations.
 
 =item --march LEVEL
 
