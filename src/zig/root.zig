@@ -50,4 +50,5 @@ comptime {
     if (reprSelected("P6int")) _ = @import("6model/reprs/P6int.zig");
     if (reprSelected("P6num")) _ = @import("6model/reprs/P6num.zig");
     if (reprSelected("P6str")) _ = @import("6model/reprs/P6str.zig");
+    if (reprSelected("P6opaque")) _ = @import("6model/reprs/P6opaque.zig");
 }
