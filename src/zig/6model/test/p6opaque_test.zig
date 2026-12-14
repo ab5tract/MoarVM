@@ -23,8 +23,17 @@
 //! list of classes, most derived first, each a list of the class key, its
 //! attributes (hashes) and its parents. What throws runs in a forked child
 //! (`childRun` of p6int_test.zig), which prints the message and what the
-//! throw left behind. The specialiser hook is not called here (the Zig
-//! table has none until it is ported; `p6opaque_vtable_intended.tsv`).
+//! throw left behind.
+//!
+//! The specialiser hook (`reprs/p6opaque/spesh.zig`) is held to the C's by
+//! the census of tools/bench/repr on whole programs, for every arm a
+//! program can reach. No program reaches its arms for a big integer as the
+//! uint box target (compose never makes one, the reader refuses one), so
+//! those are tested here: the decision of each as a function, and the
+//! hook of each side on a made-up instruction of a made-up type. The one
+//! thing the Zig hook does not do as the C's, the decont of a container
+//! type, is tested on a made-up instruction too, and tells the table test
+//! which of the two tables the library has.
 //!
 //! The programs of traces llm/bench/ob-repro/KB3-p6opaque show the same
 //! defects on whole programs; the record is traces
@@ -4117,14 +4126,382 @@ test "the hook boxes into a big integer with the unsigned instruction for box_u,
     }
 }
 
+/// How many registers a made-up instruction has: the most operands of the
+/// instructions made up here (`box_u target, value, type`).
+const made_up_register_count = 3;
+
+/// One instruction in a graph of the specialiser that holds nothing else:
+/// what a REPR's hook is handed, made by hand. Register `n` is the
+/// instruction's operand `n`, in its one version, with facts of its own and
+/// one guard of its own (so that "the facts are relied on" shows as "the
+/// guard is used"). The graph allocates as a real one does. It is set up in
+/// place: its parts point at each other.
+const MadeUpInstruction = struct {
+    graph: c.MVMSpeshGraph,
+    basic_block: c.MVMSpeshBB,
+    ins: c.MVMSpeshIns,
+    operands: [made_up_register_count]c.MVMSpeshOperand,
+    facts: [made_up_register_count]c.MVMSpeshFacts,
+    facts_of_register: [made_up_register_count][*c]c.MVMSpeshFacts,
+    log_guards: [made_up_register_count]c.MVMSpeshLogGuard,
+    guard_of_register: [made_up_register_count]c.MVMuint32,
+
+    /// The instruction `opcode` over registers 0 to 2, of which it reads
+    /// `read_registers`.
+    fn setUp(made_up: *MadeUpInstruction, tc: *c.MVMThreadContext, opcode: u16, read_registers: []const usize) void {
+        made_up.* = std.mem.zeroes(MadeUpInstruction);
+        for (0..made_up_register_count) |register| {
+            made_up.operands[register].reg = .{ .i = 0, .orig = @intCast(register) };
+            made_up.facts_of_register[register] = &made_up.facts[register];
+            made_up.guard_of_register[register] = @intCast(register);
+            made_up.facts[register].log_guards = &made_up.guard_of_register[register];
+            made_up.facts[register].num_log_guards = 1;
+        }
+        made_up.graph.facts = &made_up.facts_of_register;
+        made_up.graph.log_guards = &made_up.log_guards;
+        made_up.graph.num_log_guards = made_up_register_count;
+        made_up.ins.info = c.MVM_op_get_op(opcode);
+        made_up.ins.operands = &made_up.operands;
+        made_up.basic_block.first_ins = &made_up.ins;
+        made_up.basic_block.last_ins = &made_up.ins;
+        for (read_registers) |register| c.MVM_spesh_usages_add_by_reg(tc, &made_up.graph, made_up.operands[register], &made_up.ins);
+    }
+
+    fn tearDown(made_up: *MadeUpInstruction, tc: *c.MVMThreadContext) void {
+        c.MVM_free(@ptrCast(made_up.graph.spesh_slots));
+        c.MVM_region_destroy(tc, &made_up.graph.region_alloc);
+    }
+
+    /// Whether the instruction is still in the list of register
+    /// `register`'s readers.
+    fn reads(made_up: *const MadeUpInstruction, register: usize) bool {
+        var user = made_up.facts[register].usage.users;
+        while (user != null) : (user = user.*.next) {
+            if (user.*.user == &made_up.ins) return true;
+        }
+        return false;
+    }
+
+    /// What the hook left: the instruction with its operands as the op
+    /// takes them, its comments in the order they were written, and of each
+    /// register the facts' flags, whether its guard is used and whether the
+    /// instruction reads it; then what the target is known to be and the
+    /// spesh slots. `box_type` is the type the hook was asked about;
+    /// `original_opcode` the op the instruction had.
+    fn print(made_up: *const MadeUpInstruction, transcript: *Transcript, box_type: *Object, original_opcode: u16) void {
+        const ins = &made_up.ins;
+        const operands = ins.operands;
+        const opcode = moar.opcodeOf(ins.info);
+        transcript.print("    {s}", .{moar.opNameOf(ins.info)});
+        if (opcode == original_opcode) {
+            transcript.print(" (left as it is: its operands are {s})", .{if (@intFromPtr(operands) == @intFromPtr(&made_up.operands)) "the ones it had" else "others"});
+        } else switch (opcode) {
+            c.MVM_OP_const_i64 => transcript.print(" r{d}, {d} (as unsigned {d})", .{ operands[0].reg.orig, operands[1].lit_i64, @as(u64, @bitCast(operands[1].lit_i64)) }),
+            c.MVM_OP_sp_p6oget_bi, c.MVM_OP_sp_p6oget_bu => transcript.print(" r{d}, r{d}, offset {d}", .{ operands[0].reg.orig, operands[1].reg.orig, operands[2].lit_i16 }),
+            c.MVM_OP_sp_fastbox_bi, c.MVM_OP_sp_fastbox_bi_ic, c.MVM_OP_sp_fastbox_bu, c.MVM_OP_sp_fastbox_bu_ic => {
+                const slot_index: usize = @intCast(operands[2].lit_i16);
+                const slot_holds_the_type = slot_index < made_up.graph.num_spesh_slots and
+                    @intFromPtr(made_up.graph.spesh_slots[slot_index]) == @intFromPtr(box_type.st);
+                transcript.print(" r{d}, size {d}, spesh slot {d} ({s}), offset {d}, r{d}, int cache place {d}", .{
+                    operands[0].reg.orig, operands[1].lit_i16,
+                    slot_index,           if (slot_holds_the_type) "the STable" else "something else",
+                    operands[3].lit_i16,  operands[4].reg.orig,
+                    operands[5].lit_i16,
+                });
+            },
+            else => transcript.print(" (an instruction this test has no row for)", .{}),
+        }
+        transcript.print("\n", .{});
+
+        // The annotations are a list with the last one first.
+        var comments: [8][*c]const u8 = undefined;
+        var comment_count: usize = 0;
+        var annotation = ins.annotations;
+        while (annotation != null) : (annotation = annotation.*.next) {
+            if (annotation.*.type != c.MVM_SPESH_ANN_COMMENT) continue;
+            comments[comment_count] = annotation.*.data.comment;
+            comment_count += 1;
+        }
+        while (comment_count > 0) : (comment_count -= 1) transcript.print("    # {s}\n", .{comments[comment_count - 1]});
+
+        for (0..made_up_register_count) |register| {
+            transcript.print("    r{d}: flags {d}, guard {s}, {s}\n", .{
+                register,
+                made_up.facts[register].flags,
+                if (made_up.log_guards[register].used != 0) "used" else "not used",
+                if (made_up.reads(register)) "read by the instruction" else "not read by the instruction",
+            });
+        }
+        const target_facts = &made_up.facts[0];
+        if (target_facts.flags & c.MVM_SPESH_FACT_KNOWN_VALUE != 0) transcript.print("    r0 is known to be {d}\n", .{target_facts.value.i});
+        if (target_facts.flags & c.MVM_SPESH_FACT_KNOWN_TYPE != 0) transcript.print("    r0 is known to be of {s}\n", .{if (target_facts.type == box_type) "the box type" else "another type"});
+        transcript.print("    spesh slots: {d}\n", .{made_up.graph.num_spesh_slots});
+    }
+};
+
+/// A P6opaque type of the side under test whose uint box target is a big
+/// integer: a type composed with a big integer as its box target, which
+/// compose makes the int box target, and then given that slot as its uint
+/// box target instead, by hand. Compose never makes such a type and the
+/// reader refuses its row (X5); the hook's arms for it are the C's all the
+/// same. `in_int_cache` puts the type into the VM's int cache first, while
+/// it can still box an int.
+fn newUnsignedBigIntegerBox(tc: *c.MVMThreadContext, types: *const Types, debug_name: [*:0]const u8, in_int_cache: bool) *Object {
+    const box_type = newOpaqueType(tc, debug_name);
+    const key = newOpaqueType(tc, "Key");
+    const attributes: []const Attribute = &.{.{ .name = "$!value", .kind = .bigint, .box_target = true }};
+    c.MVM_repr_compose(tc, box_type, composeProtocol(tc, types, &.{.{ .key = key, .attributes = attributes }}));
+    if (in_int_cache) c.MVM_intcache_for(tc, box_type);
+    const repr_data: *ReprData = @ptrCast(@alignCast(box_type.st.*.REPR_data));
+    repr_data.unbox_uint_slot = repr_data.unbox_int_slot;
+    repr_data.unbox_int_slot = -1;
+    return box_type;
+}
+
+/// How the big integer of `boxed` is stored, for a transcript's row.
+fn printBigIntegerOf(transcript: *Transcript, boxed: *Object) void {
+    const repr_data = reprDataOf(boxed.st).?;
+    const slot: usize = @intCast(repr_data.unbox_uint_slot);
+    const body: *const c.MVMP6bigintBody = @ptrCast(@alignCast(@as([*]u8, @ptrCast(bodyOf(boxed))) + repr_data.attribute_offsets[slot]));
+    if (body.u.smallint.flag == c.MVM_BIGINT_32_FLAG) {
+        transcript.print("stored small ({d})", .{body.u.smallint.value});
+    } else transcript.print("stored big ({s}, {d} bits)", .{ if (body.u.bigint.*.sign == c.MP_NEG) "negative" else "not negative", c.mp_count_bits(body.u.bigint) });
+}
+
+/// The hook of `side` on made-up `unbox_u`, `decont_u` and `box_u`
+/// instructions of types whose uint box target is a big integer, in a VM
+/// of its own (so that the int cache gives the two sides the same place),
+/// with the specialiser's log open, so that the comments are written. No
+/// address is printed.
+fn transcribeUnsignedBigIntegerArms(side: *const Side, transcript: *Transcript) !void {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    side_under_test = side;
+    // Nothing made here moves or is collected before the VM goes.
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    instance.*.spesh_log_fh = c.fopen("/dev/null", "w") orelse return error.NoLogToOpen;
+    const hook = opaqueOpsOf(tc, side).spesh.?;
+    const types = Types.make(tc);
+    const plain_type = newUnsignedBigIntegerBox(tc, &types, "UintBigBox", false);
+    const cached_type = newUnsignedBigIntegerBox(tc, &types, "CachedUintBigBox", true);
+
+    const known = c.MVM_SPESH_FACT_KNOWN_TYPE | c.MVM_SPESH_FACT_KNOWN_VALUE | c.MVM_SPESH_FACT_CONCRETE;
+    const UnboxRow = struct { decimal: ?[*:0]const u8, flags: c.MVMint32, what: []const u8 };
+    const unbox_rows = [_]UnboxRow{
+        .{ .decimal = "5", .flags = known, .what = "a known 5" },
+        .{ .decimal = "-1", .flags = known, .what = "a known -1" },
+        .{ .decimal = "9223372036854775808", .flags = known, .what = "a known 2**63" },
+        .{ .decimal = "18446744073709551615", .flags = known, .what = "a known 2**64 - 1" },
+        .{ .decimal = "18446744073709551616", .flags = known, .what = "a known 2**64" },
+        .{ .decimal = "18446744073709551616", .flags = known & ~@as(c.MVMint32, c.MVM_SPESH_FACT_CONCRETE), .what = "a known 2**64 without the fact that it is concrete" },
+        .{ .decimal = "-9223372036854775808", .flags = known, .what = "a known -2**63" },
+        .{ .decimal = "-2147483648", .flags = known, .what = "a known -2**31 read from a string" },
+        .{ .decimal = null, .flags = c.MVM_SPESH_FACT_KNOWN_TYPE | c.MVM_SPESH_FACT_CONCRETE, .what = "an object known to be concrete" },
+        .{ .decimal = null, .flags = c.MVM_SPESH_FACT_KNOWN_TYPE, .what = "an object not known to be concrete" },
+    };
+    for ([_]u16{ c.MVM_OP_unbox_u, c.MVM_OP_decont_u }) |opcode| {
+        for (unbox_rows) |row| {
+            var made_up: MadeUpInstruction = undefined;
+            made_up.setUp(tc, opcode, &.{1});
+            defer made_up.tearDown(tc);
+            transcript.print("{s} of {s}", .{ moar.opNameOf(made_up.ins.info), row.what });
+            made_up.facts[1].flags = row.flags;
+            made_up.facts[1].type = plain_type;
+            if (row.decimal) |decimal| {
+                const boxed: *Object = c.MVM_repr_alloc_init(tc, plain_type);
+                c.MVM_bigint_from_str(tc, boxed, decimal);
+                made_up.facts[1].value.o = boxed;
+                transcript.print(", ", .{});
+                printBigIntegerOf(transcript, boxed);
+            }
+            transcript.print(":\n", .{});
+            hook(tc, plain_type.st, &made_up.graph, &made_up.basic_block, &made_up.ins);
+            made_up.print(transcript, plain_type, opcode);
+        }
+    }
+
+    for ([_]*Object{ plain_type, cached_type }) |box_type| {
+        for ([_]bool{ false, true }) |value_is_known| {
+            var made_up: MadeUpInstruction = undefined;
+            made_up.setUp(tc, c.MVM_OP_box_u, &.{ 1, 2 });
+            defer made_up.tearDown(tc);
+            transcript.print("box_u of {s} into a type {s} the int cache:\n", .{
+                if (value_is_known) "a known value" else "a value that is not known",
+                if (box_type == cached_type) "in" else "outside",
+            });
+            if (value_is_known) {
+                made_up.facts[1].flags = c.MVM_SPESH_FACT_KNOWN_VALUE;
+                made_up.facts[1].value.i = 7;
+            }
+            made_up.facts[2].flags = c.MVM_SPESH_FACT_KNOWN_TYPE | c.MVM_SPESH_FACT_KNOWN_VALUE | c.MVM_SPESH_FACT_TYPEOBJ;
+            made_up.facts[2].type = box_type;
+            made_up.facts[2].value.o = box_type;
+            hook(tc, box_type.st, &made_up.graph, &made_up.basic_block, &made_up.ins);
+            made_up.print(transcript, box_type, c.MVM_OP_box_u);
+        }
+    }
+}
+
+test "twins: the hook's arms for a big integer as the uint box target leave a made-up instruction the same on the two sides" {
+    // No program can make such a type, so no census has these arms'
+    // lines: here the Zig hook and the linked library's (the C's, in a
+    // build whose P6opaque is C) are handed the same made-up instructions,
+    // and what each leaves is held to the other's: the instruction, its
+    // operands, its comments, the guards kept and the registers read.
+    var transcripts: [2]Transcript = .{ .init(), .init() };
+    defer for (&transcripts) |*transcript| transcript.deinit();
+    for (both_sides, 0..) |side, side_index| try transcribeUnsignedBigIntegerArms(side, &transcripts[side_index]);
+    try expect(transcripts[1].text().len > 0);
+    try std.testing.expectEqualStrings(transcripts[1].text(), transcripts[0].text());
+    // What the decisions come to, whatever the sides: R14's and OB116's.
+    errdefer std.debug.print("---- what the two sides agreed on\n{s}", .{transcripts[0].text()});
+    for ([_][]const u8{
+        "unbox_u of a known -1, stored small (-1):\n    const_i64 r0, -1 (as unsigned 18446744073709551615)\n    # unboxed literal to value -1\n",
+        "unbox_u of a known 2**63, stored big (not negative, 64 bits):\n    const_i64 r0, -9223372036854775808 (as unsigned 9223372036854775808)\n    # unboxed literal to value -9223372036854775808\n",
+        "unbox_u of a known 2**64, stored big (not negative, 65 bits):\n    sp_p6oget_bu r0, r1, offset 8\n    # unbox_u a UintBigBox\n",
+        "unbox_u of a known -2**63, stored big (negative, 64 bits):\n    unbox_u (left as it is: its operands are the ones it had)\n    r0: flags 0, guard not used",
+        "decont_u of an object known to be concrete:\n    sp_p6oget_bu r0, r1, offset 8\n    # decont_u a UintBigBox\n",
+        "box_u of a known value into a type outside the int cache:\n    sp_fastbox_bu r0, size 40, spesh slot 0 (the STable), offset 32, r1, int cache place -1\n    # box_u into a UintBigBox\n    # could have made literal\n",
+        // The place itself is the VM's to give (its own int type has the
+        // first); the cached form with a place is what is held here.
+        "box_u of a value that is not known into a type in the int cache:\n    sp_fastbox_bu_ic r0, size 40, spesh slot 0 (the STable), offset 32, r1, int cache place ",
+    }) |expected_lines| try expect(std.mem.find(u8, transcripts[0].text(), expected_lines) != null);
+    try expect(std.mem.find(u8, transcripts[0].text(), "sp_fastbox_bu_ic r0, size 40, spesh slot 0 (the STable), offset 32, r1, int cache place -1") == null);
+    if (std.c.getenv("P6OPAQUE_TEST_TRANSCRIPTS") != null) std.debug.print("---- the hook's unsigned big-integer arms\n{s}", .{transcripts[0].text()});
+}
+
+/// Whether the hook of `side` rewrites the `decont_s` of a concrete object
+/// of a type that has a str box target and a container spec. The C's hook
+/// does (into `sp_p6oget_s`); the Zig one leaves it.
+fn hookRewritesTheDecontOfAContainer(side: *const Side) !bool {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    side_under_test = side;
+    // Nothing made here moves or is collected before the VM goes.
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const types = Types.make(tc);
+    const box_type = newOpaqueType(tc, "StrBox");
+    const attributes: []const Attribute = &.{.{ .name = "$!str", .kind = .str, .box_target = true }};
+    c.MVM_repr_compose(tc, box_type, composeProtocol(tc, &types, &.{.{ .key = newOpaqueType(tc, "Key"), .attributes = attributes }}));
+
+    var made_up: MadeUpInstruction = undefined;
+    made_up.setUp(tc, c.MVM_OP_decont_s, &.{1});
+    defer made_up.tearDown(tc);
+    made_up.facts[1].flags = c.MVM_SPESH_FACT_KNOWN_TYPE | c.MVM_SPESH_FACT_CONCRETE;
+    made_up.facts[1].type = box_type;
+    // The hook asks only whether the type has a container spec, and the
+    // type has this one only while the hook runs.
+    var made_up_spec = std.mem.zeroes(c.MVMContainerSpec);
+    box_type.st.*.container_spec = &made_up_spec;
+    opaqueOpsOf(tc, side).spesh.?(tc, box_type.st, &made_up.graph, &made_up.basic_block, &made_up.ins);
+    box_type.st.*.container_spec = null;
+    return switch (moar.opcodeOf(made_up.ins.info)) {
+        c.MVM_OP_decont_s => false,
+        c.MVM_OP_sp_p6oget_s => true,
+        else => error.NeitherLeftNorRead,
+    };
+}
+
+test "the Zig hook leaves the decont of a container type to the container's fetch, and lowers its unbox" {
+    // `decont_s` of a concrete object of a type with a container spec is
+    // the container's `fetch_s`, and so for the other three: what the
+    // container holds, not the type's own box target. The C's hook rewrites
+    // it into a read of the box target all the same, so that a program reads
+    // another value once it is specialised (traces llm/bench/po-spesh.md has
+    // the program). The port does not carry that, so this is a test of the
+    // Zig hook: of the Zig side, and of the library's when its P6opaque is
+    // the Zig one. (In a build whose P6opaque is C the two sides differ
+    // here, which is how the table test below tells which one is linked.)
+    try expectContainerDecontLeftBy(&zig_side);
+    if (library_has_zig_p6opaque) try expectContainerDecontLeftBy(&library_side);
+}
+
+/// The body of the test above, for the hook of `side`.
+fn expectContainerDecontLeftBy(side: *const Side) !void {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    side_under_test = side;
+    // Nothing made here moves or is collected before the VM goes.
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    instance.*.spesh_log_fh = c.fopen("/dev/null", "w") orelse return error.NoLogToOpen;
+    const hook = opaqueOpsOf(tc, side).spesh.?;
+    const types = Types.make(tc);
+
+    // A type with a big integer, a num and a str as its box targets, and
+    // one with a big integer as its uint box target.
+    const signed_type = newOpaqueType(tc, "EveryBox");
+    const attributes: []const Attribute = &.{
+        .{ .name = "$!big", .kind = .bigint, .box_target = true },
+        .{ .name = "$!num", .kind = .num64, .box_target = true },
+        .{ .name = "$!str", .kind = .str, .box_target = true },
+    };
+    c.MVM_repr_compose(tc, signed_type, composeProtocol(tc, &types, &.{.{ .key = newOpaqueType(tc, "Key"), .attributes = attributes }}));
+    const unsigned_type = newUnsignedBigIntegerBox(tc, &types, "UintBigBox", false);
+
+    // The hook asks only whether the type has a container spec, and the
+    // type has this one only while the hook runs.
+    var made_up_spec = std.mem.zeroes(c.MVMContainerSpec);
+
+    const Row = struct { box_type: *Object, decont_op: u16, unbox_op: u16, read_op: u16 };
+    for ([_]Row{
+        .{ .box_type = signed_type, .decont_op = c.MVM_OP_decont_i, .unbox_op = c.MVM_OP_unbox_i, .read_op = c.MVM_OP_sp_p6oget_bi },
+        .{ .box_type = unsigned_type, .decont_op = c.MVM_OP_decont_u, .unbox_op = c.MVM_OP_unbox_u, .read_op = c.MVM_OP_sp_p6oget_bu },
+        .{ .box_type = signed_type, .decont_op = c.MVM_OP_decont_n, .unbox_op = c.MVM_OP_unbox_n, .read_op = c.MVM_OP_sp_p6oget_n },
+        .{ .box_type = signed_type, .decont_op = c.MVM_OP_decont_s, .unbox_op = c.MVM_OP_unbox_s, .read_op = c.MVM_OP_sp_p6oget_s },
+    }) |row| {
+        for ([_]bool{ false, true }) |is_container| {
+            for ([_]u16{ row.decont_op, row.unbox_op }) |opcode| {
+                for ([_]bool{ false, true }) |value_is_known| {
+                    // A known value is folded by the arms; that is tested on
+                    // the two sides above, and here only that the decont of
+                    // a container is not folded either.
+                    const left_as_it_is = is_container and opcode == row.decont_op;
+                    if (value_is_known and !left_as_it_is) continue;
+                    var made_up: MadeUpInstruction = undefined;
+                    made_up.setUp(tc, opcode, &.{1});
+                    defer made_up.tearDown(tc);
+                    made_up.facts[1].flags = c.MVM_SPESH_FACT_KNOWN_TYPE | c.MVM_SPESH_FACT_CONCRETE;
+                    made_up.facts[1].type = row.box_type;
+                    if (value_is_known) {
+                        made_up.facts[1].flags |= c.MVM_SPESH_FACT_KNOWN_VALUE;
+                        made_up.facts[1].value.o = c.MVM_repr_alloc_init(tc, row.box_type);
+                    }
+
+                    row.box_type.st.*.container_spec = if (is_container) &made_up_spec else null;
+                    hook(tc, row.box_type.st, &made_up.graph, &made_up.basic_block, &made_up.ins);
+                    row.box_type.st.*.container_spec = null;
+
+                    try expect(made_up.reads(1));
+                    if (left_as_it_is) {
+                        try expectEqual(opcode, moar.opcodeOf(made_up.ins.info));
+                        try expectEqual(@intFromPtr(&made_up.operands), @intFromPtr(made_up.ins.operands));
+                        try expect(made_up.ins.annotations == null);
+                        // No guard is kept for an instruction that is left.
+                        try expectEqual(@as(c.MVMuint32, 0), made_up.log_guards[1].used);
+                        try expectEqual(@as(c.MVMint32, 0), made_up.facts[0].flags);
+                    } else {
+                        try expectEqual(row.read_op, moar.opcodeOf(made_up.ins.info));
+                        try expect(made_up.ins.annotations != null);
+                        try expect(made_up.log_guards[1].used != 0);
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ---- the table ---------------------------------------------------------------------
 
 test "the table built from the Zig functions dumps as the recorded C table with the intended differences" {
     // test/p6opaque_vtable_c.tsv is the dump of P6opaque.c's table;
     // test/p6opaque_vtable_intended.tsv lists the slots the Zig table is
-    // meant to differ in, each with its class in the Zig table (the
-    // specialiser hook, until it is ported). The C dump with those lines
-    // replaced is the Zig dump, exactly.
+    // meant to differ in, each with its class in the Zig table. It held
+    // the specialiser hook until that was ported and is empty now: the C
+    // dump is the Zig dump, exactly. (The C dump with the list's lines
+    // replaced is what is compared, should the list get a line again.)
     var intended: std.StringHashMapUnmanaged([]const u8) = .empty;
     defer intended.deinit(std.testing.allocator);
     var intended_lines = std.mem.tokenizeScalar(u8, @embedFile("p6opaque_vtable_intended.tsv"), '\n');
@@ -4153,19 +4530,29 @@ test "the table built from the Zig functions dumps as the recorded C table with 
     try repr.dumpOps(test_table, &out.writer);
     try std.testing.expectEqualStrings(expected.written(), out.written());
 
-    // The linked table: the C's, which dumps as recorded, or the Zig one,
-    // and which of the two is what the build selected. A control build
-    // that linked the Zig table would make every twin test a comparison of
-    // the Zig functions with themselves.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    var linked: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer linked.deinit();
-    try repr.dumpOps(opaqueOpsOf(tc, &library_side), &linked.writer);
-    const linked_is_c = std.mem.eql(u8, linked.written(), @embedFile("p6opaque_vtable_c.tsv"));
+    // The linked table dumps the same, whichever it is.
+    {
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+        var linked: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer linked.deinit();
+        try repr.dumpOps(opaqueOpsOf(tc, &library_side), &linked.writer);
+        try std.testing.expectEqualStrings(expected.written(), linked.written());
+    }
+
+    // The linked table is the C's or the Zig one, and which of the two is
+    // what the build selected. A control build that linked the Zig table
+    // would make every twin test a comparison of the Zig functions with
+    // themselves. The dump told the two apart while the Zig table had no
+    // hook; now they dump alike, and what tells them apart is the one
+    // thing the two hooks do differently: the C's rewrites the decont of a
+    // container, the Zig one leaves it (`decontIsAFetch` of
+    // reprs/p6opaque/spesh.zig). Should the C stop doing that, this fails
+    // in the builds whose P6opaque is C and needs another way to tell.
+    try expect(!try hookRewritesTheDecontOfAContainer(&zig_side));
+    const linked_is_c = try hookRewritesTheDecontOfAContainer(&library_side);
     try expectEqual(!library_has_zig_p6opaque, linked_is_c);
-    if (!linked_is_c) try std.testing.expectEqualStrings(expected.written(), linked.written());
 }
 
 test "the four positional slots of a REPR without dimensions hold the VM's functions, and the fifth associative slot none" {

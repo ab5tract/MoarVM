@@ -26,11 +26,11 @@
 //! - attrs.zig: the attribute functions and the offsets of attributes;
 //! - box.zig: the box functions and the storage spec;
 //! - delegate.zig: the positional and associative delegates;
+//! - spesh.zig: the specialiser hook (the `spesh` slot), which rewrites
+//!   the instructions on a type it is asked about into ones that go
+//!   straight to the type's layout;
 //! - table.zig: the declaration and the table, which the unit tests build
 //!   in their own binary.
-//!
-//! The specialiser hook (the `spesh` slot) is not ported yet: the slot is
-//! null, and a build with this table specialises no P6opaque instruction.
 //!
 //! # The REPR data's conventions and its owners
 //!

@@ -14,6 +14,7 @@ const box = @import("box.zig");
 const compose_file = @import("compose.zig");
 const delegate = @import("delegate.zig");
 const serial = @import("serial.zig");
+const spesh_file = @import("spesh.zig");
 
 /// The P6opaque REPR over an allocator: its declaration and the vtable
 /// `repr.Ops` builds from it. `Source` is a struct type with `pub fn get()
@@ -41,12 +42,10 @@ pub fn Repr(comptime Source: type) type {
 
         /// The REPR as `repr.Ops` reads it: each public declaration fills
         /// the vtable slot of its name, in the C table's order. That is
-        /// P6opaque.c's table, slot for slot (test/p6opaque_vtable_c.tsv),
-        /// but for the specialiser hook:
+        /// P6opaque.c's table, slot for slot (test/p6opaque_vtable_c.tsv;
+        /// test/p6opaque_vtable_intended.tsv, the list of slots meant to
+        /// differ, is empty):
         ///
-        /// - `spesh` is not declared, so it is null: no P6opaque
-        ///   instruction is specialised by a build with this table, until
-        ///   the hook is ported (test/p6opaque_vtable_intended.tsv);
         /// - the four `pos_funcs` slots of a REPR without dimensions hold
         ///   the VM's `MVM_REPR_DEFAULT_*_NO_MULTIDIM` functions, named
         ///   here because `repr.Ops` would fill in the plain defaults, and
@@ -119,6 +118,7 @@ pub fn Repr(comptime Source: type) type {
             pub const gc_mark_repr_data = body.gcMarkReprData;
             pub const gc_free_repr_data = Frees.gcFreeReprData;
             pub const compose = compose_file.Compose(Source).compose;
+            pub const spesh = spesh_file.spesh;
         };
 
         /// P6opaque's vtable over `Source`'s allocator, with static
