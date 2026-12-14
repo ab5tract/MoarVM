@@ -15,7 +15,7 @@
 //!   they read, when the object is a known one, or a read of the box target.
 //!   A `decont_*` on a type with a container spec is left as it is
 //!   (`decontIsAFetch`): there the C's hook rewrites it all the same, which
-//!   is a defect this port does not carry.
+//!   is a defect this port does not carry (OB225).
 //!
 //! Every other instruction it is asked about is left as it is, with a
 //! comment. An arm that does not hold for the type or the operands leaves
@@ -105,6 +105,9 @@ const Access = enum {
     get,
     bind,
 
+    /// The operand that holds the object whose attribute is read or bound.
+    /// Generates a constant per `access`: 1 for a get (operand 0 is the
+    /// target), 0 for a bind.
     inline fn objectOperand(comptime access: Access) usize {
         return switch (access) {
             .get => 1,
@@ -113,7 +116,8 @@ const Access = enum {
     }
 
     /// The class handle's operand, which the rewrite replaces with the
-    /// attribute's offset.
+    /// attribute's offset. Generates a constant per `access`: 2 for a get,
+    /// 1 for a bind.
     inline fn handleOperand(comptime access: Access) usize {
         return switch (access) {
             .get => 2,
@@ -121,6 +125,9 @@ const Access = enum {
         };
     }
 
+    /// The operand that names the attribute: an index into the compilation
+    /// unit's strings, or a register for the `getattrs_*` and `bindattrs_*`
+    /// forms. Generates a constant per `access`: 3 for a get, 2 for a bind.
     inline fn nameOperand(comptime access: Access) usize {
         return switch (access) {
             .get => 3,
@@ -516,8 +523,10 @@ inline fn knownConcreteObject(facts: Facts) ?Obj {
     return if (layout.isConcrete(facts.*.value.o)) facts.*.value.o else null;
 }
 
-/// The tail the four unbox arms share when the object is not a known one
-/// but known to be concrete: the instruction becomes `read_op target,
+/// The tail the four unbox arms share when the object is known to be
+/// concrete and the arm has no constant for it: an object that is not a
+/// known one, and for the two big-integer arms also a known one whose
+/// value is too big to fold. The instruction becomes `read_op target,
 /// object, <offset of the box target in the body>` (the `sp_p6oget_*`
 /// instructions follow the pointer to a replaced body), with the comment
 /// "<op> a <type>", the op being the one the program had.
@@ -716,8 +725,9 @@ fn unboxStr(tc: Tc, st: St, repr_data: *const ReprData, graph: Graph, ins: Ins) 
 /// `decont_*` of a known type, optimize.c `post_inline_visit_bb`) and
 /// rewrites the `decont_*` of a container type with a box target into a
 /// read of that box target, so a program reads another value once it is
-/// specialised. The port leaves the instruction as it is; the difference is
-/// recorded in traces llm/bench/po-spesh.md.
+/// specialised: OB225 of traces llm/bench/cfix-open-bugs.md, open in the
+/// C. The port leaves the instruction as it is. The table test of
+/// test/p6opaque_test.zig tells the C's hook from this one by that.
 inline fn decontIsAFetch(st: St, opcode: c.MVMuint16) bool {
     return switch (opcode) {
         c.MVM_OP_decont_i, c.MVM_OP_decont_u, c.MVM_OP_decont_n, c.MVM_OP_decont_s => st.*.container_spec != null,
