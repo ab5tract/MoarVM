@@ -91,7 +91,17 @@ pub fn add(b: *std.Build, opts: Options, config: ConfigSource, zig_repr_names: [
             .{ .name = "zig_options", .module = zig_opts.createModule() },
         },
     });
-    const object = b.addObject(.{ .name = "moar_zig", .root_module = root_mod });
+    // LLVM in every mode, as for the test roots (`addShimTests`). With
+    // -Doptimize=debug Zig would pick its self-hosted x86_64 backend, whose
+    // debug info refers to the symbol of every function the object merely
+    // declares: glibc's `__assert_single_arg`, which assert.h declares and
+    // nothing defines, was then undefined in libmoar.so, and the GNU linker
+    // refused to link an executable against the library (the `moar` of
+    // `perl Configure.pl --debug --zig`; OB232). LLVM's object has no such
+    // reference. A definition for the linker, as the collector's test root
+    // has, would be an exported one here: that backend does not make an
+    // export hidden. The other modes use LLVM already.
+    const object = b.addObject(.{ .name = "moar_zig", .root_module = root_mod, .use_llvm = true });
     if (opts.lto) object.lto = .full;
 
     return .{ .c_mod = c_mod, .moar_mod = moar_mod, .object = object };
