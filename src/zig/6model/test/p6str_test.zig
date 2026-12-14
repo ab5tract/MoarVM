@@ -19,9 +19,10 @@
 //! collection before it reads the string: without the barrier or the mark
 //! the slot keeps pointing at the place the string was collected from.
 //!
-//! The specializer hook is not called here: the differential programs'
-//! spesh census holds it, instruction for instruction. No function of the
-//! REPR throws.
+//! Of the specializer hook one thing is tested here, on an instruction
+//! made by hand: that it lowers an unbox and leaves the decont of a
+//! container type. The rest of it the differential programs' spesh census
+//! holds, instruction for instruction. No function of the REPR throws.
 const std = @import("std");
 const moar = @import("moar");
 const c = moar.c;
@@ -636,6 +637,34 @@ test "get_storage_spec returns the one static spec, and compose changes nothing"
     try expectEqualSlices(u8, std.mem.asBytes(&st_before), std.mem.asBytes(@as(*c.MVMSTable, zig_type.st)));
     try expect(zig_type.st.*.REPR_data == null);
     try expectEqual(@intFromPtr(spec), @intFromPtr(str.getStorageSpec(tc, zig_type.st)));
+}
+
+// ---- the specializer hook ------------------------------------------------------
+
+test "the hook lowers unbox_s, and leaves the decont of a container type to the container's fetch" {
+    // `decont_s` of a concrete object of a type with a container spec is
+    // the spec's `fetch_s`: what the container holds, not the box's own
+    // string. The C's hook lowers it into a read of the box all the same
+    // (OB225 of traces llm/bench/cfix-open-bugs.md, registered and left
+    // open in the C); the Zig hook does not. So this is a test of the Zig
+    // hook: of `str.table`'s, on a type of its own and on one of the
+    // library's, and of the library's when its P6str is the Zig one.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    // A hook writes its comment only into an open log.
+    instance.*.spesh_log_fh = c.fopen("/dev/null", "w") orelse return error.NoLogToOpen;
+
+    const pair: support.UnboxPair = .{ .decont_op = c.MVM_OP_decont_s, .unbox_op = c.MVM_OP_unbox_s, .direct_read_op = c.MVM_OP_sp_get_s };
+    const value_offset = shared.valueOffset(c.MVMP6str);
+    const zig_type = newZigType(tc);
+    const library_type = newLibraryType(tc);
+    try support.expectUnboxLoweredAndContainerDecontLeft(tc, zig_type.st.*.REPR.*.spesh.?, zig_type, pair, value_offset);
+    try support.expectUnboxLoweredAndContainerDecontLeft(tc, str.table.spesh.?, library_type, pair, value_offset);
+    if (comptime support.libraryHasZig("P6str"))
+        try support.expectUnboxLoweredAndContainerDecontLeft(tc, libraryOps(tc).spesh.?, library_type, pair, value_offset);
 }
 
 // ---- type_object_for ---------------------------------------------------------

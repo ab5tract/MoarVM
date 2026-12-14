@@ -50,6 +50,7 @@ const table = @import("../reprs/p6opaque/table.zig");
 const spesh_hook = @import("../reprs/p6opaque/spesh.zig");
 const zig_options = @import("zig_options");
 const int_test = @import("p6int_test.zig");
+const support = @import("p6_support.zig");
 
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -4145,118 +4146,64 @@ test "the hook boxes into a big integer with the unsigned instruction for box_u,
     }
 }
 
-/// How many registers a made-up instruction has: the most operands of the
-/// instructions made up here (`box_u target, value, type`).
-const made_up_register_count = 3;
+const made_up_register_count = support.made_up_register_count;
+const MadeUpInstruction = support.MadeUpInstruction;
 
-/// One instruction in a graph of the specialiser that holds nothing else:
-/// what a REPR's hook is handed, made by hand. Register `n` is the
-/// instruction's operand `n`, in its one version, with facts of its own and
-/// one guard of its own (so that "the facts are relied on" shows as "the
-/// guard is used"). The graph allocates as a real one does. It is set up in
-/// place: its parts point at each other.
-const MadeUpInstruction = struct {
-    graph: c.MVMSpeshGraph,
-    basic_block: c.MVMSpeshBB,
-    ins: c.MVMSpeshIns,
-    operands: [made_up_register_count]c.MVMSpeshOperand,
-    facts: [made_up_register_count]c.MVMSpeshFacts,
-    facts_of_register: [made_up_register_count][*c]c.MVMSpeshFacts,
-    log_guards: [made_up_register_count]c.MVMSpeshLogGuard,
-    guard_of_register: [made_up_register_count]c.MVMuint32,
-
-    /// The instruction `opcode` over registers 0 to 2, of which it reads
-    /// `read_registers`.
-    fn setUp(made_up: *MadeUpInstruction, tc: *c.MVMThreadContext, opcode: u16, read_registers: []const usize) void {
-        made_up.* = std.mem.zeroes(MadeUpInstruction);
-        for (0..made_up_register_count) |register| {
-            made_up.operands[register].reg = .{ .i = 0, .orig = @intCast(register) };
-            made_up.facts_of_register[register] = &made_up.facts[register];
-            made_up.guard_of_register[register] = @intCast(register);
-            made_up.facts[register].log_guards = &made_up.guard_of_register[register];
-            made_up.facts[register].num_log_guards = 1;
-        }
-        made_up.graph.facts = &made_up.facts_of_register;
-        made_up.graph.log_guards = &made_up.log_guards;
-        made_up.graph.num_log_guards = made_up_register_count;
-        made_up.ins.info = c.MVM_op_get_op(opcode);
-        made_up.ins.operands = &made_up.operands;
-        made_up.basic_block.first_ins = &made_up.ins;
-        made_up.basic_block.last_ins = &made_up.ins;
-        for (read_registers) |register| c.MVM_spesh_usages_add_by_reg(tc, &made_up.graph, made_up.operands[register], &made_up.ins);
-    }
-
-    fn tearDown(made_up: *MadeUpInstruction, tc: *c.MVMThreadContext) void {
-        c.MVM_free(@ptrCast(made_up.graph.spesh_slots));
-        c.MVM_region_destroy(tc, &made_up.graph.region_alloc);
-    }
-
-    /// Whether the instruction is still in the list of register
-    /// `register`'s readers.
-    fn reads(made_up: *const MadeUpInstruction, register: usize) bool {
-        var user = made_up.facts[register].usage.users;
-        while (user != null) : (user = user.*.next) {
-            if (user.*.user == &made_up.ins) return true;
-        }
-        return false;
-    }
-
-    /// What the hook left: the instruction with its operands as the op
-    /// takes them, its comments in the order they were written, and of each
-    /// register the facts' flags, whether its guard is used and whether the
-    /// instruction reads it; then what the target is known to be and the
-    /// spesh slots. `box_type` is the type the hook was asked about;
-    /// `original_opcode` the op the instruction had.
-    fn print(made_up: *const MadeUpInstruction, transcript: *Transcript, box_type: *Object, original_opcode: u16) void {
-        const ins = &made_up.ins;
-        const operands = ins.operands;
-        const opcode = moar.opcodeOf(ins.info);
-        transcript.print("    {s}", .{moar.opNameOf(ins.info)});
-        if (opcode == original_opcode) {
-            transcript.print(" (left as it is: its operands are {s})", .{if (@intFromPtr(operands) == @intFromPtr(&made_up.operands)) "the ones it had" else "others"});
-        } else switch (opcode) {
-            c.MVM_OP_const_i64 => transcript.print(" r{d}, {d} (as unsigned {d})", .{ operands[0].reg.orig, operands[1].lit_i64, @as(u64, @bitCast(operands[1].lit_i64)) }),
-            c.MVM_OP_sp_p6oget_bi, c.MVM_OP_sp_p6oget_bu => transcript.print(" r{d}, r{d}, offset {d}", .{ operands[0].reg.orig, operands[1].reg.orig, operands[2].lit_i16 }),
-            c.MVM_OP_sp_fastbox_bi, c.MVM_OP_sp_fastbox_bi_ic, c.MVM_OP_sp_fastbox_bu, c.MVM_OP_sp_fastbox_bu_ic => {
-                const slot_index: usize = @intCast(operands[2].lit_i16);
-                const slot_holds_the_type = slot_index < made_up.graph.num_spesh_slots and
-                    @intFromPtr(made_up.graph.spesh_slots[slot_index]) == @intFromPtr(box_type.st);
-                transcript.print(" r{d}, size {d}, spesh slot {d} ({s}), offset {d}, r{d}, int cache place {d}", .{
-                    operands[0].reg.orig, operands[1].lit_i16,
-                    slot_index,           if (slot_holds_the_type) "the STable" else "something else",
-                    operands[3].lit_i16,  operands[4].reg.orig,
-                    operands[5].lit_i16,
-                });
-            },
-            else => transcript.print(" (an instruction this test has no row for)", .{}),
-        }
-        transcript.print("\n", .{});
-
-        // The annotations are a list with the last one first.
-        var comments: [8][*c]const u8 = undefined;
-        var comment_count: usize = 0;
-        var annotation = ins.annotations;
-        while (annotation != null) : (annotation = annotation.*.next) {
-            if (annotation.*.type != c.MVM_SPESH_ANN_COMMENT) continue;
-            comments[comment_count] = annotation.*.data.comment;
-            comment_count += 1;
-        }
-        while (comment_count > 0) : (comment_count -= 1) transcript.print("    # {s}\n", .{comments[comment_count - 1]});
-
-        for (0..made_up_register_count) |register| {
-            transcript.print("    r{d}: flags {d}, guard {s}, {s}\n", .{
-                register,
-                made_up.facts[register].flags,
-                if (made_up.log_guards[register].used != 0) "used" else "not used",
-                if (made_up.reads(register)) "read by the instruction" else "not read by the instruction",
+/// What the hook left: the instruction with its operands as the op
+/// takes them, its comments in the order they were written, and of each
+/// register the facts' flags, whether its guard is used and whether the
+/// instruction reads it; then what the target is known to be and the
+/// spesh slots. `box_type` is the type the hook was asked about;
+/// `original_opcode` the op the instruction had.
+fn printMadeUp(made_up: *const MadeUpInstruction, transcript: *Transcript, box_type: *Object, original_opcode: u16) void {
+    const ins = &made_up.ins;
+    const operands = ins.operands;
+    const opcode = moar.opcodeOf(ins.info);
+    transcript.print("    {s}", .{moar.opNameOf(ins.info)});
+    if (opcode == original_opcode) {
+        transcript.print(" (left as it is: its operands are {s})", .{if (@intFromPtr(operands) == @intFromPtr(&made_up.operands)) "the ones it had" else "others"});
+    } else switch (opcode) {
+        c.MVM_OP_const_i64 => transcript.print(" r{d}, {d} (as unsigned {d})", .{ operands[0].reg.orig, operands[1].lit_i64, @as(u64, @bitCast(operands[1].lit_i64)) }),
+        c.MVM_OP_sp_p6oget_bi, c.MVM_OP_sp_p6oget_bu => transcript.print(" r{d}, r{d}, offset {d}", .{ operands[0].reg.orig, operands[1].reg.orig, operands[2].lit_i16 }),
+        c.MVM_OP_sp_fastbox_bi, c.MVM_OP_sp_fastbox_bi_ic, c.MVM_OP_sp_fastbox_bu, c.MVM_OP_sp_fastbox_bu_ic => {
+            const slot_index: usize = @intCast(operands[2].lit_i16);
+            const slot_holds_the_type = slot_index < made_up.graph.num_spesh_slots and
+                @intFromPtr(made_up.graph.spesh_slots[slot_index]) == @intFromPtr(box_type.st);
+            transcript.print(" r{d}, size {d}, spesh slot {d} ({s}), offset {d}, r{d}, int cache place {d}", .{
+                operands[0].reg.orig, operands[1].lit_i16,
+                slot_index,           if (slot_holds_the_type) "the STable" else "something else",
+                operands[3].lit_i16,  operands[4].reg.orig,
+                operands[5].lit_i16,
             });
-        }
-        const target_facts = &made_up.facts[0];
-        if (target_facts.flags & c.MVM_SPESH_FACT_KNOWN_VALUE != 0) transcript.print("    r0 is known to be {d}\n", .{target_facts.value.i});
-        if (target_facts.flags & c.MVM_SPESH_FACT_KNOWN_TYPE != 0) transcript.print("    r0 is known to be of {s}\n", .{if (target_facts.type == box_type) "the box type" else "another type"});
-        transcript.print("    spesh slots: {d}\n", .{made_up.graph.num_spesh_slots});
+        },
+        else => transcript.print(" (an instruction this test has no row for)", .{}),
     }
-};
+    transcript.print("\n", .{});
+
+    // The annotations are a list with the last one first.
+    var comments: [8][*c]const u8 = undefined;
+    var comment_count: usize = 0;
+    var annotation = ins.annotations;
+    while (annotation != null) : (annotation = annotation.*.next) {
+        if (annotation.*.type != c.MVM_SPESH_ANN_COMMENT) continue;
+        comments[comment_count] = annotation.*.data.comment;
+        comment_count += 1;
+    }
+    while (comment_count > 0) : (comment_count -= 1) transcript.print("    # {s}\n", .{comments[comment_count - 1]});
+
+    for (0..made_up_register_count) |register| {
+        transcript.print("    r{d}: flags {d}, guard {s}, {s}\n", .{
+            register,
+            made_up.facts[register].flags,
+            if (made_up.log_guards[register].used != 0) "used" else "not used",
+            if (made_up.reads(register)) "read by the instruction" else "not read by the instruction",
+        });
+    }
+    const target_facts = &made_up.facts[0];
+    if (target_facts.flags & c.MVM_SPESH_FACT_KNOWN_VALUE != 0) transcript.print("    r0 is known to be {d}\n", .{target_facts.value.i});
+    if (target_facts.flags & c.MVM_SPESH_FACT_KNOWN_TYPE != 0) transcript.print("    r0 is known to be of {s}\n", .{if (target_facts.type == box_type) "the box type" else "another type"});
+    transcript.print("    spesh slots: {d}\n", .{made_up.graph.num_spesh_slots});
+}
 
 /// A P6opaque type of the side under test whose uint box target is a big
 /// integer: a type composed with a big integer as its box target, which
@@ -4336,7 +4283,7 @@ fn transcribeUnsignedBigIntegerArms(side: *const Side, transcript: *Transcript) 
             }
             transcript.print(":\n", .{});
             hook(tc, plain_type.st, &made_up.graph, &made_up.basic_block, &made_up.ins);
-            made_up.print(transcript, plain_type, opcode);
+            printMadeUp(&made_up, transcript, plain_type, opcode);
         }
     }
 
@@ -4357,7 +4304,7 @@ fn transcribeUnsignedBigIntegerArms(side: *const Side, transcript: *Transcript) 
             made_up.facts[2].type = box_type;
             made_up.facts[2].value.o = box_type;
             hook(tc, box_type.st, &made_up.graph, &made_up.basic_block, &made_up.ins);
-            made_up.print(transcript, box_type, c.MVM_OP_box_u);
+            printMadeUp(&made_up, transcript, box_type, c.MVM_OP_box_u);
         }
     }
 }

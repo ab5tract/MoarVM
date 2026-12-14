@@ -22,11 +22,12 @@
 //! In-process only paths that do not throw are tested (a throw longjmps out
 //! of the test); a path that throws runs in a forked child (`childRun` of
 //! p6int_test.zig), which prints what the throw left and whose output the
-//! test reads. The specializer hook is not called here: the differential
-//! programs of tools/bench/repr hold it with their spesh census,
-//! instruction for instruction, and
-//! traces/llm/bench/ob-repro/PB-D-fast-emission.nqp the mark it leaves on a
-//! type whose fast allocation it emits.
+//! test reads. Of the specializer hook one thing is tested here, on an
+//! instruction made by hand: that it lowers an unbox and leaves the decont
+//! of a container type. The rest of it the differential programs of
+//! tools/bench/repr hold with their spesh census, instruction for
+//! instruction, and traces/llm/bench/ob-repro/PB-D-fast-emission.nqp the
+//! mark it leaves on a type whose fast allocation it emits.
 const std = @import("std");
 const moar = @import("moar");
 const c = moar.c;
@@ -514,6 +515,47 @@ test "compose leaves the REPR data the library's compose leaves" {
             try expectEqual(@as(u16, c.MVM_STORAGE_SPEC_BP_NUM), composed_spec.boxed_primitive);
             try expectEqual(@as(u16, c.MVM_STORAGE_SPEC_CAN_BOX_NUM), composed_spec.can_box);
             try expectEqual(@as(u8, 0), composed_spec.is_unsigned);
+        }
+    }
+}
+
+// ---- the specializer hook ------------------------------------------------------
+
+test "the hook lowers unbox_n of a 64-bit type, and leaves the decont of a container type to the container's fetch" {
+    // `decont_n` of a concrete object of a type with a container spec is
+    // the spec's `fetch_n`: what the container holds, not the box's own
+    // value. The C's hook lowers it into a read of the box all the same
+    // (OB225 of traces llm/bench/cfix-open-bugs.md, registered and left
+    // open in the C); the Zig hook does not. So this is a test of the Zig
+    // hook: of the table built here, and of the library's when its P6num
+    // is the Zig one.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    // A hook writes its comment only into an open log.
+    instance.*.spesh_log_fh = c.fopen("/dev/null", "w") orelse return error.NoLogToOpen;
+
+    const Width = struct { bits: i64, direct_read_op: ?u16 };
+    for ([_]Width{
+        .{ .bits = 64, .direct_read_op = c.MVM_OP_sp_get_n },
+        // `sp_get_n` reads 64 bits: a 32-bit type is never lowered.
+        .{ .bits = 32, .direct_read_op = null },
+    }) |width| {
+        const num_type = composedType(tc, width.bits);
+        for ([_]?support.SpeshHook{
+            test_table.spesh.?,
+            if (comptime support.libraryHasZig("P6num")) libraryOps(tc).spesh.? else null,
+        }) |hook_or_none| {
+            const hook = hook_or_none orelse continue;
+            try support.expectUnboxLoweredAndContainerDecontLeft(
+                tc,
+                hook,
+                num_type,
+                .{ .decont_op = c.MVM_OP_decont_n, .unbox_op = c.MVM_OP_unbox_n, .direct_read_op = width.direct_read_op },
+                shared.valueOffset(c.MVMP6num),
+            );
         }
     }
 }

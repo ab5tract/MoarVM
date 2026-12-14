@@ -19,11 +19,13 @@
 //!
 //! In-process only paths that do not throw are tested (a throw longjmps out
 //! of the test); a path that throws runs in a forked child (`childRun`),
-//! which prints what the throw left and whose output the test reads. The
-//! specializer hook is not called here: the differential programs of
-//! tools/bench/repr hold it with their spesh census, instruction for
-//! instruction, and traces/llm/bench/ob-repro/PB-D-fast-emission.nqp the
-//! mark it leaves on a type whose fast box it emits.
+//! which prints what the throw left and whose output the test reads. Of
+//! the specializer hook one thing is tested here, on an instruction made
+//! by hand: that it lowers an unbox and leaves the decont of a container
+//! type. The rest of it the differential programs of tools/bench/repr hold
+//! with their spesh census, instruction for instruction, and
+//! traces/llm/bench/ob-repro/PB-D-fast-emission.nqp the mark it leaves on
+//! a type whose fast box it emits.
 const std = @import("std");
 const moar = @import("moar");
 const c = moar.c;
@@ -546,6 +548,53 @@ test "compose leaves the REPR data the library's compose leaves" {
             const spec = &reprDataOf(zig_type).storage_spec;
             try expectEqual(@as(u16, @intCast(reprDataOf(zig_type).bits)), spec.bits);
             try expectEqual(@as(u8, @intCast(reprDataOf(zig_type).is_unsigned)), spec.is_unsigned);
+        }
+    }
+}
+
+// ---- the specializer hook ------------------------------------------------------
+
+test "the hook lowers unbox_i and unbox_u at every stored width, and leaves the decont of a container type to the container's fetch" {
+    // `decont_i` and `decont_u` of a concrete object of a type with a
+    // container spec are the spec's `fetch_i` and `fetch_u`: what the
+    // container holds, not the box's own value. The C's hook lowers them
+    // into a read of the box all the same (OB225 of traces
+    // llm/bench/cfix-open-bugs.md, registered and left open in the C); the
+    // Zig hook does not. So this is a test of the Zig hook: of the table
+    // built here, and of the library's when its P6int is the Zig one.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    // A hook writes its comment only into an open log.
+    instance.*.spesh_log_fh = c.fopen("/dev/null", "w") orelse return error.NoLogToOpen;
+
+    const Width = struct { bits: i64, signed_read_op: ?u16, unsigned_read_op: ?u16 };
+    for ([_]Width{
+        .{ .bits = 64, .signed_read_op = c.MVM_OP_sp_get_i64, .unsigned_read_op = c.MVM_OP_sp_get_u64 },
+        .{ .bits = 32, .signed_read_op = c.MVM_OP_sp_get_i32, .unsigned_read_op = c.MVM_OP_sp_get_u32 },
+        .{ .bits = 16, .signed_read_op = c.MVM_OP_sp_get_i16, .unsigned_read_op = c.MVM_OP_sp_get_u16 },
+        .{ .bits = 8, .signed_read_op = c.MVM_OP_sp_get_i8, .unsigned_read_op = c.MVM_OP_sp_get_u8 },
+        // Stored as one byte, and never lowered: the hook goes by the
+        // exact width.
+        .{ .bits = 4, .signed_read_op = null, .unsigned_read_op = null },
+        .{ .bits = 2, .signed_read_op = null, .unsigned_read_op = null },
+        .{ .bits = 1, .signed_read_op = null, .unsigned_read_op = null },
+    }) |width| {
+        // The instruction's signedness picks the read, not the type's.
+        for ([_]bool{ false, true }) |type_is_unsigned| {
+            const int_type = composedType(tc, width.bits, type_is_unsigned);
+            for ([_]?support.SpeshHook{
+                test_table.spesh.?,
+                if (comptime support.libraryHasZig("P6int")) int_type.st.*.REPR.*.spesh.? else null,
+            }) |hook_or_none| {
+                const hook = hook_or_none orelse continue;
+                for ([_]support.UnboxPair{
+                    .{ .decont_op = c.MVM_OP_decont_i, .unbox_op = c.MVM_OP_unbox_i, .direct_read_op = width.signed_read_op },
+                    .{ .decont_op = c.MVM_OP_decont_u, .unbox_op = c.MVM_OP_unbox_u, .direct_read_op = width.unsigned_read_op },
+                }) |pair| try support.expectUnboxLoweredAndContainerDecontLeft(tc, hook, int_type, pair, shared.valueOffset(c.MVMP6int));
+            }
         }
     }
 }
