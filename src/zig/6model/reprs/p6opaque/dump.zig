@@ -2,7 +2,7 @@
 //! type and every attribute with its value, in the shape of a constructor
 //! call. It is called from a debugger and by nothing in the VM, and no
 //! header declares it. The port of `dump_p6opaque` and `MVM_dump_p6opaque`
-//! of src/6model/reprs/P6opaque.c (2971-3112), which the C compiles under
+//! of src/6model/reprs/P6opaque.c (2971-3131), which the C compiles under
 //! `DEBUG_HELPERS`.
 //!
 //! In gdb the call is `call (void)MVM_dump_p6opaque(tc, obj)`, with the
@@ -13,10 +13,11 @@
 //! to its declared return type"). Nothing in this file can change that
 //! short of returning a value, which the C's function does not.
 //!
-//! The file is compiled only with `-Ddebug-helpers` (src/zig/root.zig
-//! imports it then, where P6opaque is Zig) and exports the one symbol. The
-//! zig build defines no `DEBUG_HELPERS`, so where P6opaque is C a zig build
-//! has no dump.
+//! The file is analysed only with `-Ddebug-helpers` (src/zig/root.zig
+//! imports it then, where P6opaque is Zig; Zig loads the file in every
+//! build, because the import names it) and exports the one symbol. The zig
+//! build defines no `DEBUG_HELPERS`, so where P6opaque is C a zig build has
+//! no dump.
 //!
 //! What it prints, format string by format string as the C: `Type.new(`,
 //! then per class of the name map that has attributes "#`(from Class) " and
@@ -36,25 +37,31 @@
 //! A type object is `(Type)`, and an object of a type without REPR data its
 //! type's debug name. The outermost object's line ends with a newline.
 //!
-//! Four things are not the C's, each a defect of the C that the port does
-//! not copy (traces llm/bench/po-dump.md, and the tests of
-//! test/p6opaque_test.zig after the first):
+//! Four things were not the C's when the port was made, each a defect of
+//! the C that the port did not copy. The C has had each fixed since, to
+//! what is here (OB228 to OB231 of traces llm/bench/cfix-open-bugs.md;
+//! llm/bench/po-dump.md; the tests of test/p6opaque_test.zig after the
+//! first hold the three that show in the output):
 //!
-//! - the C reads the pointer to a replaced body before it asks whether the
-//!   object is concrete, so from the memory after a type object;
-//!   `dumpObject` reads it for a concrete object only;
-//! - the C prints whatever has the code REPR as a code object, and so reads
-//!   a static frame and names from the memory after a code type object, or
-//!   through the NULL frame of a code object that was only allocated;
-//!   `printReference` prints those two as any other object;
-//! - the C reads every P6int attribute as signed, so an unsigned one whose
-//!   highest bit is set is printed negative; `printFlattened` reads and
-//!   prints an unsigned type's value as unsigned;
-//! - the C counts the attributes it has printed in 16 signed bits, so a
-//!   type of 32,768 attributes gets no `, `; the counts here are 32 bits.
+//! - before 6a13e4869 the C read the pointer to a replaced body before it
+//!   asked whether the object is concrete, so from the memory after a type
+//!   object; `dumpObject` reads it for a concrete object only;
+//! - before 1adadb866 the C printed whatever has the code REPR as a code
+//!   object, and so read a static frame and names from the memory after a
+//!   code type object, or through the NULL frame of a code object that was
+//!   only allocated; `printReference` prints those two as any other
+//!   object;
+//! - before d9ba7d382 the C read every P6int attribute as signed, so an
+//!   unsigned one whose highest bit is set was printed negative;
+//!   `printFlattened` reads and prints an unsigned type's value as
+//!   unsigned;
+//! - before a04c326bb the C counted the attributes it had printed in 16
+//!   signed bits, so a type of 32,768 attributes got no `, `; the counts
+//!   here are 32 bits.
 //!
-//! The encoded names are freed, as in the fixed C (the interlude's fix of
-//! the three that leaked).
+//! The encoded names are freed, as in the C since b0fb57c93 (the
+//! interlude's fix of the three that leaked), through the VM's allocator,
+//! which made them (`layout.freeBlock`); the digits of a big integer too.
 const std = @import("std");
 const builtin = @import("builtin");
 const moar = @import("moar");
@@ -88,16 +95,6 @@ fn alreadySeen(object: Obj) bool {
     return false;
 }
 
-/// Frees a block the VM's allocator gave (`MVM_free`): a C string that
-/// `MVM_string_utf8_encode_C_string` or its `maybe` form made, or the
-/// digits of a big integer. NULL is nothing. The length is not known and
-/// the allocator ignores it.
-fn freeBlock(block: [*c]u8) void {
-    if (block == null) return;
-    const bytes: [*]u8 = block;
-    moar.mvm_allocator.rawFree(bytes[0..0], .@"1", @returnAddress());
-}
-
 /// The UTF-8 of an optional name, or NULL for a name that is NULL or that
 /// cannot be encoded (`MVM_string_utf8_maybe_encode_C_string`). The caller
 /// frees it.
@@ -128,7 +125,7 @@ fn printReference(tc: Tc, value: Obj) void {
     // A code object with a static frame. A type object of the code REPR
     // has no body to read a frame from, and a code object that was only
     // allocated has no frame: both are printed below, as any other object
-    // (the C reads the frame and the names of both).
+    // (before 1adadb866 the C read the frame and the names of both).
     if (repr_id == c.MVM_REPR_ID_MVMCode and layout.isConcrete(value)) {
         const code: *c.MVMCode = @ptrCast(@alignCast(value));
         if (code.body.sf != null) {
@@ -145,9 +142,9 @@ fn printReference(tc: Tc, value: Obj) void {
                 orNullText(frame_name),
                 orNullText(frame_cuuid),
             );
-            freeBlock(code_name);
-            freeBlock(frame_name);
-            freeBlock(frame_cuuid);
+            layout.freeBlock(moar.mvm_allocator, code_name);
+            layout.freeBlock(moar.mvm_allocator, frame_name);
+            layout.freeBlock(moar.mvm_allocator, frame_cuuid);
             return;
         }
     }
@@ -172,11 +169,12 @@ fn printFlattened(tc: Tc, object: Obj, data: [*]u8, offset: c.MVMuint16, attribu
         } else {
             _ = c.fprintf(c.stderr, "='%s'", text);
         }
-        freeBlock(text);
+        layout.freeBlock(moar.mvm_allocator, text);
     } else if (repr_id == c.MVM_REPR_ID_P6int) {
-        // An unsigned type's value is read and printed as unsigned. (The C
-        // reads every P6int with `get_int`, which takes the attribute's
-        // bits as signed, and prints an unsigned byte of 200 as -56.)
+        // An unsigned type's value is read and printed as unsigned.
+        // (Before d9ba7d382 the C read every P6int with `get_int`, which
+        // takes the attribute's bits as signed, and printed an unsigned
+        // byte of 200 as -56.)
         const storage_spec: *const c.MVMStorageSpec = attribute_st.*.REPR.*.get_storage_spec.?(tc, attribute_st);
         if (storage_spec.is_unsigned != 0) {
             const number: c.MVMuint64 = attribute_st.*.REPR.*.box_funcs.get_uint.?(tc, attribute_st, object, data + offset);
@@ -203,7 +201,7 @@ fn printFlattened(tc: Tc, object: Obj, data: [*]u8, offset: c.MVMuint16, attribu
                 _ = c.fprintf(c.stderr, "Error getting the string representation of a big integer: %s", c.mp_error_to_string(conversion_error))
             else
                 _ = c.fprintf(c.stderr, "=0x%s", digits);
-            freeBlock(digits);
+            layout.freeBlock(moar.mvm_allocator, digits);
         } else {
             _ = c.fprintf(c.stderr, "=%" ++ c.PRIi32 ++ " (small)", @as(c.MVMint32, big_integer_body.u.smallint.value));
         }
@@ -239,7 +237,7 @@ fn dumpObject(tc: Tc, object: Obj, nested: bool) void {
         for (0..entry.num_attrs) |name_index| {
             const name = c.MVM_string_utf8_encode_C_string(tc, entry.names[name_index]);
             _ = c.fprintf(c.stderr, "%s", name);
-            freeBlock(name);
+            layout.freeBlock(moar.mvm_allocator, name);
 
             // The C tests the slot for being 0 or more, which a slot of
             // the name map always is: its 16 bits are unsigned.

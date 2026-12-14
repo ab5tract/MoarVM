@@ -263,6 +263,21 @@ pub inline fn allocZeroed(comptime T: type, count: usize) [*]T {
     return @ptrCast(@alignCast(moar.allocZeroed(count * @sizeOf(T))));
 }
 
+/// `MVM_free(block)`: gives `block` back to `allocator`, which must be the
+/// one it came from; nothing for NULL. For a C pointer or an optional
+/// pointer of any type. The length is not known here and the allocator
+/// ignores it (`rawFree`, as vmarray/storage.zig). The one free of the
+/// P6opaque files: `Blocks(Source).free` for the REPR's own blocks, and
+/// with `moar.mvm_allocator` for a block the VM made (the C string of
+/// `MVM_string_utf8_encode_C_string`, in spesh.zig and dump.zig).
+/// Generates, at each call, the cast of that pointer type to bytes and the
+/// call of the allocator.
+pub inline fn freeBlock(allocator: std.mem.Allocator, block: anytype) void {
+    const pointer: ?*anyopaque = @ptrCast(block);
+    const bytes: [*]u8 = @ptrCast(pointer orelse return);
+    allocator.rawFree(bytes[0..0], .@"1", @returnAddress());
+}
+
 /// The blocks of the REPR data over an allocator: `Source` is a struct
 /// type with `pub fn get() std.mem.Allocator` (../P6opaque.zig's returns
 /// `moar.mvm_allocator`). The allocator must be the VM's: the zeroed blocks
@@ -292,14 +307,11 @@ pub fn Blocks(comptime Source: type) type {
         }
 
         /// `MVM_free(block)` for a C pointer field or an optional pointer:
-        /// nothing for NULL. The length is not known here and the
-        /// allocator ignores it (`rawFree`, as vmarray/storage.zig).
+        /// nothing for NULL (`freeBlock` with this namespace's allocator).
         /// Generates one function per pointer type it is called with, each
         /// the same cast to bytes and the same call.
         pub fn free(block: anytype) void {
-            const pointer: ?*anyopaque = @ptrCast(block);
-            const bytes: [*]u8 = @ptrCast(pointer orelse return);
-            Source.get().rawFree(bytes[0..0], .@"1", @returnAddress());
+            freeBlock(Source.get(), block);
         }
 
         /// `allocate_unbox_slots` (P6opaque.c 748-754): the list of box

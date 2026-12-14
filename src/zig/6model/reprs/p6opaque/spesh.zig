@@ -30,7 +30,8 @@
 //! What the hook allocates is the graph's (`MVM_spesh_alloc`: operands, the
 //! inserted instruction, and the comments, which
 //! `MVM_spesh_graph_add_comment` copies). The one other block it meets is
-//! the attribute name the VM encodes for a comment (`freeEncodedName`).
+//! the attribute name the VM encodes for a comment, which goes back to the
+//! VM's allocator (`layout.freeBlock`).
 const std = @import("std");
 const moar = @import("moar");
 const c = moar.c;
@@ -85,15 +86,6 @@ inline fn offsetInObject(repr_data: *const ReprData, slot: usize) c.MVMint16 {
 /// `sp_fastbox_*`, as the C stores it.
 inline fn sizeLiteral(st: St) c.MVMint16 {
     return @bitCast(@as(c.MVMuint16, @truncate(st.*.size)));
-}
-
-/// Frees the C string `MVM_string_utf8_encode_C_string` made: a block of
-/// the VM's allocator, whatever allocator the REPR's own blocks have, so it
-/// goes back through `moar.mvm_allocator` (the C calls `MVM_free`). The
-/// length is not known and that allocator ignores it.
-inline fn freeEncodedName(name_cstr: [*c]u8) void {
-    const bytes: [*]u8 = name_cstr;
-    moar.mvm_allocator.rawFree(bytes[0..0], .@"1", @returnAddress());
 }
 
 // ---- the attribute instructions ----------------------------------------------------
@@ -155,7 +147,9 @@ fn attributeName(tc: Tc, graph: Graph, name_operand: c.MVMSpeshOperand, name_in_
 fn addSlotNameComment(tc: Tc, graph: Graph, ins: Ins, name: [*c]c.MVMString, handle_facts: Facts, st: St) void {
     if (c.MVM_spesh_debug_enabled(tc) == 0) return;
     const name_cstr = c.MVM_string_utf8_encode_C_string(tc, name);
-    defer freeEncodedName(name_cstr);
+    // A block of the VM's allocator, whatever allocator the REPR's own
+    // blocks have (the C calls `MVM_free`).
+    defer layout.freeBlock(moar.mvm_allocator, name_cstr);
     if (handle_facts.*.type != st.*.WHAT) {
         c.MVM_spesh_graph_add_comment(tc, graph, ins, "%s of '%s' in %s of a %s", moar.opNameOf(ins.*.info), name_cstr, c.MVM_6model_get_debug_name(tc, handle_facts.*.type), c.MVM_6model_get_stable_debug_name(tc, st));
     } else {
