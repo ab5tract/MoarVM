@@ -35,11 +35,12 @@
 //! type, is tested on a made-up instruction too, and tells the table test
 //! which of the two tables the library has.
 //!
-//! The dump (`reprs/p6opaque/dump.zig`, `MVM_dump_p6opaque`) is compiled
+//! The dump (`reprs/p6opaque/dump.zig`, `MVM_dump_p6opaque`) is analysed
 //! with `-Ddebug-helpers` only, and so are its tests (`dump_tests`): what
 //! it prints for an object with an attribute of every kind is held to
-//! what the C prints, and for the four things the C gets wrong to what
-//! the port prints instead.
+//! what the C prints, and so are the three things the C printed wrongly,
+//! or stopped at, before 1adadb866, d9ba7d382 and a04c326bb (OB229 to
+//! OB231), which the port never did and the C now prints as the port.
 //!
 //! The programs of traces llm/bench/ob-repro/KB3-p6opaque show the same
 //! defects on whole programs; the record is traces
@@ -130,16 +131,10 @@ const library_side: Side = .{
 /// of the same case.
 const both_sides = [_]*const Side{ &zig_side, &library_side };
 
-/// Whether the linked library has P6opaque in Zig: whether the build's
-/// selection of Zig REPRs names it (`zig_options.zig_reprs`, the names
-/// that `-Dzig-reprs` selected, as src/zig/root.zig reads them). Evaluated
+/// Whether the linked library has P6opaque in Zig
+/// (`support.libraryHasZig`: whether `-Dzig-reprs` selected it). Evaluated
 /// at compile time. The table test holds the library side to it.
-const library_has_zig_p6opaque: bool = selected: {
-    for (zig_options.zig_reprs) |selected_name| {
-        if (std.mem.eql(u8, selected_name, "P6opaque")) break :selected true;
-    }
-    break :selected false;
-};
+const library_has_zig_p6opaque: bool = support.libraryHasZig("P6opaque");
 
 /// The side the helpers below make their types on and ask. A test sets it
 /// (each of the tests that name no side is a loop over `both_sides`); a
@@ -4472,16 +4467,20 @@ fn expectContainerDecontLeftBy(side: *const Side) !void {
 
 /// The tests of the dump, `MVM_dump_p6opaque` (reprs/p6opaque/dump.zig):
 /// the namespace below with `-Ddebug-helpers`, an empty one without, so
-/// that a build without the option compiles neither the tests nor the file
-/// they import. The `comptime` block after it refers to the namespace,
-/// which is what makes the test runner see its tests.
+/// that a build without the option analyses neither the tests nor the file
+/// they import. (Zig still loads that file in every build, because the
+/// import names it: the file must be there.) The `comptime` block after it
+/// refers to the namespace, which is what makes the test runner see its
+/// tests.
 ///
 /// What the dump prints is held to the C's `dump_p6opaque` (P6opaque.c
-/// 2971-3112, compiled under DEBUG_HELPERS only, which no zig build
+/// 2971-3131, compiled under DEBUG_HELPERS only, which no zig build
 /// defines): the expected text is written here from the C's format
-/// strings, and was compared once, byte for byte, with what
-/// `call MVM_dump_p6opaque(tc, obj)` printed under gdb for the same object
-/// on a `perl Configure.pl --debug` build (traces llm/bench/po-dump.md).
+/// strings, and was compared, byte for byte, with what
+/// `call MVM_dump_p6opaque(tc, obj)` printed under gdb for the same
+/// objects on a `perl Configure.pl --debug` build: for the first test's
+/// object before the C's dump was fixed and after, for the others' after
+/// (traces llm/bench/po-dump.md).
 const dump_tests = if (zig_options.debug_helpers) struct {
     const dump = @import("../reprs/p6opaque/dump.zig");
 
@@ -4578,7 +4577,7 @@ const dump_tests = if (zig_options.debug_helpers) struct {
     };
 
     /// What the C prints for the object `makeDumped` makes, format string
-    /// by format string (P6opaque.c 2975-3105). `<list>`, `<code>` and
+    /// by format string (P6opaque.c 2975-3124). `<list>`, `<code>` and
     /// `<anonymous>` stand for the `%p` of those three objects and
     /// `<256 x>` for 256 times the letter x.
     ///
@@ -4595,12 +4594,12 @@ const dump_tests = if (zig_options.debug_helpers) struct {
     ///   REPR's name and its type's debug name.
     /// - For a flattened string `='%s'`, `<null>` for the null string, and
     ///   `='%s'(...%lu bytes)` with the first 256 bytes of a longer one;
-    ///   for a P6int `=%` PRIi64 (the unsigned ones here are below their
-    ///   sign bit; the test after the next has the others); for a big
-    ///   integer `=0x%s`, its
-    ///   hexadecimal digits behind the sign, or `=%` PRIi32 ` (small)`;
-    ///   for any other flattened type `[%d]=%s`, the attribute's offset in
-    ///   the body and the type's debug name.
+    ///   for a P6int `=%` PRIi64, or PRIu64 for an unsigned type (those
+    ///   here are below their sign bit, where the C printed the same
+    ///   before d9ba7d382; the test after the next has the others); for a
+    ///   big integer `=0x%s`, its hexadecimal digits behind the sign, or
+    ///   `=%` PRIi32 ` (small)`; for any other flattened type `[%d]=%s`,
+    ///   the attribute's offset in the body and the type's debug name.
     /// - `, ` after every attribute but the type's last.
     const expected_object_line =
         "Mixin.new(" ++
@@ -4766,13 +4765,14 @@ const dump_tests = if (zig_options.debug_helpers) struct {
             side_under_test = side;
             for (dumpers) |dumper| {
                 errdefer std.debug.print("side: {s}, dumped by {s}\n", .{ side.name, dumper.name });
-                // The C reads a code object's static frame and names from
-                // whatever has the code REPR: from the memory after a type
-                // object, which has no body, and through the NULL frame of
-                // a code object that was only allocated (traces
-                // llm/bench/po-dump.md has what it prints and where it
-                // stops). The Zig dump prints both as it prints an object of
-                // any other REPR: `=%s (%s) %p`.
+                // Before 1adadb866 the C read a code object's static frame
+                // and names from whatever has the code REPR: from the
+                // memory after a type object, which has no body, and
+                // through the NULL frame of a code object that was only
+                // allocated (OB229; traces llm/bench/po-dump.md has what it
+                // printed and where it stopped). The Zig dump, and the C
+                // since, print both as an object of any other REPR:
+                // `=%s (%s) %p`.
                 const instance = c.MVM_vm_create_instance();
                 defer c.MVM_vm_destroy_instance(instance);
                 const tc: *c.MVMThreadContext = instance.*.main_thread;
@@ -4812,12 +4812,13 @@ const dump_tests = if (zig_options.debug_helpers) struct {
             side_under_test = side;
             for (dumpers) |dumper| {
                 errdefer std.debug.print("side: {s}, dumped by {s}\n", .{ side.name, dumper.name });
-                // The C reads every P6int attribute with `get_int`, which
-                // takes the attribute's bits as signed whatever the type,
-                // and prints with PRIi64: these four as -56, -5536,
-                // -2147483648 and -9223372036854775803 (traces
-                // llm/bench/po-dump.md). The Zig dump reads an unsigned type
-                // with `get_uint` and prints with PRIu64.
+                // Before d9ba7d382 the C read every P6int attribute with
+                // `get_int`, which takes the attribute's bits as signed
+                // whatever the type, and printed with PRIi64: these four as
+                // -56, -5536, -2147483648 and -9223372036854775803 (OB230;
+                // traces llm/bench/po-dump.md). The Zig dump, and the C
+                // since, read an unsigned type with `get_uint` and print
+                // with PRIu64.
                 const instance = c.MVM_vm_create_instance();
                 defer c.MVM_vm_destroy_instance(instance);
                 const tc: *c.MVMThreadContext = instance.*.main_thread;
@@ -4859,11 +4860,12 @@ const dump_tests = if (zig_options.debug_helpers) struct {
             side_under_test = side;
             for (dumpers) |dumper| {
                 errdefer std.debug.print("side: {s}, dumped by {s}\n", .{ side.name, dumper.name });
-                // The C counts the attributes it has printed in 16 signed
-                // bits and compares with the type's count narrowed to the
-                // same: for 32,768 attributes that count is -32,768, and no
-                // attribute is followed by ", " (traces
-                // llm/bench/po-dump.md). The Zig dump counts in 32 bits.
+                // Before a04c326bb the C counted the attributes it had
+                // printed in 16 signed bits and compared with the type's
+                // count narrowed to the same: for 32,768 attributes that
+                // count is -32,768, and no attribute was followed by ", "
+                // (OB231; traces llm/bench/po-dump.md). The Zig dump, and
+                // the C since, count in 32 bits.
                 const instance = c.MVM_vm_create_instance();
                 defer c.MVM_vm_destroy_instance(instance);
                 const tc: *c.MVMThreadContext = instance.*.main_thread;
