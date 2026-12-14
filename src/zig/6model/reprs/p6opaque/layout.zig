@@ -188,6 +188,22 @@ pub const Cursor = struct {
     }
 };
 
+// ---- the box slots -----------------------------------------------------------------
+
+/// The four primitives a type can have a box target of, in the order
+/// compose and the REPR-data reader check them: the field of the REPR data
+/// that holds the target's slot, the primitive's name in a refusal
+/// ("native int" in compose's, "int box" in the reader's), and the boxed
+/// primitive of the storage spec that compose makes the target from. The
+/// loops over it are unrolled (`inline for`), so that each iteration reads
+/// its own field and has its own message.
+pub const box_slot_kinds = [_]struct { field: []const u8, native: []const u8, primitive: c.MVMuint16 }{
+    .{ .field = "unbox_int_slot", .native = "int", .primitive = c.MVM_STORAGE_SPEC_BP_INT },
+    .{ .field = "unbox_uint_slot", .native = "uint", .primitive = c.MVM_STORAGE_SPEC_BP_UINT64 },
+    .{ .field = "unbox_num_slot", .native = "num", .primitive = c.MVM_STORAGE_SPEC_BP_NUM },
+    .{ .field = "unbox_str_slot", .native = "str", .primitive = c.MVM_STORAGE_SPEC_BP_STR },
+};
+
 // ---- the sentinel walkers ----------------------------------------------------------
 
 /// The classes of a name map, up to the entry whose class key is NULL. A

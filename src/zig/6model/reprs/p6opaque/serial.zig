@@ -255,16 +255,6 @@ fn checkRow(tc: Tc, st: St, reader: Reader) u32 {
     return @intCast(object_size);
 }
 
-/// The kinds of box slot in the order the reader checks them, each with
-/// its name in a refusal and the primitive that compose makes its target
-/// from.
-const box_slot_kinds = [_]struct { field: []const u8, name: [*:0]const u8, primitive: c.MVMuint16 }{
-    .{ .field = "unbox_int_slot", .name = "int box", .primitive = c.MVM_STORAGE_SPEC_BP_INT },
-    .{ .field = "unbox_uint_slot", .name = "uint box", .primitive = c.MVM_STORAGE_SPEC_BP_UINT64 },
-    .{ .field = "unbox_num_slot", .name = "num box", .primitive = c.MVM_STORAGE_SPEC_BP_NUM },
-    .{ .field = "unbox_str_slot", .name = "str box", .primitive = c.MVM_STORAGE_SPEC_BP_STR },
-};
-
 /// The two delegate slots, each with its name in a refusal.
 const delegate_slot_kinds = [_]struct { field: []const u8, name: [*:0]const u8 }{
     .{ .field = "pos_del_slot", .name = "positional delegate" },
@@ -415,22 +405,24 @@ pub fn ReprDataReader(comptime Source: type) type {
                 Blocks.freeReprData(repr_data);
                 c.MVM_exception_throw_adhoc(tc, "Serialization error: P6opaque's unbox slot %" ++ c.PRId64 ++ " holds no attribute of REPR id %" ++ c.PRId64 ++ ".", refused_unbox_slot, refused_unbox_repr_id);
             }
-            // Unrolled over the four kinds: each iteration reads its own
-            // field of the REPR data.
-            inline for (box_slot_kinds) |box_slot_kind| {
+            // Unrolled over the four kinds (`layout.box_slot_kinds`): each
+            // iteration reads its own field of the REPR data and names its
+            // kind in a refusal ("int box", ...).
+            inline for (layout.box_slot_kinds) |box_slot_kind| {
+                const box_slot_name: [*:0]const u8 = box_slot_kind.native ++ " box";
                 const box_slot: c.MVMint16 = @field(repr_data, box_slot_kind.field);
                 if (box_slot >= 0) {
                     const box_st: St = repr_data.flattened_stables[@intCast(box_slot)];
                     if (box_st == null) {
                         Blocks.freeReprData(repr_data);
-                        c.MVM_exception_throw_adhoc(tc, "Serialization error: P6opaque's %s slot %d is not a flattened attribute.", box_slot_kind.name, @as(c_int, box_slot));
+                        c.MVM_exception_throw_adhoc(tc, "Serialization error: P6opaque's %s slot %d is not a flattened attribute.", box_slot_name, @as(c_int, box_slot));
                     }
                     // The first pass asked the same storage spec, which did
                     // not throw.
                     if (storageSpecOf(tc, box_st).boxed_primitive != box_slot_kind.primitive) {
                         const box_repr_name = box_st.*.REPR.*.name;
                         Blocks.freeReprData(repr_data);
-                        c.MVM_exception_throw_adhoc(tc, "Serialization error: P6opaque's %s slot %d is an attribute of REPR %s, which compose would not make the %s target.", box_slot_kind.name, @as(c_int, box_slot), box_repr_name, box_slot_kind.name);
+                        c.MVM_exception_throw_adhoc(tc, "Serialization error: P6opaque's %s slot %d is an attribute of REPR %s, which compose would not make the %s target.", box_slot_name, @as(c_int, box_slot), box_repr_name, box_slot_name);
                     }
                 }
             }

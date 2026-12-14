@@ -84,10 +84,9 @@ pub fn Compose(comptime Source: type) type {
             var mi: c.MVMuint16 = 0;
             var cur_slot: c.MVMint64 = 0;
             var cursor: Cursor = .at_body_start;
-            var unbox_int_slot: c.MVMint64 = -1;
-            var unbox_uint_slot: c.MVMint64 = -1;
-            var unbox_num_slot: c.MVMint64 = -1;
-            var unbox_str_slot: c.MVMint64 = -1;
+            // The box target of each primitive, in the order of
+            // `layout.box_slot_kinds`.
+            var unbox_slots: [layout.box_slot_kinds.len]c.MVMint64 = @splat(-1);
             var pos_del_slot: c.MVMint64 = -1;
             var ass_del_slot: c.MVMint64 = -1;
             var mro_pos = mro_count;
@@ -151,30 +150,18 @@ pub fn Compose(comptime Source: type) type {
                                 c.MVM_exception_throw_adhoc(tc, "While composing %s: The type of attribute %" ++ c.PRId64 ++ " has a storage spec with an alignment of 0", c.MVM_6model_get_stable_debug_name(tc, st), cur_slot);
 
                             // A type has one target at most for each
-                            // primitive it boxes.
+                            // primitive it boxes. Unrolled over the four
+                            // primitives (the C's switch): each iteration
+                            // has the refusal with its primitive's name;
+                            // a type that boxes none of them is no target
+                            // of these.
                             if (is_box_target) {
-                                switch (spec.boxed_primitive) {
-                                    c.MVM_STORAGE_SPEC_BP_INT => {
-                                        if (unbox_int_slot >= 0)
-                                            c.MVM_exception_throw_adhoc(tc, "While composing %s: Duplicate box_target for native int: attributes %" ++ c.PRId64 ++ " and %" ++ c.PRId64, c.MVM_6model_get_stable_debug_name(tc, st), unbox_int_slot, cur_slot);
-                                        unbox_int_slot = cur_slot;
-                                    },
-                                    c.MVM_STORAGE_SPEC_BP_UINT64 => {
-                                        if (unbox_uint_slot >= 0)
-                                            c.MVM_exception_throw_adhoc(tc, "While composing %s: Duplicate box_target for native uint: attributes %" ++ c.PRId64 ++ " and %" ++ c.PRId64, c.MVM_6model_get_stable_debug_name(tc, st), unbox_uint_slot, cur_slot);
-                                        unbox_uint_slot = cur_slot;
-                                    },
-                                    c.MVM_STORAGE_SPEC_BP_NUM => {
-                                        if (unbox_num_slot >= 0)
-                                            c.MVM_exception_throw_adhoc(tc, "While composing %s: Duplicate box_target for native num: attributes %" ++ c.PRId64 ++ " and %" ++ c.PRId64, c.MVM_6model_get_stable_debug_name(tc, st), unbox_num_slot, cur_slot);
-                                        unbox_num_slot = cur_slot;
-                                    },
-                                    c.MVM_STORAGE_SPEC_BP_STR => {
-                                        if (unbox_str_slot >= 0)
-                                            c.MVM_exception_throw_adhoc(tc, "While composing %s: Duplicate box_target for native str: attributes %" ++ c.PRId64 ++ " and %" ++ c.PRId64, c.MVM_6model_get_stable_debug_name(tc, st), unbox_str_slot, cur_slot);
-                                        unbox_str_slot = cur_slot;
-                                    },
-                                    else => {},
+                                inline for (layout.box_slot_kinds, 0..) |box_slot_kind, kind_index| {
+                                    if (spec.boxed_primitive == box_slot_kind.primitive) {
+                                        if (unbox_slots[kind_index] >= 0)
+                                            c.MVM_exception_throw_adhoc(tc, "While composing %s: Duplicate box_target for native " ++ box_slot_kind.native ++ ": attributes %" ++ c.PRId64 ++ " and %" ++ c.PRId64, c.MVM_6model_get_stable_debug_name(tc, st), unbox_slots[kind_index], cur_slot);
+                                        unbox_slots[kind_index] = cur_slot;
+                                    }
                                 }
                             }
                         }
@@ -241,10 +228,10 @@ pub fn Compose(comptime Source: type) type {
             repr_data.gc_mark_slots = Blocks.alloc(c.MVMint16, attribute_count + 1);
             repr_data.gc_cleanup_slots = Blocks.alloc(c.MVMint16, attribute_count + 1);
 
-            repr_data.unbox_int_slot = @intCast(unbox_int_slot);
-            repr_data.unbox_uint_slot = @intCast(unbox_uint_slot);
-            repr_data.unbox_num_slot = @intCast(unbox_num_slot);
-            repr_data.unbox_str_slot = @intCast(unbox_str_slot);
+            // Unrolled over the four box slots: each iteration stores
+            // into its own field.
+            inline for (layout.box_slot_kinds, 0..) |box_slot_kind, kind_index|
+                @field(repr_data, box_slot_kind.field) = @intCast(unbox_slots[kind_index]);
             repr_data.pos_del_slot = @intCast(pos_del_slot);
             repr_data.ass_del_slot = @intCast(ass_del_slot);
 
