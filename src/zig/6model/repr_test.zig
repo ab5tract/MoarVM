@@ -1,8 +1,9 @@
 //! The libmoar-linked test root of the REPR mechanism (`zig build
 //! unit-test`, binary `repr-test`): the tests under `test/`, which reach the
 //! C default functions and, for the array table, the tests of the three
-//! native box REPRs (P6int, P6num, P6str) and those of P6opaque (which is C
-//! in every selection), boot a real VM. It runs with any `-Dzig-reprs`
+//! native box REPRs (P6int, P6num, P6str) and those of P6opaque (each case
+//! on the Zig table and on the linked library's, which is C or Zig by the
+//! selection), boot a real VM. It runs with any `-Dzig-reprs`
 //! selection. The root sits in this directory because a
 //! module's files must lie under its root file's directory.
 test {

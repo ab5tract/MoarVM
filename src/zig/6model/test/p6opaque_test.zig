@@ -1,14 +1,30 @@
-//! Tests of P6opaque (src/6model/reprs/P6opaque.c) on a booted VM. P6opaque
-//! is C in every `-Dzig-reprs` selection, so these call the linked
-//! library's table and nothing of Zig's; what varies with the selection is
-//! the REPR of the types flattened into the classes made here (P6int,
-//! P6num, P6str).
+//! Tests of the P6opaque REPR on a booted VM: the Zig one
+//! (`reprs/p6opaque/`, the port of src/6model/reprs/P6opaque.c) and the one
+//! the library links, which is the C file or, when `-Dzig-reprs` selects
+//! P6opaque, the Zig one over the VM's allocator.
+//!
+//! Every test runs on two sides (`both_sides`). On the Zig side the types
+//! are made with `test_table`, the table `repr.Ops` builds from the
+//! declaration reprs/P6opaque.zig ships (`table.Repr`), so the VM calls the
+//! Zig functions for them: compose, allocation, the attribute, box and
+//! delegate functions, serialization, the collector's hooks. On the library
+//! side the types are made with the linked library's table. In a build
+//! whose P6opaque is C that is the Zig against the C, case by case, before
+//! a Zig P6opaque boots. The tests that were here before the port (what
+//! compose and the reader refuse and with what words, the interlude's rows)
+//! name no side: `opaqueOps` and the functions of `Side` answer for the
+//! side under test, and each such test is a loop over the two. The twin
+//! tests at the end hold the two sides to each other directly: the REPR
+//! data that compose and the reader leave, field by field and NULL where
+//! the other has NULL, the rows they write, byte for byte, and what the
+//! functions return.
 //!
 //! The classes are made by hand, as `nqp::composetype` is given them: a
 //! list of classes, most derived first, each a list of the class key, its
 //! attributes (hashes) and its parents. What throws runs in a forked child
 //! (`childRun` of p6int_test.zig), which prints the message and what the
-//! throw left behind.
+//! throw left behind. The specialiser hook is not called here (the Zig
+//! table has none until it is ported; `p6opaque_vtable_intended.tsv`).
 //!
 //! The programs of traces llm/bench/ob-repro/KB3-p6opaque show the same
 //! defects on whole programs; the record is traces
@@ -16,6 +32,12 @@
 const std = @import("std");
 const moar = @import("moar");
 const c = moar.c;
+const repr = @import("../repr.zig");
+const layout = @import("../reprs/p6opaque/layout.zig");
+const attrs = @import("../reprs/p6opaque/attrs.zig");
+const box = @import("../reprs/p6opaque/box.zig");
+const delegate = @import("../reprs/p6opaque/delegate.zig");
+const table = @import("../reprs/p6opaque/table.zig");
 const int_test = @import("p6int_test.zig");
 
 const expect = std.testing.expect;
@@ -29,8 +51,80 @@ const GrowBuffer = @import("serialization_support.zig").GrowBuffer;
 const childRun = int_test.childRun;
 const childPrint = int_test.childPrint;
 
+// ---- the two sides -----------------------------------------------------------------
+
+/// The allocator source of the Zig side: the VM's allocator, as
+/// reprs/P6opaque.zig passes it. Not `std.testing.allocator`: REPR data and
+/// replaced bodies cross between the Zig functions and the library's (a
+/// refused row's block is freed by `free_repr_data`, a replaced body at a
+/// safepoint, by `MVM_free`), so they are blocks of the VM's allocator on
+/// both sides. What a throw leaves allocated is measured on the VM's heap
+/// (`liveAllocatedBytes`).
+const VmSource = struct {
+    pub fn get() std.mem.Allocator {
+        return moar.mvm_allocator;
+    }
+};
+
+/// The REPR as reprs/P6opaque.zig ships it: the same declaration over the
+/// same allocator, in this binary.
+const TestRepr = table.Repr(VmSource);
+const test_table: *const c.MVMREPROps = &TestRepr.table;
+
+/// One side of a test: a table, and the six functions of P6opaque.h that
+/// are no slots of it.
+const Side = struct {
+    name: []const u8,
+    /// The table types are made with; null for the linked library's, which
+    /// needs a thread context to be asked for (`opaqueOpsOf`).
+    table: ?*const c.MVMREPROps,
+    attr_offset: *const @TypeOf(c.MVM_p6opaque_attr_offset),
+    attr_offset_and_arg_type: *const @TypeOf(c.MVM_p6opaque_attr_offset_and_arg_type),
+    box_keeps_value: *const @TypeOf(c.MVM_p6opaque_box_keeps_value),
+    get_bigint_offset: *const @TypeOf(c.MVM_p6opaque_get_bigint_offset),
+    offset_to_attr_idx: *const @TypeOf(c.MVM_p6opaque_offset_to_attr_idx),
+    at_pos: *const @TypeOf(c.MVM_P6opaque_at_pos),
+};
+
+const zig_side: Side = .{
+    .name = "the Zig table",
+    .table = test_table,
+    .attr_offset = &attrs.attrOffset,
+    .attr_offset_and_arg_type = &attrs.attrOffsetAndArgType,
+    .box_keeps_value = &box.boxKeepsValue,
+    .get_bigint_offset = &box.getBigintOffset,
+    .offset_to_attr_idx = &attrs.offsetToAttrIdx,
+    .at_pos = &delegate.atPos,
+};
+
+const library_side: Side = .{
+    .name = "the linked library",
+    .table = null,
+    .attr_offset = &c.MVM_p6opaque_attr_offset,
+    .attr_offset_and_arg_type = &c.MVM_p6opaque_attr_offset_and_arg_type,
+    .box_keeps_value = &c.MVM_p6opaque_box_keeps_value,
+    .get_bigint_offset = &c.MVM_p6opaque_get_bigint_offset,
+    .offset_to_attr_idx = &c.MVM_p6opaque_offset_to_attr_idx,
+    .at_pos = &c.MVM_P6opaque_at_pos,
+};
+
+/// The Zig side first: a fault of the port shows before the library's run
+/// of the same case.
+const both_sides = [_]*const Side{ &zig_side, &library_side };
+
+/// The side the helpers below make their types on and ask. A test sets it
+/// (each of the tests that name no side is a loop over `both_sides`); a
+/// forked child has its parent's.
+var side_under_test: *const Side = &library_side;
+
+/// The table of `side`.
+fn opaqueOpsOf(tc: *c.MVMThreadContext, side: *const Side) *const c.MVMREPROps {
+    return side.table orelse c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6opaque);
+}
+
+/// The table of the side under test.
 fn opaqueOps(tc: *c.MVMThreadContext) *const c.MVMREPROps {
-    return c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6opaque);
+    return opaqueOpsOf(tc, side_under_test);
 }
 
 fn vmString(tc: *c.MVMThreadContext, text: [*:0]const u8) *c.MVMString {
@@ -240,95 +334,107 @@ fn composeInChild(tc: *c.MVMThreadContext, attribute_lists: []const []const Attr
 // ---- compose: what it refuses, and with what words --------------------------------
 
 test "a second delegate of one kind is refused with the slots of the two" {
-    // OB43 (traces llm/bench/cfix-open-bugs.md): for a second associative
-    // delegate the message printed the positional delegate's slot (-1
-    // when the class has none) in place of the first associative
-    // delegate's.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB43 (traces llm/bench/cfix-open-bugs.md): for a second associative
+        // delegate the message printed the positional delegate's slot (-1
+        // when the class has none) in place of the first associative
+        // delegate's.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const ordinary: Attribute = .{ .name = "$!ordinary" };
-    const positional: Attribute = .{ .name = "$!positional", .positional_delegate = true };
-    const associative: Attribute = .{ .name = "$!associative", .associative_delegate = true };
-    const Row = struct { attributes: []const Attribute, message: ?[]const u8 };
-    const rows = [_]Row{
-        .{ .attributes = &.{ associative, associative }, .message = "While composing Composed: Duplicate associative delegate attributes: 0 and 1" },
-        .{ .attributes = &.{ positional, associative, associative }, .message = "While composing Composed: Duplicate associative delegate attributes: 1 and 2" },
-        .{ .attributes = &.{ ordinary, associative, associative }, .message = "While composing Composed: Duplicate associative delegate attributes: 1 and 2" },
-        .{ .attributes = &.{ positional, positional }, .message = "While composing Composed: Duplicate positional delegate attributes: 0 and 1" },
-        .{ .attributes = &.{ ordinary, positional, associative }, .message = null },
-    };
-    for (rows, 0..) |row, row_index| {
-        errdefer std.debug.print("row {d}\n", .{row_index});
-        const result = try childRun(composeInChild, .{ tc, @as([]const []const Attribute, &.{row.attributes}) });
-        if (row.message) |message| {
-            try result.expectThrew(message);
-            try result.expectHas("state: no REPR data\n");
-        } else {
-            try result.expectReturned();
-            try result.expectHas("state: 3 attributes, size 56\n");
+        const ordinary: Attribute = .{ .name = "$!ordinary" };
+        const positional: Attribute = .{ .name = "$!positional", .positional_delegate = true };
+        const associative: Attribute = .{ .name = "$!associative", .associative_delegate = true };
+        const Row = struct { attributes: []const Attribute, message: ?[]const u8 };
+        const rows = [_]Row{
+            .{ .attributes = &.{ associative, associative }, .message = "While composing Composed: Duplicate associative delegate attributes: 0 and 1" },
+            .{ .attributes = &.{ positional, associative, associative }, .message = "While composing Composed: Duplicate associative delegate attributes: 1 and 2" },
+            .{ .attributes = &.{ ordinary, associative, associative }, .message = "While composing Composed: Duplicate associative delegate attributes: 1 and 2" },
+            .{ .attributes = &.{ positional, positional }, .message = "While composing Composed: Duplicate positional delegate attributes: 0 and 1" },
+            .{ .attributes = &.{ ordinary, positional, associative }, .message = null },
+        };
+        for (rows, 0..) |row, row_index| {
+            errdefer std.debug.print("row {d}\n", .{row_index});
+            const result = try childRun(composeInChild, .{ tc, @as([]const []const Attribute, &.{row.attributes}) });
+            if (row.message) |message| {
+                try result.expectThrew(message);
+                try result.expectHas("state: no REPR data\n");
+            } else {
+                try result.expectReturned();
+                try result.expectHas("state: 3 attributes, size 56\n");
+            }
         }
     }
 }
 
 test "a second box target of one kind is refused with the slots of the two" {
-    // OB66: the second number printed was the attribute's index within its
-    // class where the first is a slot. The two are one number only for a
-    // class whose parents have no attributes.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB66: the second number printed was the attribute's index within its
+        // class where the first is a slot. The two are one number only for a
+        // class whose parents have no attributes.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const inherited: Attribute = .{ .name = "$!inherited" };
-    const Row = struct { kind: Kind, message: []const u8 };
-    const rows = [_]Row{
-        .{ .kind = .int64, .message = "While composing Composed: Duplicate box_target for native int: attributes 1 and 2" },
-        .{ .kind = .num64, .message = "While composing Composed: Duplicate box_target for native num: attributes 1 and 2" },
-        .{ .kind = .str, .message = "While composing Composed: Duplicate box_target for native str: attributes 1 and 2" },
-    };
-    for (rows, 0..) |row, row_index| {
-        errdefer std.debug.print("row {d}\n", .{row_index});
-        const first: Attribute = .{ .name = "$!first", .kind = row.kind, .box_target = true };
-        const second: Attribute = .{ .name = "$!second", .kind = row.kind, .box_target = true };
-        // The child class first, as a class HOW lists them: the parent's
-        // attribute gets slot 0.
-        const result = try childRun(composeInChild, .{ tc, @as([]const []const Attribute, &.{ &.{ first, second }, &.{inherited} }) });
-        try result.expectThrew(row.message);
-        try result.expectHas("state: no REPR data\n");
+        const inherited: Attribute = .{ .name = "$!inherited" };
+        const Row = struct { kind: Kind, message: []const u8 };
+        const rows = [_]Row{
+            .{ .kind = .int64, .message = "While composing Composed: Duplicate box_target for native int: attributes 1 and 2" },
+            .{ .kind = .num64, .message = "While composing Composed: Duplicate box_target for native num: attributes 1 and 2" },
+            .{ .kind = .str, .message = "While composing Composed: Duplicate box_target for native str: attributes 1 and 2" },
+        };
+        for (rows, 0..) |row, row_index| {
+            errdefer std.debug.print("row {d}\n", .{row_index});
+            const first: Attribute = .{ .name = "$!first", .kind = row.kind, .box_target = true };
+            const second: Attribute = .{ .name = "$!second", .kind = row.kind, .box_target = true };
+            // The child class first, as a class HOW lists them: the parent's
+            // attribute gets slot 0.
+            const result = try childRun(composeInChild, .{ tc, @as([]const []const Attribute, &.{ &.{ first, second }, &.{inherited} }) });
+            try result.expectThrew(row.message);
+            try result.expectHas("state: no REPR data\n");
+        }
     }
 }
 
 test "a flattened attribute is refused as a delegate, whatever its type boxes" {
-    // OB71: the test was "the attribute's type boxes no primitive", which
-    // a flattened type that is no box passes too (a NativeCall type here).
-    // The delegated operations then used the attribute's bytes as an
-    // object pointer.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB71: the test was "the attribute's type boxes no primitive", which
+        // a flattened type that is no box passes too (a NativeCall type here).
+        // The delegated operations then used the attribute's bytes as an
+        // object pointer.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const positional_refusal = "While composing Composed: Positional delegate attribute must be a reference type";
-    const associative_refusal = "While composing Composed: Associative delegate attribute must be a reference type";
-    const Row = struct { attribute: Attribute, message: ?[]const u8 };
-    const rows = [_]Row{
-        .{ .attribute = .{ .name = "$!delegate", .kind = .native_call, .positional_delegate = true }, .message = positional_refusal },
-        .{ .attribute = .{ .name = "$!delegate", .kind = .native_call, .associative_delegate = true }, .message = associative_refusal },
-        // A flattened box was refused before, and a reference is taken.
-        .{ .attribute = .{ .name = "$!delegate", .kind = .int64, .positional_delegate = true }, .message = positional_refusal },
-        .{ .attribute = .{ .name = "$!delegate", .kind = .str, .associative_delegate = true }, .message = associative_refusal },
-        .{ .attribute = .{ .name = "$!delegate", .positional_delegate = true }, .message = null },
-        .{ .attribute = .{ .name = "$!delegate", .associative_delegate = true }, .message = null },
-    };
-    for (rows, 0..) |row, row_index| {
-        errdefer std.debug.print("row {d}\n", .{row_index});
-        const result = try childRun(composeInChild, .{ tc, @as([]const []const Attribute, &.{&.{row.attribute}}) });
-        if (row.message) |message| {
-            try result.expectThrew(message);
-            try result.expectHas("state: no REPR data\n");
-        } else {
-            try result.expectReturned();
-            try result.expectHas("state: 1 attributes, size 40\n");
+        const positional_refusal = "While composing Composed: Positional delegate attribute must be a reference type";
+        const associative_refusal = "While composing Composed: Associative delegate attribute must be a reference type";
+        const Row = struct { attribute: Attribute, message: ?[]const u8 };
+        const rows = [_]Row{
+            .{ .attribute = .{ .name = "$!delegate", .kind = .native_call, .positional_delegate = true }, .message = positional_refusal },
+            .{ .attribute = .{ .name = "$!delegate", .kind = .native_call, .associative_delegate = true }, .message = associative_refusal },
+            // A flattened box was refused before, and a reference is taken.
+            .{ .attribute = .{ .name = "$!delegate", .kind = .int64, .positional_delegate = true }, .message = positional_refusal },
+            .{ .attribute = .{ .name = "$!delegate", .kind = .str, .associative_delegate = true }, .message = associative_refusal },
+            .{ .attribute = .{ .name = "$!delegate", .positional_delegate = true }, .message = null },
+            .{ .attribute = .{ .name = "$!delegate", .associative_delegate = true }, .message = null },
+        };
+        for (rows, 0..) |row, row_index| {
+            errdefer std.debug.print("row {d}\n", .{row_index});
+            const result = try childRun(composeInChild, .{ tc, @as([]const []const Attribute, &.{&.{row.attribute}}) });
+            if (row.message) |message| {
+                try result.expectThrew(message);
+                try result.expectHas("state: no REPR data\n");
+            } else {
+                try result.expectReturned();
+                try result.expectHas("state: 1 attributes, size 40\n");
+            }
         }
     }
 }
@@ -357,19 +463,23 @@ fn sliceInChild(tc: *c.MVMThreadContext, with_delegate: bool) void {
 }
 
 test "a slice of an object with a positional delegate is refused" {
-    // OB22: the slice was handed on to the delegate with the op's `dest`,
-    // an object of the P6opaque type, which the array's slice then filled
-    // in as an array (a size read from the object's attribute bytes, and
-    // an allocation of that many).
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB22: the slice was handed on to the delegate with the op's `dest`,
+        // an object of the P6opaque type, which the array's slice then filled
+        // in as an array (a size read from the object's attribute bytes, and
+        // an allocation of that many).
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const delegating = try childRun(sliceInChild, .{ tc, true });
-    try delegating.expectHas("elems through the delegate: 4\n");
-    try delegating.expectThrew("This type (Sliced) does not support slice: its positional operations are delegated");
-    const plain = try childRun(sliceInChild, .{ tc, false });
-    try plain.expectThrew("This type (Sliced) does not support positional operations");
+        const delegating = try childRun(sliceInChild, .{ tc, true });
+        try delegating.expectHas("elems through the delegate: 4\n");
+        try delegating.expectThrew("This type (Sliced) does not support slice: its positional operations are delegated");
+        const plain = try childRun(sliceInChild, .{ tc, false });
+        try plain.expectThrew("This type (Sliced) does not support positional operations");
+    }
 }
 
 // ---- the offset of an attribute ----------------------------------------------------
@@ -404,95 +514,103 @@ fn attributeOffsetInChild(tc: *c.MVMThreadContext, question: OffsetQuestion, wit
     var offset: usize = 0;
     if (with_arg_type) {
         var arg_type: c.MVMCallsiteFlags = 0;
-        c.MVM_p6opaque_attr_offset_and_arg_type(tc, asked_type, key, name, &offset, &arg_type);
+        side_under_test.attr_offset_and_arg_type(tc, asked_type, key, name, &offset, &arg_type);
         childPrint("offset {d}, argument kind {d}\n", .{ offset, arg_type });
     } else {
-        offset = c.MVM_p6opaque_attr_offset(tc, asked_type, key, name);
+        offset = side_under_test.attr_offset(tc, asked_type, key, name);
         childPrint("offset {d}\n", .{offset});
     }
 }
 
 test "the offset of an attribute is refused for what has none" {
-    // OB62 and row 3 of the P6opaque table: `MVM_p6opaque_attr_offset`
-    // read the REPR data of any type as a composed P6opaque's (a NULL for
-    // a type not composed, another REPR's data for a type of another
-    // REPR) and indexed the offsets with the -1 of a name the class does
-    // not have. Its caller is the container spec `value_desc_cont`, with
-    // the type and the names that `setcontspec` was given. The sibling
-    // checked the name and not the type.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB62 and row 3 of the P6opaque table: `MVM_p6opaque_attr_offset`
+        // read the REPR data of any type as a composed P6opaque's (a NULL for
+        // a type not composed, another REPR's data for a type of another
+        // REPR) and indexed the offsets with the -1 of a name the class does
+        // not have. Its caller is the container spec `value_desc_cont`, with
+        // the type and the names that `setcontspec` was given. The sibling
+        // checked the name and not the type.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const not_composed = "P6opaque: must compose NotComposed before asking for the offset of an attribute";
-    const not_p6opaque = "P6opaque: cannot get the offset of an attribute of BOOTArray, a type of the representation VMArray";
-    const Row = struct { question: OffsetQuestion, with_arg_type: bool = false, attribute_kind: Kind = .int64, message: ?[]const u8, printed: []const u8 = "" };
-    const rows = [_]Row{
-        .{ .question = .known_name, .message = null, .printed = "offset 8\n" },
-        .{ .question = .missing_name, .message = "P6opaque: no such attribute '$!no_such' on type Key in a Holder when trying to get the offset of" },
-        .{ .question = .not_composed, .message = not_composed },
-        .{ .question = .not_p6opaque, .message = not_p6opaque },
-        // 2 is MVM_CALLSITE_ARG_INT.
-        .{ .question = .known_name, .with_arg_type = true, .message = null, .printed = "offset 8, argument kind 2\n" },
-        .{ .question = .missing_name, .with_arg_type = true, .message = "P6opaque: no such attribute '$!no_such' on type Key in a Holder when trying to get a value" },
-        .{ .question = .not_composed, .with_arg_type = true, .message = not_composed },
-        .{ .question = .not_p6opaque, .with_arg_type = true, .message = not_p6opaque },
-        // OB31: a dispatcher reads a tracked attribute as 64 bits, so the
-        // sibling (dispatcher-track-attr's only helper) refuses a narrower
-        // native; the offset alone is given as before. A 64-bit num (4 is
-        // MVM_CALLSITE_ARG_NUM) and a reference (1, MVM_CALLSITE_ARG_OBJ)
-        // are given their kind.
-        .{ .question = .known_name, .attribute_kind = .int8, .message = null, .printed = "offset 8\n" },
-        .{ .question = .known_name, .with_arg_type = true, .attribute_kind = .int8, .message = "Cannot use dispatcher-track-attr on a native attribute narrower than 64 bits (attribute $!value is 8 bits)" },
-        .{ .question = .known_name, .with_arg_type = true, .attribute_kind = .num64, .message = null, .printed = "offset 8, argument kind 4\n" },
-        .{ .question = .known_name, .with_arg_type = true, .attribute_kind = .object, .message = null, .printed = "offset 8, argument kind 1\n" },
-    };
-    for (rows, 0..) |row, row_index| {
-        errdefer std.debug.print("row {d}\n", .{row_index});
-        const result = try childRun(attributeOffsetInChild, .{ tc, row.question, row.with_arg_type, row.attribute_kind });
-        if (row.message) |message| try result.expectThrew(message) else try result.expectReturned();
-        try result.expectHas(row.printed);
+        const not_composed = "P6opaque: must compose NotComposed before asking for the offset of an attribute";
+        const not_p6opaque = "P6opaque: cannot get the offset of an attribute of BOOTArray, a type of the representation VMArray";
+        const Row = struct { question: OffsetQuestion, with_arg_type: bool = false, attribute_kind: Kind = .int64, message: ?[]const u8, printed: []const u8 = "" };
+        const rows = [_]Row{
+            .{ .question = .known_name, .message = null, .printed = "offset 8\n" },
+            .{ .question = .missing_name, .message = "P6opaque: no such attribute '$!no_such' on type Key in a Holder when trying to get the offset of" },
+            .{ .question = .not_composed, .message = not_composed },
+            .{ .question = .not_p6opaque, .message = not_p6opaque },
+            // 2 is MVM_CALLSITE_ARG_INT.
+            .{ .question = .known_name, .with_arg_type = true, .message = null, .printed = "offset 8, argument kind 2\n" },
+            .{ .question = .missing_name, .with_arg_type = true, .message = "P6opaque: no such attribute '$!no_such' on type Key in a Holder when trying to get a value" },
+            .{ .question = .not_composed, .with_arg_type = true, .message = not_composed },
+            .{ .question = .not_p6opaque, .with_arg_type = true, .message = not_p6opaque },
+            // OB31: a dispatcher reads a tracked attribute as 64 bits, so the
+            // sibling (dispatcher-track-attr's only helper) refuses a narrower
+            // native; the offset alone is given as before. A 64-bit num (4 is
+            // MVM_CALLSITE_ARG_NUM) and a reference (1, MVM_CALLSITE_ARG_OBJ)
+            // are given their kind.
+            .{ .question = .known_name, .attribute_kind = .int8, .message = null, .printed = "offset 8\n" },
+            .{ .question = .known_name, .with_arg_type = true, .attribute_kind = .int8, .message = "Cannot use dispatcher-track-attr on a native attribute narrower than 64 bits (attribute $!value is 8 bits)" },
+            .{ .question = .known_name, .with_arg_type = true, .attribute_kind = .num64, .message = null, .printed = "offset 8, argument kind 4\n" },
+            .{ .question = .known_name, .with_arg_type = true, .attribute_kind = .object, .message = null, .printed = "offset 8, argument kind 1\n" },
+        };
+        for (rows, 0..) |row, row_index| {
+            errdefer std.debug.print("row {d}\n", .{row_index});
+            const result = try childRun(attributeOffsetInChild, .{ tc, row.question, row.with_arg_type, row.attribute_kind });
+            if (row.message) |message| try result.expectThrew(message) else try result.expectReturned();
+            try result.expectHas(row.printed);
+        }
     }
 }
 
 // ---- whether a box keeps every value ------------------------------------------------
 
 test "box_keeps_value: a big integer or a 64-bit native box target keeps every value" {
-    // OB29: the specialiser turned a box/unbox pair into a set whatever the
-    // box type kept; it now asks MVM_p6opaque_box_keeps_value for a
-    // P6opaque box type, which answers from the box target of the kind.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
-    const types = Types.make(tc);
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB29: the specialiser turned a box/unbox pair into a set whatever the
+        // box type kept; it now asks MVM_p6opaque_box_keeps_value for a
+        // P6opaque box type, which answers from the box target of the kind.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+        c.MVM_gc_allocate_gen2_default_set(tc);
+        defer c.MVM_gc_allocate_gen2_default_clear(tc);
+        const types = Types.make(tc);
 
-    const Row = struct { target: ?Kind, int: bool, uint: bool, num: bool };
-    const rows = [_]Row{
-        .{ .target = .bigint, .int = true, .uint = true, .num = false },
-        .{ .target = .int64, .int = true, .uint = true, .num = false },
-        .{ .target = .int8, .int = false, .uint = false, .num = false },
-        .{ .target = .num64, .int = false, .uint = false, .num = true },
-        .{ .target = .str, .int = false, .uint = false, .num = false },
-        // No box target at all.
-        .{ .target = null, .int = false, .uint = false, .num = false },
-    };
-    for (rows, 0..) |row, row_index| {
-        errdefer std.debug.print("row {d}\n", .{row_index});
-        const key = newOpaqueType(tc, "Key");
-        const boxer = newOpaqueType(tc, "Boxer");
-        const attributes: []const Attribute = if (row.target) |kind|
-            &.{.{ .name = "$!value", .kind = kind, .box_target = true }}
-        else
-            &.{.{ .name = "$!value" }};
-        c.MVM_repr_compose(tc, boxer, composeProtocol(tc, &types, &.{.{ .key = key, .attributes = attributes }}));
-        try expectEqual(@as(c.MVMint32, @intFromBool(row.int)), c.MVM_p6opaque_box_keeps_value(tc, boxer.st, c.MVM_reg_int64));
-        try expectEqual(@as(c.MVMint32, @intFromBool(row.uint)), c.MVM_p6opaque_box_keeps_value(tc, boxer.st, c.MVM_reg_uint64));
-        try expectEqual(@as(c.MVMint32, @intFromBool(row.num)), c.MVM_p6opaque_box_keeps_value(tc, boxer.st, c.MVM_reg_num64));
+        const Row = struct { target: ?Kind, int: bool, uint: bool, num: bool };
+        const rows = [_]Row{
+            .{ .target = .bigint, .int = true, .uint = true, .num = false },
+            .{ .target = .int64, .int = true, .uint = true, .num = false },
+            .{ .target = .int8, .int = false, .uint = false, .num = false },
+            .{ .target = .num64, .int = false, .uint = false, .num = true },
+            .{ .target = .str, .int = false, .uint = false, .num = false },
+            // No box target at all.
+            .{ .target = null, .int = false, .uint = false, .num = false },
+        };
+        for (rows, 0..) |row, row_index| {
+            errdefer std.debug.print("row {d}\n", .{row_index});
+            const key = newOpaqueType(tc, "Key");
+            const boxer = newOpaqueType(tc, "Boxer");
+            const attributes: []const Attribute = if (row.target) |kind|
+                &.{.{ .name = "$!value", .kind = kind, .box_target = true }}
+            else
+                &.{.{ .name = "$!value" }};
+            c.MVM_repr_compose(tc, boxer, composeProtocol(tc, &types, &.{.{ .key = key, .attributes = attributes }}));
+            try expectEqual(@as(c.MVMint32, @intFromBool(row.int)), side_under_test.box_keeps_value(tc, boxer.st, c.MVM_reg_int64));
+            try expectEqual(@as(c.MVMint32, @intFromBool(row.uint)), side_under_test.box_keeps_value(tc, boxer.st, c.MVM_reg_uint64));
+            try expectEqual(@as(c.MVMint32, @intFromBool(row.num)), side_under_test.box_keeps_value(tc, boxer.st, c.MVM_reg_num64));
+        }
+        // A type that is not composed has no REPR data: no.
+        try expectEqual(@as(c.MVMint32, 0), side_under_test.box_keeps_value(tc, newOpaqueType(tc, "NotComposed").st, c.MVM_reg_int64));
     }
-    // A type that is not composed has no REPR data: no.
-    try expectEqual(@as(c.MVMint32, 0), c.MVM_p6opaque_box_keeps_value(tc, newOpaqueType(tc, "NotComposed").st, c.MVM_reg_int64));
 }
 
 // ---- attrinited ---------------------------------------------------------------------
@@ -508,61 +626,65 @@ fn attributeInitializedOfUncomposedInChild(tc: *c.MVMThreadContext) void {
 }
 
 test "is_attribute_initialized: 1 for a flattened attribute, the pointer for a reference and a native string" {
-    // Row 7 of the P6opaque table: the answer for every attribute was
-    // "the eight bytes at its offset are not zero". For an integer or a
-    // number that is "its value is not 0", for an attribute narrower than
-    // a pointer it takes in the bytes of the attributes after it, and for
-    // the last narrow attribute of a body it reads past the body.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // Row 7 of the P6opaque table: the answer for every attribute was
+        // "the eight bytes at its offset are not zero". For an integer or a
+        // number that is "its value is not 0", for an attribute narrower than
+        // a pointer it takes in the bytes of the attributes after it, and for
+        // the last narrow attribute of a body it reads past the body.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+        c.MVM_gc_allocate_gen2_default_set(tc);
+        defer c.MVM_gc_allocate_gen2_default_clear(tc);
 
-    const types = Types.make(tc);
-    const key = newOpaqueType(tc, "Key");
-    const holder = newOpaqueType(tc, "Holder");
-    c.MVM_repr_compose(tc, holder, composeProtocol(tc, &types, &.{.{ .key = key, .attributes = &.{
-        .{ .name = "$!object" },
-        .{ .name = "$!int", .kind = .int64 },
-        .{ .name = "$!num", .kind = .num64 },
-        .{ .name = "$!narrow", .kind = .int8 },
-        .{ .name = "$!narrow_too", .kind = .int8 },
-        .{ .name = "$!str", .kind = .str },
-        .{ .name = "$!last_narrow", .kind = .int8 },
-    } }}));
-    const st: *c.MVMSTable = holder.st;
-    const attr_funcs = &st.REPR.*.attr_funcs;
-    const object: *Object = c.MVM_repr_alloc_init(tc, holder);
-    const Asked = struct { name: [*:0]const u8, fresh: i64, bound: i64 };
-    const asked = [_]Asked{
-        .{ .name = "$!object", .fresh = 0, .bound = 1 },
-        .{ .name = "$!int", .fresh = 1, .bound = 1 },
-        .{ .name = "$!num", .fresh = 1, .bound = 1 },
-        .{ .name = "$!narrow", .fresh = 1, .bound = 1 },
-        .{ .name = "$!narrow_too", .fresh = 1, .bound = 1 },
-        .{ .name = "$!str", .fresh = 0, .bound = 1 },
-        .{ .name = "$!last_narrow", .fresh = 1, .bound = 1 },
-    };
-    for (asked) |attribute| {
-        errdefer std.debug.print("{s}, fresh\n", .{attribute.name});
-        try expectEqual(attribute.fresh, attr_funcs.is_attribute_initialized.?(tc, st, bodyOf(object), key, vmString(tc, attribute.name), c.MVM_NO_HINT));
-    }
-    // Bound: the reference and the string to something, the integers and
-    // the number to zero.
-    attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), key, vmString(tc, "$!object"), c.MVM_NO_HINT, .{ .o = holder }, c.MVM_reg_obj);
-    attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), key, vmString(tc, "$!str"), c.MVM_NO_HINT, .{ .s = vmString(tc, "text") }, c.MVM_reg_str);
-    for ([_][*:0]const u8{ "$!int", "$!narrow", "$!narrow_too", "$!last_narrow" }) |name|
-        attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), key, vmString(tc, name), c.MVM_NO_HINT, .{ .i64 = 0 }, c.MVM_reg_int64);
-    attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), key, vmString(tc, "$!num"), c.MVM_NO_HINT, .{ .n64 = 0.0 }, c.MVM_reg_num64);
-    for (asked) |attribute| {
-        errdefer std.debug.print("{s}, bound\n", .{attribute.name});
-        try expectEqual(attribute.bound, attr_funcs.is_attribute_initialized.?(tc, st, bodyOf(object), key, vmString(tc, attribute.name), c.MVM_NO_HINT));
-    }
+        const types = Types.make(tc);
+        const key = newOpaqueType(tc, "Key");
+        const holder = newOpaqueType(tc, "Holder");
+        c.MVM_repr_compose(tc, holder, composeProtocol(tc, &types, &.{.{ .key = key, .attributes = &.{
+            .{ .name = "$!object" },
+            .{ .name = "$!int", .kind = .int64 },
+            .{ .name = "$!num", .kind = .num64 },
+            .{ .name = "$!narrow", .kind = .int8 },
+            .{ .name = "$!narrow_too", .kind = .int8 },
+            .{ .name = "$!str", .kind = .str },
+            .{ .name = "$!last_narrow", .kind = .int8 },
+        } }}));
+        const st: *c.MVMSTable = holder.st;
+        const attr_funcs = &st.REPR.*.attr_funcs;
+        const object: *Object = c.MVM_repr_alloc_init(tc, holder);
+        const Asked = struct { name: [*:0]const u8, fresh: i64, bound: i64 };
+        const asked = [_]Asked{
+            .{ .name = "$!object", .fresh = 0, .bound = 1 },
+            .{ .name = "$!int", .fresh = 1, .bound = 1 },
+            .{ .name = "$!num", .fresh = 1, .bound = 1 },
+            .{ .name = "$!narrow", .fresh = 1, .bound = 1 },
+            .{ .name = "$!narrow_too", .fresh = 1, .bound = 1 },
+            .{ .name = "$!str", .fresh = 0, .bound = 1 },
+            .{ .name = "$!last_narrow", .fresh = 1, .bound = 1 },
+        };
+        for (asked) |attribute| {
+            errdefer std.debug.print("{s}, fresh\n", .{attribute.name});
+            try expectEqual(attribute.fresh, attr_funcs.is_attribute_initialized.?(tc, st, bodyOf(object), key, vmString(tc, attribute.name), c.MVM_NO_HINT));
+        }
+        // Bound: the reference and the string to something, the integers and
+        // the number to zero.
+        attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), key, vmString(tc, "$!object"), c.MVM_NO_HINT, .{ .o = holder }, c.MVM_reg_obj);
+        attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), key, vmString(tc, "$!str"), c.MVM_NO_HINT, .{ .s = vmString(tc, "text") }, c.MVM_reg_str);
+        for ([_][*:0]const u8{ "$!int", "$!narrow", "$!narrow_too", "$!last_narrow" }) |name|
+            attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), key, vmString(tc, name), c.MVM_NO_HINT, .{ .i64 = 0 }, c.MVM_reg_int64);
+        attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), key, vmString(tc, "$!num"), c.MVM_NO_HINT, .{ .n64 = 0.0 }, c.MVM_reg_num64);
+        for (asked) |attribute| {
+            errdefer std.debug.print("{s}, bound\n", .{attribute.name});
+            try expectEqual(attribute.bound, attr_funcs.is_attribute_initialized.?(tc, st, bodyOf(object), key, vmString(tc, attribute.name), c.MVM_NO_HINT));
+        }
 
-    // The refusal for a type that is not composed named another function.
-    const uncomposed = try childRun(attributeInitializedOfUncomposedInChild, .{tc});
-    try uncomposed.expectThrew("P6opaque: must compose NotComposed before using is_attribute_initialized");
+        // The refusal for a type that is not composed named another function.
+        const uncomposed = try childRun(attributeInitializedOfUncomposedInChild, .{tc});
+        try uncomposed.expectThrew("P6opaque: must compose NotComposed before using is_attribute_initialized");
+    }
 }
 
 // ---- compose: checks first, then allocates -----------------------------------------
@@ -592,75 +714,79 @@ fn composeEveryKind(tc: *c.MVMThreadContext, types: *const Types) EveryKind {
 }
 
 test "compose fills the REPR data of a child class with every kind of attribute" {
-    // What compose leaves for a type of two classes, table by table. It
-    // holds before and after compose was made to check the whole protocol
-    // before it allocates (rows 4 and 5 of the P6opaque table), and is
-    // here to hold that rewrite to what the function did.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // What compose leaves for a type of two classes, table by table. It
+        // holds before and after compose was made to check the whole protocol
+        // before it allocates (rows 4 and 5 of the P6opaque table), and is
+        // here to hold that rewrite to what the function did.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+        c.MVM_gc_allocate_gen2_default_set(tc);
+        defer c.MVM_gc_allocate_gen2_default_clear(tc);
 
-    const types = Types.make(tc);
-    const every_kind = composeEveryKind(tc, &types);
-    const parent_key = every_kind.parent_key;
-    const child_key = every_kind.child_key;
-    const composed_type = every_kind.composed_type;
-    const st: *c.MVMSTable = composed_type.st;
-    const repr_data = reprDataOf(st).?;
+        const types = Types.make(tc);
+        const every_kind = composeEveryKind(tc, &types);
+        const parent_key = every_kind.parent_key;
+        const child_key = every_kind.child_key;
+        const composed_type = every_kind.composed_type;
+        const st: *c.MVMSTable = composed_type.st;
+        const repr_data = reprDataOf(st).?;
 
-    try expectEqual(@as(u16, 7), repr_data.num_attributes);
-    try expectEqual(@as(u16, 1), repr_data.mi);
-    // The body starts with the pointer to a replaced body; then the
-    // parent's list, str, int and num, then the child's big integer, its
-    // byte and its hash.
-    try std.testing.expectEqualSlices(u16, &.{ 8, 16, 24, 32, 40, 48, 56 }, repr_data.attribute_offsets[0..7]);
-    try expectEqual(@as(u32, @sizeOf(c.MVMObject) + 64), st.size);
-    const expected_flattened = [_]?*c.MVMSTable{ null, types.str.st, types.int64.st, types.num64.st, types.bigint.st, types.int8.st, null };
-    for (expected_flattened, 0..) |expected_st, slot| try expectEqual(@intFromPtr(expected_st), @intFromPtr(repr_data.flattened_stables[slot]));
-    try expectEqual(@as(u16, 2), repr_data.gc_obj_mark_offsets_count);
-    try std.testing.expectEqualSlices(u16, &.{ 8, 56 }, repr_data.gc_obj_mark_offsets[0..2]);
-    try expect(repr_data.auto_viv_values[0] != null);
-    for (1..7) |slot| try expect(repr_data.auto_viv_values[slot] == null);
+        try expectEqual(@as(u16, 7), repr_data.num_attributes);
+        try expectEqual(@as(u16, 1), repr_data.mi);
+        // The body starts with the pointer to a replaced body; then the
+        // parent's list, str, int and num, then the child's big integer, its
+        // byte and its hash.
+        try std.testing.expectEqualSlices(u16, &.{ 8, 16, 24, 32, 40, 48, 56 }, repr_data.attribute_offsets[0..7]);
+        try expectEqual(@as(u32, @sizeOf(c.MVMObject) + 64), st.size);
+        const expected_flattened = [_]?*c.MVMSTable{ null, types.str.st, types.int64.st, types.num64.st, types.bigint.st, types.int8.st, null };
+        for (expected_flattened, 0..) |expected_st, slot| try expectEqual(@intFromPtr(expected_st), @intFromPtr(repr_data.flattened_stables[slot]));
+        try expectEqual(@as(u16, 2), repr_data.gc_obj_mark_offsets_count);
+        try std.testing.expectEqualSlices(u16, &.{ 8, 56 }, repr_data.gc_obj_mark_offsets[0..2]);
+        try expect(repr_data.auto_viv_values[0] != null);
+        for (1..7) |slot| try expect(repr_data.auto_viv_values[slot] == null);
 
-    // The big integer is the integer box: a type has one.
-    try expectEqual(@as(i16, 4), repr_data.unbox_int_slot);
-    try expectEqual(@as(i16, -1), repr_data.unbox_uint_slot);
-    try expectEqual(@as(i16, 3), repr_data.unbox_num_slot);
-    try expectEqual(@as(i16, 1), repr_data.unbox_str_slot);
-    try expectEqual(@as(i16, 0), repr_data.pos_del_slot);
-    try expectEqual(@as(i16, 6), repr_data.ass_del_slot);
-    // By REPR: the three box targets and no other entry.
-    for (0..c.MVM_REPR_MAX_COUNT) |repr_id| {
-        const expected_slot: u16 = switch (repr_id) {
-            c.MVM_REPR_ID_P6str => 1,
-            c.MVM_REPR_ID_P6num => 3,
-            c.MVM_REPR_ID_P6bigint => 4,
-            else => 0xffff,
-        };
-        try expectEqual(expected_slot, repr_data.unbox_slots[repr_id]);
+        // The big integer is the integer box: a type has one.
+        try expectEqual(@as(i16, 4), repr_data.unbox_int_slot);
+        try expectEqual(@as(i16, -1), repr_data.unbox_uint_slot);
+        try expectEqual(@as(i16, 3), repr_data.unbox_num_slot);
+        try expectEqual(@as(i16, 1), repr_data.unbox_str_slot);
+        try expectEqual(@as(i16, 0), repr_data.pos_del_slot);
+        try expectEqual(@as(i16, 6), repr_data.ass_del_slot);
+        // By REPR: the three box targets and no other entry.
+        for (0..c.MVM_REPR_MAX_COUNT) |repr_id| {
+            const expected_slot: u16 = switch (repr_id) {
+                c.MVM_REPR_ID_P6str => 1,
+                c.MVM_REPR_ID_P6num => 3,
+                c.MVM_REPR_ID_P6bigint => 4,
+                else => 0xffff,
+            };
+            try expectEqual(expected_slot, repr_data.unbox_slots[repr_id]);
+        }
+
+        // The name map: the parent's entry, the child's, and the end mark.
+        const name_map = repr_data.name_to_index_mapping;
+        try expectEqual(@intFromPtr(parent_key), @intFromPtr(name_map[0].class_key));
+        try expectEqual(@as(u32, 4), name_map[0].num_attrs);
+        try std.testing.expectEqualSlices(u16, &.{ 0, 1, 2, 3 }, name_map[0].slots[0..4]);
+        try expectEqual(@intFromPtr(child_key), @intFromPtr(name_map[1].class_key));
+        try expectEqual(@as(u32, 3), name_map[1].num_attrs);
+        try std.testing.expectEqualSlices(u16, &.{ 4, 5, 6 }, name_map[1].slots[0..3]);
+        try expect(name_map[2].class_key == null);
+        try expect(c.MVM_string_equal(tc, name_map[0].names[1], vmString(tc, "$!text")) != 0);
+        try expect(c.MVM_string_equal(tc, name_map[1].names[0], vmString(tc, "$!big")) != 0);
+
+        // The slots another REPR initializes, marks and cleans, each list
+        // ended by -1: the big integer is initialized and cleaned, the string
+        // marked.
+        try std.testing.expectEqualSlices(i16, &.{ 4, -1 }, repr_data.initialize_slots[0..2]);
+        try std.testing.expectEqualSlices(i16, &.{ 1, -1 }, repr_data.gc_mark_slots[0..2]);
+        try std.testing.expectEqualSlices(i16, &.{ 4, -1 }, repr_data.gc_cleanup_slots[0..2]);
+        try expectEqual(@as(u16, c.MVM_STORAGE_SPEC_CAN_BOX_INT | c.MVM_STORAGE_SPEC_CAN_BOX_NUM | c.MVM_STORAGE_SPEC_CAN_BOX_STR), repr_data.storage_spec.can_box);
     }
-
-    // The name map: the parent's entry, the child's, and the end mark.
-    const name_map = repr_data.name_to_index_mapping;
-    try expectEqual(@intFromPtr(parent_key), @intFromPtr(name_map[0].class_key));
-    try expectEqual(@as(u32, 4), name_map[0].num_attrs);
-    try std.testing.expectEqualSlices(u16, &.{ 0, 1, 2, 3 }, name_map[0].slots[0..4]);
-    try expectEqual(@intFromPtr(child_key), @intFromPtr(name_map[1].class_key));
-    try expectEqual(@as(u32, 3), name_map[1].num_attrs);
-    try std.testing.expectEqualSlices(u16, &.{ 4, 5, 6 }, name_map[1].slots[0..3]);
-    try expect(name_map[2].class_key == null);
-    try expect(c.MVM_string_equal(tc, name_map[0].names[1], vmString(tc, "$!text")) != 0);
-    try expect(c.MVM_string_equal(tc, name_map[1].names[0], vmString(tc, "$!big")) != 0);
-
-    // The slots another REPR initializes, marks and cleans, each list
-    // ended by -1: the big integer is initialized and cleaned, the string
-    // marked.
-    try std.testing.expectEqualSlices(i16, &.{ 4, -1 }, repr_data.initialize_slots[0..2]);
-    try std.testing.expectEqualSlices(i16, &.{ 1, -1 }, repr_data.gc_mark_slots[0..2]);
-    try std.testing.expectEqualSlices(i16, &.{ 4, -1 }, repr_data.gc_cleanup_slots[0..2]);
-    try expectEqual(@as(u16, c.MVM_STORAGE_SPEC_CAN_BOX_INT | c.MVM_STORAGE_SPEC_CAN_BOX_NUM | c.MVM_STORAGE_SPEC_CAN_BOX_STR), repr_data.storage_spec.can_box);
 }
 
 /// What stands where the name of an attribute should be.
@@ -716,38 +842,47 @@ fn reportTypeAndLiveBytes() void {
 }
 
 test "a compose that something it calls makes throw leaves no block behind" {
-    // Row 5 of the P6opaque table: compose allocated the REPR data and its
-    // tables and then read the protocol, and freed them only where it
-    // threw itself. A throw of a function it calls (here the read of a
-    // name that is no string, in the last of 8,000 attributes) left them
-    // allocated and referenced by nothing: about 290 KiB for this class.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // Row 5 of the P6opaque table: compose allocated the REPR data and its
+        // tables and then read the protocol, and freed them only where it
+        // threw itself. A throw of a function it calls (here the read of a
+        // name that is no string, in the last of 8,000 attributes) left them
+        // allocated and referenced by nothing: about 290 KiB for this class.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const result = try childRun(composeWithFaultyLastNameInChild, .{ tc, 8000, .list });
-    try result.expectThrew("This representation (VMArray) cannot unbox to a native string (for type BOOTArray)");
-    try result.expectHas("state: no REPR data\n");
+        const result = try childRun(composeWithFaultyLastNameInChild, .{ tc, 8000, .list });
+        try result.expectThrew("This representation (VMArray) cannot unbox to a native string (for type BOOTArray)");
+        try result.expectHas("state: no REPR data\n");
+        if (liveAllocatedBytes() != null) try result.expectHas("blocks left: about 0 KiB");
+    }
+    // Without the heap's walk the blocks were not measured, on either side.
     if (liveAllocatedBytes() == null) return error.SkipZigTest;
-    try result.expectHas("blocks left: about 0 KiB");
 }
 
 test "compose refuses a name that holds no string" {
-    // A box of a null string and a type object of the VM's string type are
-    // not null objects, and compose stored the one's null and the other
-    // itself as the attribute's name: the type composed, and every lookup
-    // of an attribute of that class, by any name, threw in the comparison
-    // with that entry.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // A box of a null string and a type object of the VM's string type are
+        // not null objects, and compose stored the one's null and the other
+        // itself as the attribute's name: the type composed, and every lookup
+        // of an attribute of that class, by any name, threw in the comparison
+        // with that entry.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    for ([_]FaultyName{ .box_of_no_string, .string_type_object }) |faulty_name| {
-        errdefer std.debug.print("name: {s}\n", .{@tagName(faulty_name)});
-        const result = try childRun(composeWithFaultyLastNameInChild, .{ tc, 3, faulty_name });
-        try result.expectThrew("P6opaque: Composed missing attribute name for attribute 2");
-        try result.expectHas("state: no REPR data\n");
-        if (liveAllocatedBytes() != null) try result.expectHas("blocks left: about 0 KiB");
+        for ([_]FaultyName{ .box_of_no_string, .string_type_object }) |faulty_name| {
+            errdefer std.debug.print("name: {s}\n", .{@tagName(faulty_name)});
+            const result = try childRun(composeWithFaultyLastNameInChild, .{ tc, 3, faulty_name });
+            try result.expectThrew("P6opaque: Composed missing attribute name for attribute 2");
+            try result.expectHas("state: no REPR data\n");
+            if (liveAllocatedBytes() != null) try result.expectHas("blocks left: about 0 KiB");
+        }
     }
 }
 
@@ -939,21 +1074,25 @@ fn writeRow(tc: *c.MVMThreadContext, row_writer: *RowWriter, row: ReprDataRow) v
 /// That `read` is the REPR data `composed` is, table by table, for a row
 /// that `serialize_repr_data` wrote of `composed`. The references are the
 /// same objects, but for an auto-vivification value, which a row holds a
-/// copy of.
+/// copy of. A table that one of the two does not have is not read: compose
+/// leaves the four tables of the attributes and a class's names and slots
+/// NULL when there are none, and the reader the auto-vivification values
+/// when the row has none (the NULL table in the header of
+/// reprs/P6opaque.zig).
 fn expectSameReprData(tc: *c.MVMThreadContext, composed: *const ReprData, read: *const ReprData) !void {
     const attribute_count: usize = composed.num_attributes;
     try expectEqual(composed.num_attributes, read.num_attributes);
     try expectEqual(composed.mi, read.mi);
-    try std.testing.expectEqualSlices(u16, composed.attribute_offsets[0..attribute_count], read.attribute_offsets[0..attribute_count]);
     for (0..attribute_count) |slot| {
+        try expectEqual(composed.attribute_offsets[slot], read.attribute_offsets[slot]);
         try expectEqual(@intFromPtr(composed.flattened_stables[slot]), @intFromPtr(read.flattened_stables[slot]));
         const composed_value: ?*Object = composed.auto_viv_values[slot];
-        const read_value: ?*Object = read.auto_viv_values[slot];
+        const read_value: ?*Object = if (read.auto_viv_values != null) read.auto_viv_values[slot] else null;
         try expectEqual(composed_value == null, read_value == null);
         if (read_value) |value| try expectEqual(@intFromPtr(composed_value.?.st), @intFromPtr(value.st));
     }
     try expectEqual(composed.gc_obj_mark_offsets_count, read.gc_obj_mark_offsets_count);
-    try std.testing.expectEqualSlices(u16, composed.gc_obj_mark_offsets[0..composed.gc_obj_mark_offsets_count], read.gc_obj_mark_offsets[0..read.gc_obj_mark_offsets_count]);
+    for (0..composed.gc_obj_mark_offsets_count) |mark_index| try expectEqual(composed.gc_obj_mark_offsets[mark_index], read.gc_obj_mark_offsets[mark_index]);
     try expectEqual(composed.unbox_int_slot, read.unbox_int_slot);
     try expectEqual(composed.unbox_uint_slot, read.unbox_uint_slot);
     try expectEqual(composed.unbox_num_slot, read.unbox_num_slot);
@@ -972,8 +1111,10 @@ fn expectSameReprData(tc: *c.MVMThreadContext, composed: *const ReprData, read: 
         const read_entry = &read.name_to_index_mapping[class_index];
         try expectEqual(@intFromPtr(composed_entry.class_key), @intFromPtr(read_entry.class_key));
         try expectEqual(composed_entry.num_attrs, read_entry.num_attrs);
-        try std.testing.expectEqualSlices(u16, composed_entry.slots[0..composed_entry.num_attrs], read_entry.slots[0..read_entry.num_attrs]);
-        for (0..composed_entry.num_attrs) |name_index| try expect(c.MVM_string_equal(tc, composed_entry.names[name_index], read_entry.names[name_index]) != 0);
+        for (0..composed_entry.num_attrs) |name_index| {
+            try expectEqual(composed_entry.slots[name_index], read_entry.slots[name_index]);
+            try expect(c.MVM_string_equal(tc, composed_entry.names[name_index], read_entry.names[name_index]) != 0);
+        }
     }
     try expect(read.name_to_index_mapping[class_index].class_key == null);
     inline for (.{ "initialize_slots", "gc_mark_slots", "gc_cleanup_slots" }) |list_name| {
@@ -988,45 +1129,49 @@ fn expectSameReprData(tc: *c.MVMThreadContext, composed: *const ReprData, read: 
 }
 
 test "a row of REPR data is read into what compose made" {
-    // The reader reads a row twice, once to check it with nothing
-    // allocated and once into the REPR data (rows 4 and 5 of the P6opaque
-    // table). This holds what it makes to what the type was composed as,
-    // table by table, and that it leaves the read position at the row's
-    // end and no temporary root behind (the second pass roots the
-    // auto-vivification values it reads until the last read).
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // The reader reads a row twice, once to check it with nothing
+        // allocated and once into the REPR data (rows 4 and 5 of the P6opaque
+        // table). This holds what it makes to what the type was composed as,
+        // table by table, and that it leaves the read position at the row's
+        // end and no temporary root behind (the second pass roots the
+        // auto-vivification values it reads until the last read).
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+        c.MVM_gc_allocate_gen2_default_set(tc);
+        defer c.MVM_gc_allocate_gen2_default_clear(tc);
 
-    const types = Types.make(tc);
-    const composed_st: *c.MVMSTable = composeEveryKind(tc, &types).composed_type.st;
-    var row_writer: RowWriter = undefined;
-    row_writer.init(tc);
-    defer row_writer.deinit();
-    row_writer.noteNamesOf(tc, reprDataOf(composed_st).?);
-    opaqueOps(tc).serialize_repr_data.?(tc, composed_st, &row_writer.grow.writer);
+        const types = Types.make(tc);
+        const composed_st: *c.MVMSTable = composeEveryKind(tc, &types).composed_type.st;
+        var row_writer: RowWriter = undefined;
+        row_writer.init(tc);
+        defer row_writer.deinit();
+        row_writer.noteNamesOf(tc, reprDataOf(composed_st).?);
+        opaqueOps(tc).serialize_repr_data.?(tc, composed_st, &row_writer.grow.writer);
 
-    var read_st = unreadStable(tc, composed_st.size);
-    var row_reader: RowReader = undefined;
-    row_reader.init(&row_writer, row_writer.written());
-    defer c.MVM_free(row_reader.reader);
-    const temp_roots_before = tc.num_temproots;
-    opaqueOps(tc).deserialize_repr_data.?(tc, &read_st, row_reader.reader);
-    defer opaqueOps(tc).gc_free_repr_data.?(tc, &read_st);
-    try expectEqual(temp_roots_before, tc.num_temproots);
-    try expectEqual(row_writer.written().len, @as(usize, @intCast(row_reader.read_offset)));
-    try expectSameReprData(tc, reprDataOf(composed_st).?, reprDataOf(&read_st).?);
+        var read_st = unreadStable(tc, composed_st.size);
+        var row_reader: RowReader = undefined;
+        row_reader.init(&row_writer, row_writer.written());
+        defer c.MVM_free(row_reader.reader);
+        const temp_roots_before = tc.num_temproots;
+        opaqueOps(tc).deserialize_repr_data.?(tc, &read_st, row_reader.reader);
+        defer opaqueOps(tc).gc_free_repr_data.?(tc, &read_st);
+        try expectEqual(temp_roots_before, tc.num_temproots);
+        try expectEqual(row_writer.written().len, @as(usize, @intCast(row_reader.read_offset)));
+        try expectSameReprData(tc, reprDataOf(composed_st).?, reprDataOf(&read_st).?);
 
-    // Written again, what was read is the row it was read from. It was
-    // not: the stored "REPR 0 unboxes from slot 0" was written as a pair
-    // (0,0) before the pairs of the box targets.
-    const first_row = try std.testing.allocator.dupe(u8, row_writer.written());
-    defer std.testing.allocator.free(first_row);
-    row_writer.grow.write_offset = 0;
-    opaqueOps(tc).serialize_repr_data.?(tc, &read_st, &row_writer.grow.writer);
-    try std.testing.expectEqualSlices(u8, first_row, row_writer.written());
+        // Written again, what was read is the row it was read from. It was
+        // not: the stored "REPR 0 unboxes from slot 0" was written as a pair
+        // (0,0) before the pairs of the box targets.
+        const first_row = try std.testing.allocator.dupe(u8, row_writer.written());
+        defer std.testing.allocator.free(first_row);
+        row_writer.grow.write_offset = 0;
+        opaqueOps(tc).serialize_repr_data.?(tc, &read_st, &row_writer.grow.writer);
+        try std.testing.expectEqualSlices(u8, first_row, row_writer.written());
+    }
 }
 
 /// The STable a child reads a row into.
@@ -1063,20 +1208,25 @@ fn readRowCutShortInChild(tc: *c.MVMThreadContext, attribute_count: usize) void 
 }
 
 test "a row that ends before its last number leaves no block behind" {
-    // Row 4 of the P6opaque table and OB55's item: the reader allocated
-    // the REPR data and its tables as it went, and a read that threw
-    // (here the last one, past the row's end) left all of them allocated
-    // and referenced by nothing: about 200 KiB for a row of 8,000
-    // attributes.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // Row 4 of the P6opaque table and OB55's item: the reader allocated
+        // the REPR data and its tables as it went, and a read that threw
+        // (here the last one, past the row's end) left all of them allocated
+        // and referenced by nothing: about 200 KiB for a row of 8,000
+        // attributes.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const result = try childRun(readRowCutShortInChild, .{ tc, 8000 });
-    try result.expectThrew("Read past end of serialization data buffer");
-    try result.expectHas("state: no REPR data\n");
+        const result = try childRun(readRowCutShortInChild, .{ tc, 8000 });
+        try result.expectThrew("Read past end of serialization data buffer");
+        try result.expectHas("state: no REPR data\n");
+        if (liveAllocatedBytes() != null) try result.expectHas("blocks left: about 0 KiB");
+    }
+    // Without the heap's walk the blocks were not measured, on either side.
     if (liveAllocatedBytes() == null) return error.SkipZigTest;
-    try result.expectHas("blocks left: about 0 KiB");
 }
 
 // ---- the limits of a type ----------------------------------------------------------
@@ -1111,32 +1261,36 @@ fn composeLimitInChild(tc: *c.MVMThreadContext, protocol: LimitProtocol) void {
 }
 
 test "compose refuses a type beyond the limits of a layout" {
-    // Row 10 of the P6opaque table and OB65: nothing checked a type
-    // against the 16 bits its offsets, its objects' size and its slot
-    // numbers are held in. A type of 8,188 reference attributes was
-    // composed with a size of 65,536, which an object's header holds as 0.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // Row 10 of the P6opaque table and OB65: nothing checked a type
+        // against the 16 bits its offsets, its objects' size and its slot
+        // numbers are held in. A type of 8,188 reference attributes was
+        // composed with a size of 65,536, which an object's header holds as 0.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const Limit = struct { protocol: LimitProtocol, message: ?[]const u8, state: []const u8 = "state: no REPR data\n" };
-    const limits = [_]Limit{
-        // 24 bytes of header, 8 for a replaced body, 8,187 pointers.
-        .{ .protocol = .{ .reference_attributes = 8187 }, .message = null, .state = "state: 8187 attributes, size 65528\n" },
-        .{ .protocol = .{ .reference_attributes = 8187, .byte_attributes = 1 }, .message = "While composing Composed: Object too large (65536 bytes); an object can have 65528 at most" },
-        .{ .protocol = .{ .reference_attributes = 8188 }, .message = "While composing Composed: Object too large (65536 bytes); an object can have 65528 at most" },
-        .{ .protocol = .{ .byte_attributes = 32768 }, .message = null, .state = "state: 32768 attributes, size 32800\n" },
-        .{ .protocol = .{ .byte_attributes = 32769 }, .message = "While composing Composed: Too many attributes (32769); a type can have 32768 at most" },
-        // Too many attributes is said before too large.
-        .{ .protocol = .{ .reference_attributes = 32769 }, .message = "While composing Composed: Too many attributes (32769); a type can have 32768 at most" },
-        .{ .protocol = .{ .reference_attributes = 1, .empty_classes = 65534 }, .message = null, .state = "state: 1 attributes, size 40\n" },
-        .{ .protocol = .{ .reference_attributes = 1, .empty_classes = 65535 }, .message = "While composing Composed: Too many classes (65536); a type can have 65535 at most" },
-    };
-    for (limits, 0..) |limit, limit_index| {
-        errdefer std.debug.print("limit {d}\n", .{limit_index});
-        const result = try childRun(composeLimitInChild, .{ tc, limit.protocol });
-        if (limit.message) |message| try result.expectThrew(message) else try result.expectReturned();
-        try result.expectHas(limit.state);
+        const Limit = struct { protocol: LimitProtocol, message: ?[]const u8, state: []const u8 = "state: no REPR data\n" };
+        const limits = [_]Limit{
+            // 24 bytes of header, 8 for a replaced body, 8,187 pointers.
+            .{ .protocol = .{ .reference_attributes = 8187 }, .message = null, .state = "state: 8187 attributes, size 65528\n" },
+            .{ .protocol = .{ .reference_attributes = 8187, .byte_attributes = 1 }, .message = "While composing Composed: Object too large (65536 bytes); an object can have 65528 at most" },
+            .{ .protocol = .{ .reference_attributes = 8188 }, .message = "While composing Composed: Object too large (65536 bytes); an object can have 65528 at most" },
+            .{ .protocol = .{ .byte_attributes = 32768 }, .message = null, .state = "state: 32768 attributes, size 32800\n" },
+            .{ .protocol = .{ .byte_attributes = 32769 }, .message = "While composing Composed: Too many attributes (32769); a type can have 32768 at most" },
+            // Too many attributes is said before too large.
+            .{ .protocol = .{ .reference_attributes = 32769 }, .message = "While composing Composed: Too many attributes (32769); a type can have 32768 at most" },
+            .{ .protocol = .{ .reference_attributes = 1, .empty_classes = 65534 }, .message = null, .state = "state: 1 attributes, size 40\n" },
+            .{ .protocol = .{ .reference_attributes = 1, .empty_classes = 65535 }, .message = "While composing Composed: Too many classes (65536); a type can have 65535 at most" },
+        };
+        for (limits, 0..) |limit, limit_index| {
+            errdefer std.debug.print("limit {d}\n", .{limit_index});
+            const result = try childRun(composeLimitInChild, .{ tc, limit.protocol });
+            if (limit.message) |message| try result.expectThrew(message) else try result.expectReturned();
+            try result.expectHas(limit.state);
+        }
     }
 }
 
@@ -1182,85 +1336,93 @@ fn referenceAttributes(count: usize) []const RowAttribute {
 }
 
 test "the reader refuses a row beyond the limits of a layout" {
-    // OB65 and OB55's "sized from an unchecked count": the reader cut the
-    // number of attributes and the number of classes to 16 bits without a
-    // look, so a row that says 65,539 was read as one of 3, and checked
-    // no size.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB65 and OB55's "sized from an unchecked count": the reader cut the
+        // number of attributes and the number of classes to 16 bits without a
+        // look, so a row that says 65,539 was read as one of 3, and checked
+        // no size.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+        c.MVM_gc_allocate_gen2_default_set(tc);
+        defer c.MVM_gc_allocate_gen2_default_clear(tc);
 
-    const key = newOpaqueType(tc, "Key");
-    const three = referenceAttributes(3);
-    const three_names: []const RowName = &.{ .{ .slot = 0 }, .{ .slot = 1 }, .{ .slot = 2 } };
-    const one_class: []const RowClass = &.{.{ .key = key, .names = three_names }};
-    const too_large = "Serialization error: P6opaque's object size out of range (65536 bytes).";
-    const Limit = struct { row: ReprDataRow, read_slot: ReadSlot = .repr_data, held_size: u32 = 56, message: ?[]const u8, printed: []const u8 = "state: no REPR data\n" };
-    const limits = [_]Limit{
-        .{ .row = .{ .attributes = three, .classes = one_class }, .message = null, .printed = "state: 3 attributes, size 56\n" },
-        .{ .row = .{ .attributes = three, .classes = one_class }, .read_slot = .stable_size, .held_size = 0, .message = null, .printed = "read, size 56\n" },
-        // The number of attributes.
-        .{ .row = .{ .written_attribute_count = -1 }, .message = "Serialization error: P6opaque's number of attributes out of range (-1)." },
-        .{ .row = .{ .written_attribute_count = -1 }, .read_slot = .stable_size, .message = "Serialization error: P6opaque's number of attributes out of range (-1)." },
-        .{ .row = .{ .written_attribute_count = 32769 }, .message = "Serialization error: P6opaque's number of attributes out of range (32769)." },
-        .{ .row = .{ .written_attribute_count = 32769 }, .read_slot = .stable_size, .message = "Serialization error: P6opaque's number of attributes out of range (32769)." },
-        // 65,536 + 3, which 16 bits hold as 3, with the row of 3.
-        .{ .row = .{ .written_attribute_count = 65539, .attributes = three, .classes = one_class }, .message = "Serialization error: P6opaque's number of attributes out of range (65539)." },
-        .{ .row = .{ .written_attribute_count = 65539, .attributes = three, .classes = one_class }, .read_slot = .stable_size, .message = "Serialization error: P6opaque's number of attributes out of range (65539)." },
-        // The size: 8,187 pointers are the most.
-        .{ .row = .{ .attributes = referenceAttributes(8187) }, .held_size = 65528, .message = null, .printed = "state: 8187 attributes, size 65528\n" },
-        .{ .row = .{ .attributes = referenceAttributes(8187) }, .read_slot = .stable_size, .held_size = 0, .message = null, .printed = "read, size 65528\n" },
-        .{ .row = .{ .attributes = referenceAttributes(8188) }, .held_size = 65528, .message = too_large },
-        .{ .row = .{ .attributes = referenceAttributes(8188) }, .read_slot = .stable_size, .held_size = 0, .message = too_large },
-        // The number of classes.
-        .{ .row = .{ .attributes = three, .written_class_count = -1 }, .message = "Serialization error: P6opaque's number of classes out of range (-1)." },
-        .{ .row = .{ .attributes = three, .written_class_count = 65536 }, .message = "Serialization error: P6opaque's number of classes out of range (65536)." },
-        // 65,536 + 1, which 16 bits hold as 1, with the row of 1.
-        .{ .row = .{ .attributes = three, .written_class_count = 65537, .classes = one_class }, .message = "Serialization error: P6opaque's number of classes out of range (65537)." },
-        // The number of a class's names: no more than the type has
-        // attributes, with a text of its own: the count is a class's.
-        .{ .row = .{ .attributes = three, .classes = &.{.{ .key = key, .written_name_count = -1 }} }, .message = "Serialization error: P6opaque's number of attributes of a class out of range (-1)." },
-        .{ .row = .{ .attributes = three, .classes = &.{.{ .key = key, .written_name_count = 4, .names = three_names }} }, .message = "Serialization error: P6opaque's number of attributes of a class out of range (4)." },
-        // 2^32 + 3, which 32 bits hold as 3, with the names of 3.
-        .{ .row = .{ .attributes = three, .classes = &.{.{ .key = key, .written_name_count = 4294967299, .names = three_names }} }, .message = "Serialization error: P6opaque's number of attributes of a class out of range (4294967299)." },
-    };
-    for (limits, 0..) |limit, limit_index| {
-        errdefer std.debug.print("limit {d}\n", .{limit_index});
-        const result = try childRun(readRowInChild, .{ tc, limit.row, limit.read_slot, limit.held_size });
-        if (limit.message) |message| try result.expectThrew(message) else try result.expectReturned();
-        try result.expectHas(limit.printed);
-        if (liveAllocatedBytes() != null and limit.message != null) try result.expectHas("blocks left: about 0 KiB");
+        const key = newOpaqueType(tc, "Key");
+        const three = referenceAttributes(3);
+        const three_names: []const RowName = &.{ .{ .slot = 0 }, .{ .slot = 1 }, .{ .slot = 2 } };
+        const one_class: []const RowClass = &.{.{ .key = key, .names = three_names }};
+        const too_large = "Serialization error: P6opaque's object size out of range (65536 bytes).";
+        const Limit = struct { row: ReprDataRow, read_slot: ReadSlot = .repr_data, held_size: u32 = 56, message: ?[]const u8, printed: []const u8 = "state: no REPR data\n" };
+        const limits = [_]Limit{
+            .{ .row = .{ .attributes = three, .classes = one_class }, .message = null, .printed = "state: 3 attributes, size 56\n" },
+            .{ .row = .{ .attributes = three, .classes = one_class }, .read_slot = .stable_size, .held_size = 0, .message = null, .printed = "read, size 56\n" },
+            // The number of attributes.
+            .{ .row = .{ .written_attribute_count = -1 }, .message = "Serialization error: P6opaque's number of attributes out of range (-1)." },
+            .{ .row = .{ .written_attribute_count = -1 }, .read_slot = .stable_size, .message = "Serialization error: P6opaque's number of attributes out of range (-1)." },
+            .{ .row = .{ .written_attribute_count = 32769 }, .message = "Serialization error: P6opaque's number of attributes out of range (32769)." },
+            .{ .row = .{ .written_attribute_count = 32769 }, .read_slot = .stable_size, .message = "Serialization error: P6opaque's number of attributes out of range (32769)." },
+            // 65,536 + 3, which 16 bits hold as 3, with the row of 3.
+            .{ .row = .{ .written_attribute_count = 65539, .attributes = three, .classes = one_class }, .message = "Serialization error: P6opaque's number of attributes out of range (65539)." },
+            .{ .row = .{ .written_attribute_count = 65539, .attributes = three, .classes = one_class }, .read_slot = .stable_size, .message = "Serialization error: P6opaque's number of attributes out of range (65539)." },
+            // The size: 8,187 pointers are the most.
+            .{ .row = .{ .attributes = referenceAttributes(8187) }, .held_size = 65528, .message = null, .printed = "state: 8187 attributes, size 65528\n" },
+            .{ .row = .{ .attributes = referenceAttributes(8187) }, .read_slot = .stable_size, .held_size = 0, .message = null, .printed = "read, size 65528\n" },
+            .{ .row = .{ .attributes = referenceAttributes(8188) }, .held_size = 65528, .message = too_large },
+            .{ .row = .{ .attributes = referenceAttributes(8188) }, .read_slot = .stable_size, .held_size = 0, .message = too_large },
+            // The number of classes.
+            .{ .row = .{ .attributes = three, .written_class_count = -1 }, .message = "Serialization error: P6opaque's number of classes out of range (-1)." },
+            .{ .row = .{ .attributes = three, .written_class_count = 65536 }, .message = "Serialization error: P6opaque's number of classes out of range (65536)." },
+            // 65,536 + 1, which 16 bits hold as 1, with the row of 1.
+            .{ .row = .{ .attributes = three, .written_class_count = 65537, .classes = one_class }, .message = "Serialization error: P6opaque's number of classes out of range (65537)." },
+            // The number of a class's names: no more than the type has
+            // attributes, with a text of its own: the count is a class's.
+            .{ .row = .{ .attributes = three, .classes = &.{.{ .key = key, .written_name_count = -1 }} }, .message = "Serialization error: P6opaque's number of attributes of a class out of range (-1)." },
+            .{ .row = .{ .attributes = three, .classes = &.{.{ .key = key, .written_name_count = 4, .names = three_names }} }, .message = "Serialization error: P6opaque's number of attributes of a class out of range (4)." },
+            // 2^32 + 3, which 32 bits hold as 3, with the names of 3.
+            .{ .row = .{ .attributes = three, .classes = &.{.{ .key = key, .written_name_count = 4294967299, .names = three_names }} }, .message = "Serialization error: P6opaque's number of attributes of a class out of range (4294967299)." },
+        };
+        for (limits, 0..) |limit, limit_index| {
+            errdefer std.debug.print("limit {d}\n", .{limit_index});
+            const result = try childRun(readRowInChild, .{ tc, limit.row, limit.read_slot, limit.held_size });
+            if (limit.message) |message| try result.expectThrew(message) else try result.expectReturned();
+            try result.expectHas(limit.printed);
+            if (liveAllocatedBytes() != null and limit.message != null) try result.expectHas("blocks left: about 0 KiB");
+        }
     }
 }
 
 test "the reader compares the size a row's layout comes to with the size of the STable" {
-    // Row 11 of the P6opaque table: an assert was the only comparison, so a
-    // build without asserts read a layout into an STable of any size. An
-    // STable without a size takes the size of the row.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // Row 11 of the P6opaque table: an assert was the only comparison, so a
+        // build without asserts read a layout into an STable of any size. An
+        // STable without a size takes the size of the row.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+        c.MVM_gc_allocate_gen2_default_set(tc);
+        defer c.MVM_gc_allocate_gen2_default_clear(tc);
 
-    const key = newOpaqueType(tc, "Key");
-    const three_names: []const RowName = &.{ .{ .slot = 0 }, .{ .slot = 1 }, .{ .slot = 2 } };
-    const row: ReprDataRow = .{ .attributes = referenceAttributes(3), .classes = &.{.{ .key = key, .names = three_names }} };
-    const Case = struct { held_size: u32, message: ?[]const u8, printed: []const u8 = "state: no REPR data\n" };
-    const cases = [_]Case{
-        .{ .held_size = 56, .message = null, .printed = "state: 3 attributes, size 56\n" },
-        .{ .held_size = 64, .message = "Serialization error: P6opaque's layout needs an object of 56 bytes and the type's size is 64." },
-        .{ .held_size = 48, .message = "Serialization error: P6opaque's layout needs an object of 56 bytes and the type's size is 48." },
-        .{ .held_size = 0, .message = null, .printed = "state: 3 attributes, size 56\n" },
-    };
-    for (cases, 0..) |case, case_index| {
-        errdefer std.debug.print("case {d}\n", .{case_index});
-        const result = try childRun(readRowInChild, .{ tc, row, .repr_data, case.held_size });
-        if (case.message) |message| try result.expectThrew(message) else try result.expectReturned();
-        try result.expectHas(case.printed);
-        if (liveAllocatedBytes() != null and case.message != null) try result.expectHas("blocks left: about 0 KiB");
+        const key = newOpaqueType(tc, "Key");
+        const three_names: []const RowName = &.{ .{ .slot = 0 }, .{ .slot = 1 }, .{ .slot = 2 } };
+        const row: ReprDataRow = .{ .attributes = referenceAttributes(3), .classes = &.{.{ .key = key, .names = three_names }} };
+        const Case = struct { held_size: u32, message: ?[]const u8, printed: []const u8 = "state: no REPR data\n" };
+        const cases = [_]Case{
+            .{ .held_size = 56, .message = null, .printed = "state: 3 attributes, size 56\n" },
+            .{ .held_size = 64, .message = "Serialization error: P6opaque's layout needs an object of 56 bytes and the type's size is 64." },
+            .{ .held_size = 48, .message = "Serialization error: P6opaque's layout needs an object of 56 bytes and the type's size is 48." },
+            .{ .held_size = 0, .message = null, .printed = "state: 3 attributes, size 56\n" },
+        };
+        for (cases, 0..) |case, case_index| {
+            errdefer std.debug.print("case {d}\n", .{case_index});
+            const result = try childRun(readRowInChild, .{ tc, row, .repr_data, case.held_size });
+            if (case.message) |message| try result.expectThrew(message) else try result.expectReturned();
+            try result.expectHas(case.printed);
+            if (liveAllocatedBytes() != null and case.message != null) try result.expectHas("blocks left: about 0 KiB");
+        }
     }
 }
 
@@ -1294,55 +1456,63 @@ fn typeWithoutAlignment(tc: *c.MVMThreadContext) *Object {
 }
 
 test "the reader refuses a flattened type whose storage spec has an alignment of 0" {
-    // Both functions that lay a row out divide by the alignment.
-    // `deserialize_repr_data` refused 0; `deserialize_stable_size`, which
-    // reads the row first, got the refusal with the limits. No REPR
-    // reports such a spec, so the type here is one of P6int whose STable
-    // is given a table with another `get_storage_spec`.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // Both functions that lay a row out divide by the alignment.
+        // `deserialize_repr_data` refused 0; `deserialize_stable_size`, which
+        // reads the row first, got the refusal with the limits. No REPR
+        // reports such a spec, so the type here is one of P6int whose STable
+        // is given a table with another `get_storage_spec`.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+        c.MVM_gc_allocate_gen2_default_set(tc);
+        defer c.MVM_gc_allocate_gen2_default_clear(tc);
 
-    const odd_type = typeWithoutAlignment(tc);
-    defer odd_type.st.*.REPR = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int);
+        const odd_type = typeWithoutAlignment(tc);
+        defer odd_type.st.*.REPR = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int);
 
-    const row: ReprDataRow = .{ .attributes = &.{.{ .flattened = odd_type }}, .classes = &.{.{ .key = newOpaqueType(tc, "Key"), .names = &.{.{ .slot = 0 }} }} };
-    for ([_]ReadSlot{ .stable_size, .repr_data }) |read_slot| {
-        errdefer std.debug.print("read: {s}\n", .{@tagName(read_slot)});
-        const result = try childRun(readRowInChild, .{ tc, row, read_slot, 0 });
-        try result.expectThrew("Serialization error: Storage Spec of P6opaque must not have align set to 0.");
-        try result.expectHas("state: no REPR data\n");
+        const row: ReprDataRow = .{ .attributes = &.{.{ .flattened = odd_type }}, .classes = &.{.{ .key = newOpaqueType(tc, "Key"), .names = &.{.{ .slot = 0 }} }} };
+        for ([_]ReadSlot{ .stable_size, .repr_data }) |read_slot| {
+            errdefer std.debug.print("read: {s}\n", .{@tagName(read_slot)});
+            const result = try childRun(readRowInChild, .{ tc, row, read_slot, 0 });
+            try result.expectThrew("Serialization error: Storage Spec of P6opaque must not have align set to 0.");
+            try result.expectHas("state: no REPR data\n");
+        }
     }
 }
 
 test "the reader refuses a flattened type that is not inlineable" {
-    // OB210 and OB213 (X10 and L of the P6opaque campaign): the first pass
-    // laid a flattened attribute out by its type's storage spec without
-    // asking whether the type is inlined. A type that is not (a P6opaque,
-    // 0 bits) took 0 bytes, where `deserialize_stable_size` gave it a
-    // pointer's 8. An STable with a size refused the row by accident, with
-    // the size text; one without (the read-aside STable of a repossession)
-    // took the row. compose never flattens such a type.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB210 and OB213 (X10 and L of the P6opaque campaign): the first pass
+        // laid a flattened attribute out by its type's storage spec without
+        // asking whether the type is inlined. A type that is not (a P6opaque,
+        // 0 bits) took 0 bytes, where `deserialize_stable_size` gave it a
+        // pointer's 8. An STable with a size refused the row by accident, with
+        // the size text; one without (the read-aside STable of a repossession)
+        // took the row. compose never flattens such a type.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+        c.MVM_gc_allocate_gen2_default_set(tc);
+        defer c.MVM_gc_allocate_gen2_default_clear(tc);
 
-    const types = Types.make(tc);
-    const opaque_flattened = newOpaqueType(tc, "Flattened");
-    c.MVM_repr_compose(tc, opaque_flattened, composeProtocol(tc, &types, &.{.{ .key = newOpaqueType(tc, "FlattenedKey"), .attributes = &.{.{ .name = "$!inner" }} }}));
-    const row: ReprDataRow = .{ .attributes = &.{.{ .flattened = opaque_flattened }}, .classes = &.{.{ .key = newOpaqueType(tc, "Key"), .names = &.{.{ .slot = 0 }} }} };
-    // Without a size (a read-aside STable) and with the one
-    // `deserialize_stable_size` gives the row (a pointer for the slot).
-    for ([_]u32{ 0, 40 }) |held_size| {
-        errdefer std.debug.print("held size {d}\n", .{held_size});
-        const result = try childRun(readRowInChild, .{ tc, row, .repr_data, held_size });
-        try result.expectThrew("Serialization error: P6opaque's attribute 0 is flattened as a type that is not inlineable (P6opaque).");
-        try result.expectHas("state: no REPR data\n");
-        if (liveAllocatedBytes() != null) try result.expectHas("blocks left: about 0 KiB");
+        const types = Types.make(tc);
+        const opaque_flattened = newOpaqueType(tc, "Flattened");
+        c.MVM_repr_compose(tc, opaque_flattened, composeProtocol(tc, &types, &.{.{ .key = newOpaqueType(tc, "FlattenedKey"), .attributes = &.{.{ .name = "$!inner" }} }}));
+        const row: ReprDataRow = .{ .attributes = &.{.{ .flattened = opaque_flattened }}, .classes = &.{.{ .key = newOpaqueType(tc, "Key"), .names = &.{.{ .slot = 0 }} }} };
+        // Without a size (a read-aside STable) and with the one
+        // `deserialize_stable_size` gives the row (a pointer for the slot).
+        for ([_]u32{ 0, 40 }) |held_size| {
+            errdefer std.debug.print("held size {d}\n", .{held_size});
+            const result = try childRun(readRowInChild, .{ tc, row, .repr_data, held_size });
+            try result.expectThrew("Serialization error: P6opaque's attribute 0 is flattened as a type that is not inlineable (P6opaque).");
+            try result.expectHas("state: no REPR data\n");
+            if (liveAllocatedBytes() != null) try result.expectHas("blocks left: about 0 KiB");
+        }
     }
 }
 
@@ -1368,219 +1538,235 @@ fn composeWithoutAlignmentInChild(tc: *c.MVMThreadContext) void {
 }
 
 test "compose refuses a flattened type whose storage spec has an alignment of 0" {
-    // OB82: compose divided by the alignment where the two readers refuse
-    // 0. The number is the attribute's slot: the parent's attribute has
-    // slot 0.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB82: compose divided by the alignment where the two readers refuse
+        // 0. The number is the attribute's slot: the parent's attribute has
+        // slot 0.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const result = try childRun(composeWithoutAlignmentInChild, .{tc});
-    try result.expectThrew("While composing Composed: The type of attribute 2 has a storage spec with an alignment of 0");
-    try result.expectHas("state: no REPR data\n");
+        const result = try childRun(composeWithoutAlignmentInChild, .{tc});
+        try result.expectThrew("While composing Composed: The type of attribute 2 has a storage spec with an alignment of 0");
+        try result.expectHas("state: no REPR data\n");
+    }
 }
 
 // ---- the slot numbers of a row -----------------------------------------------------
 
 test "the reader takes an unbox pair for what it names and checks every slot number" {
-    // Row 2 of the P6opaque table and OB64. A row of three attributes: a
-    // reference in slot 0, an integer in slot 1, a string in slot 2. The
-    // reader stored whatever slot numbers a row has, narrowed to 16 bits;
-    // its one check let a slot equal to the number of attributes pass.
-    // The functions that use the numbers index the tables with them.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // Row 2 of the P6opaque table and OB64. A row of three attributes: a
+        // reference in slot 0, an integer in slot 1, a string in slot 2. The
+        // reader stored whatever slot numbers a row has, narrowed to 16 bits;
+        // its one check let a slot equal to the number of attributes pass.
+        // The functions that use the numbers index the tables with them.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+        c.MVM_gc_allocate_gen2_default_set(tc);
+        defer c.MVM_gc_allocate_gen2_default_clear(tc);
 
-    const types = Types.make(tc);
-    const key = newOpaqueType(tc, "Key");
-    const attributes: []const RowAttribute = &.{ .{}, .{ .flattened = types.int64 }, .{ .flattened = types.str } };
-    const one_class: []const RowClass = &.{.{ .key = key, .names = &.{ .{ .slot = 0 }, .{ .slot = 1 }, .{ .slot = 2 } } }};
-    const int_id: i64 = c.MVM_REPR_ID_P6int;
-    const str_id: i64 = c.MVM_REPR_ID_P6str;
-    const num_id: i64 = c.MVM_REPR_ID_P6num;
+        const types = Types.make(tc);
+        const key = newOpaqueType(tc, "Key");
+        const attributes: []const RowAttribute = &.{ .{}, .{ .flattened = types.int64 }, .{ .flattened = types.str } };
+        const one_class: []const RowClass = &.{.{ .key = key, .names = &.{ .{ .slot = 0 }, .{ .slot = 1 }, .{ .slot = 2 } } }};
+        const int_id: i64 = c.MVM_REPR_ID_P6int;
+        const str_id: i64 = c.MVM_REPR_ID_P6str;
+        const num_id: i64 = c.MVM_REPR_ID_P6num;
 
-    var text_buffer: [16][160]u8 = undefined;
-    var texts_used: usize = 0;
-    const Local = struct {
-        fn text(buffers: *[16][160]u8, used: *usize, comptime format: []const u8, args: anytype) []const u8 {
-            defer used.* += 1;
-            return std.fmt.bufPrint(&buffers[used.*], format, args) catch unreachable;
+        var text_buffer: [16][160]u8 = undefined;
+        var texts_used: usize = 0;
+        const Local = struct {
+            fn text(buffers: *[16][160]u8, used: *usize, comptime format: []const u8, args: anytype) []const u8 {
+                defer used.* += 1;
+                return std.fmt.bufPrint(&buffers[used.*], format, args) catch unreachable;
+            }
+        };
+        const Case = struct { row: ReprDataRow, message: ?[]const u8, printed: []const u8 = "state: no REPR data\n" };
+        const cases = [_]Case{
+            // What is taken. The pairs of the box targets, then the filling.
+            .{
+                .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 1, .unbox_str_slot = 2, .unbox_pairs = &.{ .{ .repr_id = str_id, .slot = 2 }, .{ .repr_id = int_id, .slot = 1 } } },
+                .message = null,
+                .printed = Local.text(&text_buffer, &texts_used, "unbox slots: {d}=1 {d}=2\n", .{ @min(int_id, str_id), @max(int_id, str_id) }),
+            },
+            // The row of a type that was read and written again by a libmoar
+            // that stored the filling: a pair (0,0) first.
+            .{
+                .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 1, .unbox_pairs = &.{ .{ .repr_id = 0, .slot = 0 }, .{ .repr_id = int_id, .slot = 1 } } },
+                .message = null,
+                .printed = Local.text(&text_buffer, &texts_used, "unbox slots: {d}=1\n", .{int_id}),
+            },
+            // Nothing but filling: no list, as compose leaves a type without
+            // box targets.
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{} }, .message = null, .printed = "unbox slots: no list\n" },
+            // The delegates and the box slots of a sound row. (The uint and num
+            // box slots of a sound row are those of "the reader refuses a box
+            // slot whose type does not box that kind": a signed integer is no
+            // uint and no num box target.)
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 1, .unbox_str_slot = 2, .positional_delegate_slot = 0, .associative_delegate_slot = 0 }, .message = null, .printed = "state: 3 attributes, size 56\n" },
+
+            // An unbox pair's slot.
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = int_id, .slot = 3 }} }, .message = "Serialization error: P6opaque's unbox slot out of range (slot 3, 3 attributes)." },
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = int_id, .slot = 4 }} }, .message = "Serialization error: P6opaque's unbox slot out of range (slot 4, 3 attributes)." },
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = int_id, .slot = -1 }} }, .message = "Serialization error: P6opaque's unbox slot out of range (slot -1, 3 attributes)." },
+            // 65,536 + 1, which 16 bits hold as the integer's slot.
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = int_id, .slot = 65537 }} }, .message = "Serialization error: P6opaque's unbox slot out of range (slot 65537, 3 attributes)." },
+            // An unbox pair's REPR id.
+            .{
+                .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = c.MVM_REPR_MAX_COUNT, .slot = 1 }} },
+                .message = Local.text(&text_buffer, &texts_used, "Serialization error: P6opaque's unbox slot repr id out of range (repr id {d} >= {d}).", .{ c.MVM_REPR_MAX_COUNT, c.MVM_REPR_MAX_COUNT }),
+            },
+            // 65,536 and slot 0, which 16 bits hold as the filling.
+            .{
+                .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = 65536, .slot = 0 }} },
+                .message = Local.text(&text_buffer, &texts_used, "Serialization error: P6opaque's unbox slot repr id out of range (repr id 65536 >= {d}).", .{c.MVM_REPR_MAX_COUNT}),
+            },
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = -1, .slot = 1 }} }, .message = "Serialization error: P6opaque's unbox slot 1 holds no attribute of REPR id -1." },
+            // A pair for what the slot does not hold: a reference, another
+            // REPR, and REPR 0 in another slot than 0.
+            .{
+                .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = int_id, .slot = 0 }} },
+                .message = Local.text(&text_buffer, &texts_used, "Serialization error: P6opaque's unbox slot 0 holds no attribute of REPR id {d}.", .{int_id}),
+            },
+            .{
+                .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{ .{ .repr_id = int_id, .slot = 1 }, .{ .repr_id = num_id, .slot = 1 } } },
+                .message = Local.text(&text_buffer, &texts_used, "Serialization error: P6opaque's unbox slot 1 holds no attribute of REPR id {d}.", .{num_id}),
+            },
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = 0, .slot = 1 }} }, .message = "Serialization error: P6opaque's unbox slot 1 holds no attribute of REPR id 0." },
+
+            // The four box slots.
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 3 }, .message = "Serialization error: P6opaque's int box slot out of range (slot 3, 3 attributes)." },
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_uint_slot = -2 }, .message = "Serialization error: P6opaque's uint box slot out of range (slot -2, 3 attributes)." },
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_num_slot = 65537 }, .message = "Serialization error: P6opaque's num box slot out of range (slot 65537, 3 attributes)." },
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_str_slot = 0 }, .message = "Serialization error: P6opaque's str box slot 0 is not a flattened attribute." },
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 0 }, .message = "Serialization error: P6opaque's int box slot 0 is not a flattened attribute." },
+
+            // The slots of the names.
+            .{ .row = .{ .attributes = attributes, .classes = &.{.{ .key = key, .names = &.{ .{ .slot = 0 }, .{ .slot = 3 } } }} }, .message = "Serialization error: P6opaque's attribute name slot out of range (slot 3, 3 attributes)." },
+            .{ .row = .{ .attributes = attributes, .classes = &.{.{ .key = key, .names = &.{.{ .slot = -1 }} }} }, .message = "Serialization error: P6opaque's attribute name slot out of range (slot -1, 3 attributes)." },
+            .{ .row = .{ .attributes = attributes, .classes = &.{.{ .key = key, .names = &.{.{ .slot = 65536 }} }} }, .message = "Serialization error: P6opaque's attribute name slot out of range (slot 65536, 3 attributes)." },
+
+            // The two delegates.
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .positional_delegate_slot = 3 }, .message = "Serialization error: P6opaque's positional delegate slot out of range (slot 3, 3 attributes)." },
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .associative_delegate_slot = -2 }, .message = "Serialization error: P6opaque's associative delegate slot out of range (slot -2, 3 attributes)." },
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .positional_delegate_slot = 1 }, .message = "Serialization error: P6opaque's positional delegate slot 1 is a flattened attribute." },
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .associative_delegate_slot = 2 }, .message = "Serialization error: P6opaque's associative delegate slot 2 is a flattened attribute." },
+        };
+        for (cases, 0..) |case, case_index| {
+            errdefer std.debug.print("case {d}\n", .{case_index});
+            const result = try childRun(readRowInChild, .{ tc, case.row, .repr_data, 56 });
+            if (case.message) |message| try result.expectThrew(message) else try result.expectReturned();
+            try result.expectHas(case.printed);
+            if (liveAllocatedBytes() != null and case.message != null) try result.expectHas("blocks left: about 0 KiB");
         }
-    };
-    const Case = struct { row: ReprDataRow, message: ?[]const u8, printed: []const u8 = "state: no REPR data\n" };
-    const cases = [_]Case{
-        // What is taken. The pairs of the box targets, then the filling.
-        .{
-            .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 1, .unbox_str_slot = 2, .unbox_pairs = &.{ .{ .repr_id = str_id, .slot = 2 }, .{ .repr_id = int_id, .slot = 1 } } },
-            .message = null,
-            .printed = Local.text(&text_buffer, &texts_used, "unbox slots: {d}=1 {d}=2\n", .{ @min(int_id, str_id), @max(int_id, str_id) }),
-        },
-        // The row of a type that was read and written again by a libmoar
-        // that stored the filling: a pair (0,0) first.
-        .{
-            .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 1, .unbox_pairs = &.{ .{ .repr_id = 0, .slot = 0 }, .{ .repr_id = int_id, .slot = 1 } } },
-            .message = null,
-            .printed = Local.text(&text_buffer, &texts_used, "unbox slots: {d}=1\n", .{int_id}),
-        },
-        // Nothing but filling: no list, as compose leaves a type without
-        // box targets.
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{} }, .message = null, .printed = "unbox slots: no list\n" },
-        // The delegates and the box slots of a sound row. (The uint and num
-        // box slots of a sound row are those of "the reader refuses a box
-        // slot whose type does not box that kind": a signed integer is no
-        // uint and no num box target.)
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 1, .unbox_str_slot = 2, .positional_delegate_slot = 0, .associative_delegate_slot = 0 }, .message = null, .printed = "state: 3 attributes, size 56\n" },
-
-        // An unbox pair's slot.
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = int_id, .slot = 3 }} }, .message = "Serialization error: P6opaque's unbox slot out of range (slot 3, 3 attributes)." },
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = int_id, .slot = 4 }} }, .message = "Serialization error: P6opaque's unbox slot out of range (slot 4, 3 attributes)." },
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = int_id, .slot = -1 }} }, .message = "Serialization error: P6opaque's unbox slot out of range (slot -1, 3 attributes)." },
-        // 65,536 + 1, which 16 bits hold as the integer's slot.
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = int_id, .slot = 65537 }} }, .message = "Serialization error: P6opaque's unbox slot out of range (slot 65537, 3 attributes)." },
-        // An unbox pair's REPR id.
-        .{
-            .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = c.MVM_REPR_MAX_COUNT, .slot = 1 }} },
-            .message = Local.text(&text_buffer, &texts_used, "Serialization error: P6opaque's unbox slot repr id out of range (repr id {d} >= {d}).", .{ c.MVM_REPR_MAX_COUNT, c.MVM_REPR_MAX_COUNT }),
-        },
-        // 65,536 and slot 0, which 16 bits hold as the filling.
-        .{
-            .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = 65536, .slot = 0 }} },
-            .message = Local.text(&text_buffer, &texts_used, "Serialization error: P6opaque's unbox slot repr id out of range (repr id 65536 >= {d}).", .{c.MVM_REPR_MAX_COUNT}),
-        },
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = -1, .slot = 1 }} }, .message = "Serialization error: P6opaque's unbox slot 1 holds no attribute of REPR id -1." },
-        // A pair for what the slot does not hold: a reference, another
-        // REPR, and REPR 0 in another slot than 0.
-        .{
-            .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = int_id, .slot = 0 }} },
-            .message = Local.text(&text_buffer, &texts_used, "Serialization error: P6opaque's unbox slot 0 holds no attribute of REPR id {d}.", .{int_id}),
-        },
-        .{
-            .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{ .{ .repr_id = int_id, .slot = 1 }, .{ .repr_id = num_id, .slot = 1 } } },
-            .message = Local.text(&text_buffer, &texts_used, "Serialization error: P6opaque's unbox slot 1 holds no attribute of REPR id {d}.", .{num_id}),
-        },
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = 0, .slot = 1 }} }, .message = "Serialization error: P6opaque's unbox slot 1 holds no attribute of REPR id 0." },
-
-        // The four box slots.
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 3 }, .message = "Serialization error: P6opaque's int box slot out of range (slot 3, 3 attributes)." },
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_uint_slot = -2 }, .message = "Serialization error: P6opaque's uint box slot out of range (slot -2, 3 attributes)." },
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_num_slot = 65537 }, .message = "Serialization error: P6opaque's num box slot out of range (slot 65537, 3 attributes)." },
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_str_slot = 0 }, .message = "Serialization error: P6opaque's str box slot 0 is not a flattened attribute." },
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 0 }, .message = "Serialization error: P6opaque's int box slot 0 is not a flattened attribute." },
-
-        // The slots of the names.
-        .{ .row = .{ .attributes = attributes, .classes = &.{.{ .key = key, .names = &.{ .{ .slot = 0 }, .{ .slot = 3 } } }} }, .message = "Serialization error: P6opaque's attribute name slot out of range (slot 3, 3 attributes)." },
-        .{ .row = .{ .attributes = attributes, .classes = &.{.{ .key = key, .names = &.{.{ .slot = -1 }} }} }, .message = "Serialization error: P6opaque's attribute name slot out of range (slot -1, 3 attributes)." },
-        .{ .row = .{ .attributes = attributes, .classes = &.{.{ .key = key, .names = &.{.{ .slot = 65536 }} }} }, .message = "Serialization error: P6opaque's attribute name slot out of range (slot 65536, 3 attributes)." },
-
-        // The two delegates.
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .positional_delegate_slot = 3 }, .message = "Serialization error: P6opaque's positional delegate slot out of range (slot 3, 3 attributes)." },
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .associative_delegate_slot = -2 }, .message = "Serialization error: P6opaque's associative delegate slot out of range (slot -2, 3 attributes)." },
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .positional_delegate_slot = 1 }, .message = "Serialization error: P6opaque's positional delegate slot 1 is a flattened attribute." },
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .associative_delegate_slot = 2 }, .message = "Serialization error: P6opaque's associative delegate slot 2 is a flattened attribute." },
-    };
-    for (cases, 0..) |case, case_index| {
-        errdefer std.debug.print("case {d}\n", .{case_index});
-        const result = try childRun(readRowInChild, .{ tc, case.row, .repr_data, 56 });
-        if (case.message) |message| try result.expectThrew(message) else try result.expectReturned();
-        try result.expectHas(case.printed);
-        if (liveAllocatedBytes() != null and case.message != null) try result.expectHas("blocks left: about 0 KiB");
     }
 }
 
 test "the reader refuses a box slot whose type does not box that kind" {
-    // OB205 (X5 of the P6opaque campaign): the reader asked of a box slot
-    // only that its attribute is flattened. compose makes an attribute the
-    // box target of the primitive its type's storage spec boxes: BP_INT
-    // the int slot (a P6bigint boxes BP_INT), BP_UINT64 the uint slot,
-    // BP_NUM the num slot, BP_STR the str slot. A crafted file put a
-    // P6bigint into the uint box slot, which reached the box_u arm of the
-    // specialiser (OB116), and an unsigned P6int into the int box slot.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB205 (X5 of the P6opaque campaign): the reader asked of a box slot
+        // only that its attribute is flattened. compose makes an attribute the
+        // box target of the primitive its type's storage spec boxes: BP_INT
+        // the int slot (a P6bigint boxes BP_INT), BP_UINT64 the uint slot,
+        // BP_NUM the num slot, BP_STR the str slot. A crafted file put a
+        // P6bigint into the uint box slot, which reached the box_u arm of the
+        // specialiser (OB116), and an unsigned P6int into the int box slot.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+        c.MVM_gc_allocate_gen2_default_set(tc);
+        defer c.MVM_gc_allocate_gen2_default_clear(tc);
 
-    const types = Types.make(tc);
-    const one_class: []const RowClass = &.{.{ .key = newOpaqueType(tc, "Key"), .names = &.{.{ .slot = 0 }} }};
-    const BoxSlot = enum { int, uint, num, str };
-    const Case = struct { flattened: *Object, box_slot: BoxSlot, message: ?[]const u8 };
-    const cases = [_]Case{
-        .{ .flattened = types.bigint, .box_slot = .uint, .message = "Serialization error: P6opaque's uint box slot 0 is an attribute of REPR P6bigint, which compose would not make the uint box target." },
-        .{ .flattened = types.uint64, .box_slot = .int, .message = "Serialization error: P6opaque's int box slot 0 is an attribute of REPR P6int, which compose would not make the int box target." },
-        .{ .flattened = types.str, .box_slot = .num, .message = "Serialization error: P6opaque's num box slot 0 is an attribute of REPR P6str, which compose would not make the num box target." },
-        .{ .flattened = types.int64, .box_slot = .uint, .message = "Serialization error: P6opaque's uint box slot 0 is an attribute of REPR P6int, which compose would not make the uint box target." },
-        // What compose makes.
-        .{ .flattened = types.int64, .box_slot = .int, .message = null },
-        .{ .flattened = types.bigint, .box_slot = .int, .message = null },
-        .{ .flattened = types.uint64, .box_slot = .uint, .message = null },
-        .{ .flattened = types.num64, .box_slot = .num, .message = null },
-        .{ .flattened = types.str, .box_slot = .str, .message = null },
-    };
-    for (cases, 0..) |case, case_index| {
-        errdefer std.debug.print("case {d}\n", .{case_index});
-        var row: ReprDataRow = .{ .attributes = &.{.{ .flattened = case.flattened }}, .classes = one_class };
-        switch (case.box_slot) {
-            .int => row.unbox_int_slot = 0,
-            .uint => row.unbox_uint_slot = 0,
-            .num => row.unbox_num_slot = 0,
-            .str => row.unbox_str_slot = 0,
-        }
-        const result = try childRun(readRowInChild, .{ tc, row, .repr_data, 40 });
-        if (case.message) |message| {
-            try result.expectThrew(message);
-            try result.expectHas("state: no REPR data\n");
-            if (liveAllocatedBytes() != null) try result.expectHas("blocks left: about 0 KiB");
-        } else {
-            try result.expectReturned();
-            try result.expectHas("state: 1 attributes, size 40\n");
+        const types = Types.make(tc);
+        const one_class: []const RowClass = &.{.{ .key = newOpaqueType(tc, "Key"), .names = &.{.{ .slot = 0 }} }};
+        const BoxSlot = enum { int, uint, num, str };
+        const Case = struct { flattened: *Object, box_slot: BoxSlot, message: ?[]const u8 };
+        const cases = [_]Case{
+            .{ .flattened = types.bigint, .box_slot = .uint, .message = "Serialization error: P6opaque's uint box slot 0 is an attribute of REPR P6bigint, which compose would not make the uint box target." },
+            .{ .flattened = types.uint64, .box_slot = .int, .message = "Serialization error: P6opaque's int box slot 0 is an attribute of REPR P6int, which compose would not make the int box target." },
+            .{ .flattened = types.str, .box_slot = .num, .message = "Serialization error: P6opaque's num box slot 0 is an attribute of REPR P6str, which compose would not make the num box target." },
+            .{ .flattened = types.int64, .box_slot = .uint, .message = "Serialization error: P6opaque's uint box slot 0 is an attribute of REPR P6int, which compose would not make the uint box target." },
+            // What compose makes.
+            .{ .flattened = types.int64, .box_slot = .int, .message = null },
+            .{ .flattened = types.bigint, .box_slot = .int, .message = null },
+            .{ .flattened = types.uint64, .box_slot = .uint, .message = null },
+            .{ .flattened = types.num64, .box_slot = .num, .message = null },
+            .{ .flattened = types.str, .box_slot = .str, .message = null },
+        };
+        for (cases, 0..) |case, case_index| {
+            errdefer std.debug.print("case {d}\n", .{case_index});
+            var row: ReprDataRow = .{ .attributes = &.{.{ .flattened = case.flattened }}, .classes = one_class };
+            switch (case.box_slot) {
+                .int => row.unbox_int_slot = 0,
+                .uint => row.unbox_uint_slot = 0,
+                .num => row.unbox_num_slot = 0,
+                .str => row.unbox_str_slot = 0,
+            }
+            const result = try childRun(readRowInChild, .{ tc, row, .repr_data, 40 });
+            if (case.message) |message| {
+                try result.expectThrew(message);
+                try result.expectHas("state: no REPR data\n");
+                if (liveAllocatedBytes() != null) try result.expectHas("blocks left: about 0 KiB");
+            } else {
+                try result.expectReturned();
+                try result.expectHas("state: 1 attributes, size 40\n");
+            }
         }
     }
 }
 
 test "a refusal that needs the tables frees what the row was read into" {
-    // The checks of a box slot, a delegate slot and an unbox pair run on
-    // the REPR data the row was read into, which belongs to nothing yet.
-    // A row of 8,000 attributes with names is about 200 KiB of tables.
-    if (liveAllocatedBytes() == null) return error.SkipZigTest;
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // The checks of a box slot, a delegate slot and an unbox pair run on
+        // the REPR data the row was read into, which belongs to nothing yet.
+        // A row of 8,000 attributes with names is about 200 KiB of tables.
+        if (liveAllocatedBytes() == null) return error.SkipZigTest;
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+        c.MVM_gc_allocate_gen2_default_set(tc);
+        defer c.MVM_gc_allocate_gen2_default_clear(tc);
 
-    const types = Types.make(tc);
-    const attribute_count = 8000;
-    const page_allocator = std.heap.page_allocator;
-    const attributes = try page_allocator.alloc(RowAttribute, attribute_count);
-    defer page_allocator.free(attributes);
-    const names = try page_allocator.alloc(RowName, attribute_count);
-    defer page_allocator.free(names);
-    for (attributes, names, 0..) |*attribute, *row_name, slot| {
-        attribute.* = .{ .flattened = if (slot == 1) types.int64 else null };
-        row_name.* = .{ .slot = @intCast(slot) };
-    }
-    const classes: []const RowClass = &.{.{ .key = newOpaqueType(tc, "Key"), .names = names }};
-    const held_size: u32 = @sizeOf(c.MVMObject) + 8 + 8 * attribute_count;
-    const Case = struct { row: ReprDataRow, message: []const u8 };
-    var message_buffer: [160]u8 = undefined;
-    const cases = [_]Case{
-        .{ .row = .{ .attributes = attributes, .classes = classes, .with_auto_viv_values = true, .unbox_int_slot = 0 }, .message = "Serialization error: P6opaque's int box slot 0 is not a flattened attribute." },
-        .{ .row = .{ .attributes = attributes, .classes = classes, .with_auto_viv_values = true, .positional_delegate_slot = 1 }, .message = "Serialization error: P6opaque's positional delegate slot 1 is a flattened attribute." },
-        .{
-            .row = .{ .attributes = attributes, .classes = classes, .with_auto_viv_values = true, .unbox_pairs = &.{ .{ .repr_id = c.MVM_REPR_ID_P6int, .slot = 1 }, .{ .repr_id = c.MVM_REPR_ID_P6int, .slot = 2 } } },
-            .message = try std.fmt.bufPrint(&message_buffer, "Serialization error: P6opaque's unbox slot 2 holds no attribute of REPR id {d}.", .{c.MVM_REPR_ID_P6int}),
-        },
-    };
-    for (cases, 0..) |case, case_index| {
-        errdefer std.debug.print("case {d}\n", .{case_index});
-        const result = try childRun(readRowInChild, .{ tc, case.row, .repr_data, held_size });
-        try result.expectThrew(case.message);
-        try result.expectHas("state: no REPR data\n");
-        try result.expectHas("blocks left: about 0 KiB");
+        const types = Types.make(tc);
+        const attribute_count = 8000;
+        const page_allocator = std.heap.page_allocator;
+        const attributes = try page_allocator.alloc(RowAttribute, attribute_count);
+        defer page_allocator.free(attributes);
+        const names = try page_allocator.alloc(RowName, attribute_count);
+        defer page_allocator.free(names);
+        for (attributes, names, 0..) |*attribute, *row_name, slot| {
+            attribute.* = .{ .flattened = if (slot == 1) types.int64 else null };
+            row_name.* = .{ .slot = @intCast(slot) };
+        }
+        const classes: []const RowClass = &.{.{ .key = newOpaqueType(tc, "Key"), .names = names }};
+        const held_size: u32 = @sizeOf(c.MVMObject) + 8 + 8 * attribute_count;
+        const Case = struct { row: ReprDataRow, message: []const u8 };
+        var message_buffer: [160]u8 = undefined;
+        const cases = [_]Case{
+            .{ .row = .{ .attributes = attributes, .classes = classes, .with_auto_viv_values = true, .unbox_int_slot = 0 }, .message = "Serialization error: P6opaque's int box slot 0 is not a flattened attribute." },
+            .{ .row = .{ .attributes = attributes, .classes = classes, .with_auto_viv_values = true, .positional_delegate_slot = 1 }, .message = "Serialization error: P6opaque's positional delegate slot 1 is a flattened attribute." },
+            .{
+                .row = .{ .attributes = attributes, .classes = classes, .with_auto_viv_values = true, .unbox_pairs = &.{ .{ .repr_id = c.MVM_REPR_ID_P6int, .slot = 1 }, .{ .repr_id = c.MVM_REPR_ID_P6int, .slot = 2 } } },
+                .message = try std.fmt.bufPrint(&message_buffer, "Serialization error: P6opaque's unbox slot 2 holds no attribute of REPR id {d}.", .{c.MVM_REPR_ID_P6int}),
+            },
+        };
+        for (cases, 0..) |case, case_index| {
+            errdefer std.debug.print("case {d}\n", .{case_index});
+            const result = try childRun(readRowInChild, .{ tc, case.row, .repr_data, held_size });
+            try result.expectThrew(case.message);
+            try result.expectHas("state: no REPR data\n");
+            try result.expectHas("blocks left: about 0 KiB");
+        }
     }
 }
 
@@ -1629,30 +1815,34 @@ fn bindIntoFlattenedInChild(tc: *c.MVMThreadContext, kind: Kind, concrete: bool)
 }
 
 test "binding a type object into a flattened attribute is refused" {
-    // OB206 (X6 of the P6opaque campaign): `bind_attribute` of an object
-    // into a flattened attribute took a type object of the attribute's
-    // type and copied its body, which a type object does not have: an
-    // integer read garbage, a string slot got a pointer that crashed the
-    // next collection.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB206 (X6 of the P6opaque campaign): `bind_attribute` of an object
+        // into a flattened attribute took a type object of the attribute's
+        // type and copied its body, which a type object does not have: an
+        // integer read garbage, a string slot got a pointer that crashed the
+        // next collection.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const refusal = "P6opaque: cannot store a type object (of type Flat) into the flattened attribute '$!x' of type Flat";
-    const Case = struct { kind: Kind, read: []const u8 };
-    const cases = [_]Case{
-        .{ .kind = .int64, .read = "bound, read 73\n" },
-        .{ .kind = .num64, .read = "bound, read 2.5\n" },
-        .{ .kind = .str, .read = "bound, read seventy-three\n" },
-    };
-    for (cases) |case| {
-        errdefer std.debug.print("kind {s}\n", .{@tagName(case.kind)});
-        const refused = try childRun(bindIntoFlattenedInChild, .{ tc, case.kind, false });
-        try refused.expectThrew(refusal);
-        // A box of the type is copied in, as before.
-        const bound = try childRun(bindIntoFlattenedInChild, .{ tc, case.kind, true });
-        try bound.expectReturned();
-        try bound.expectHas(case.read);
+        const refusal = "P6opaque: cannot store a type object (of type Flat) into the flattened attribute '$!x' of type Flat";
+        const Case = struct { kind: Kind, read: []const u8 };
+        const cases = [_]Case{
+            .{ .kind = .int64, .read = "bound, read 73\n" },
+            .{ .kind = .num64, .read = "bound, read 2.5\n" },
+            .{ .kind = .str, .read = "bound, read seventy-three\n" },
+        };
+        for (cases) |case| {
+            errdefer std.debug.print("kind {s}\n", .{@tagName(case.kind)});
+            const refused = try childRun(bindIntoFlattenedInChild, .{ tc, case.kind, false });
+            try refused.expectThrew(refusal);
+            // A box of the type is copied in, as before.
+            const bound = try childRun(bindIntoFlattenedInChild, .{ tc, case.kind, true });
+            try bound.expectReturned();
+            try bound.expectHas(case.read);
+        }
     }
 }
 
@@ -1674,25 +1864,29 @@ fn atomicReferenceInChild(tc: *c.MVMThreadContext, attributes: []const Attribute
 }
 
 test "an atomic object operation on a flattened attribute is refused" {
-    // OB202 (X2 of the P6opaque campaign): `attribute_as_atomic` gave an
-    // object operation (`atomicbindattr`, `casattr`) the address of any
-    // attribute, a flattened one too, which then had an 8-byte object
-    // pointer stored over its neighbours or into a native string's slot.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB202 (X2 of the P6opaque campaign): `attribute_as_atomic` gave an
+        // object operation (`atomicbindattr`, `casattr`) the address of any
+        // attribute, a flattened one too, which then had an 8-byte object
+        // pointer stored over its neighbours or into a native string's slot.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const two_bytes: []const Attribute = &.{ .{ .name = "$!a", .kind = .int8 }, .{ .name = "$!b", .kind = .int8 } };
-    const refused = try childRun(atomicReferenceInChild, .{ tc, two_bytes, "$!a", c.MVM_reg_obj });
-    try refused.expectThrew("Can only perform atomic operations on object or atomicint attributes");
-    const native_string: []const Attribute = &.{.{ .name = "$!s", .kind = .str }};
-    const refused_string = try childRun(atomicReferenceInChild, .{ tc, native_string, "$!s", c.MVM_reg_obj });
-    try refused_string.expectThrew("Can only perform atomic operations on object or atomicint attributes");
-    // A reference attribute is given its slot.
-    const reference: []const Attribute = &.{.{ .name = "$!o" }};
-    const given = try childRun(atomicReferenceInChild, .{ tc, reference, "$!o", c.MVM_reg_obj });
-    try given.expectReturned();
-    try given.expectHas("atomic reference given\n");
+        const two_bytes: []const Attribute = &.{ .{ .name = "$!a", .kind = .int8 }, .{ .name = "$!b", .kind = .int8 } };
+        const refused = try childRun(atomicReferenceInChild, .{ tc, two_bytes, "$!a", c.MVM_reg_obj });
+        try refused.expectThrew("Can only perform atomic operations on object or atomicint attributes");
+        const native_string: []const Attribute = &.{.{ .name = "$!s", .kind = .str }};
+        const refused_string = try childRun(atomicReferenceInChild, .{ tc, native_string, "$!s", c.MVM_reg_obj });
+        try refused_string.expectThrew("Can only perform atomic operations on object or atomicint attributes");
+        // A reference attribute is given its slot.
+        const reference: []const Attribute = &.{.{ .name = "$!o" }};
+        const given = try childRun(atomicReferenceInChild, .{ tc, reference, "$!o", c.MVM_reg_obj });
+        try given.expectReturned();
+        try given.expectHas("atomic reference given\n");
+    }
 }
 
 // ---- delegates ---------------------------------------------------------------------
@@ -1723,13 +1917,13 @@ fn delegateOperationInChild(tc: *c.MVMThreadContext, operation: DelegateOperatio
     const boot_types = &tc.instance.*.boot_types;
     const key = newOpaqueType(tc, "Key");
     const composed_type = newOpaqueType(tc, "Composed");
-    const delegate: Attribute = .{
+    const delegate_attribute: Attribute = .{
         .name = "$!delegate",
         .positional_delegate = operation != .at_key,
         .associative_delegate = operation == .at_key,
         .auto_viv = auto_viv,
     };
-    c.MVM_repr_compose(tc, composed_type, composeProtocol(tc, &types, &.{.{ .key = key, .attributes = &.{delegate} }}));
+    c.MVM_repr_compose(tc, composed_type, composeProtocol(tc, &types, &.{.{ .key = key, .attributes = &.{delegate_attribute} }}));
     if (allocation == .nursery) c.MVM_gc_allocate_gen2_default_clear(tc);
 
     // Temporary roots: a collection moves what is in the nursery and
@@ -1769,83 +1963,95 @@ fn delegateOperationInChild(tc: *c.MVMThreadContext, operation: DelegateOperatio
 }
 
 test "a delegate that was never bound is auto-vivified as get_attribute does" {
-    // OB203 (X3 of the P6opaque campaign; the author's ruling R15): the
-    // positional and associative delegate functions read the delegate's
-    // slot and called its REPR without a look, so a delegate that was never
-    // bound crashed every one of them, an `@!` attribute's too, whose
-    // auto-vivification value `get_attribute` would have cloned. They now
-    // auto-vivify the slot as `get_attribute` does: a clone of a concrete
-    // value is bound into it, and without a value the delegate is VMNull,
-    // whose REPR refuses the operation.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB203 (X3 of the P6opaque campaign; the author's ruling R15): the
+        // positional and associative delegate functions read the delegate's
+        // slot and called its REPR without a look, so a delegate that was never
+        // bound crashed every one of them, an `@!` attribute's too, whose
+        // auto-vivification value `get_attribute` would have cloned. They now
+        // auto-vivify the slot as `get_attribute` does: a clone of a concrete
+        // value is bound into it, and without a value the delegate is VMNull,
+        // whose REPR refuses the operation.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const Case = struct { operation: DelegateOperation, auto_viv: bool, message: ?[]const u8, printed: []const u8 = "" };
-    const cases = [_]Case{
-        .{ .operation = .push, .auto_viv = false, .message = "This representation (Null) does not support positional access (for type VMNull)" },
-        .{ .operation = .push, .auto_viv = true, .message = null, .printed = "pushed; the delegate bound has 1 elements, the first the value pushed; elems 1\n" },
-        .{ .operation = .elems, .auto_viv = false, .message = "This representation (Null) does not support elems (for type VMNull)" },
-        .{ .operation = .elems, .auto_viv = true, .message = null, .printed = "elems 0\n" },
-        .{ .operation = .at_key, .auto_viv = false, .message = "This representation (Null) does not support associative access (for type VMNull)" },
-        .{ .operation = .at_key, .auto_viv = true, .message = null, .printed = "at_key gave null\n" },
-    };
-    for (cases, 0..) |case, case_index| {
-        errdefer std.debug.print("case {d}\n", .{case_index});
-        const result = try childRun(delegateOperationInChild, .{ tc, case.operation, case.auto_viv, DelegateAllocation.gen2 });
-        if (case.message) |message| try result.expectThrew(message) else {
-            try result.expectReturned();
-            try result.expectHas(case.printed);
+        const Case = struct { operation: DelegateOperation, auto_viv: bool, message: ?[]const u8, printed: []const u8 = "" };
+        const cases = [_]Case{
+            .{ .operation = .push, .auto_viv = false, .message = "This representation (Null) does not support positional access (for type VMNull)" },
+            .{ .operation = .push, .auto_viv = true, .message = null, .printed = "pushed; the delegate bound has 1 elements, the first the value pushed; elems 1\n" },
+            .{ .operation = .elems, .auto_viv = false, .message = "This representation (Null) does not support elems (for type VMNull)" },
+            .{ .operation = .elems, .auto_viv = true, .message = null, .printed = "elems 0\n" },
+            .{ .operation = .at_key, .auto_viv = false, .message = "This representation (Null) does not support associative access (for type VMNull)" },
+            .{ .operation = .at_key, .auto_viv = true, .message = null, .printed = "at_key gave null\n" },
+        };
+        for (cases, 0..) |case, case_index| {
+            errdefer std.debug.print("case {d}\n", .{case_index});
+            const result = try childRun(delegateOperationInChild, .{ tc, case.operation, case.auto_viv, DelegateAllocation.gen2 });
+            if (case.message) |message| try result.expectThrew(message) else {
+                try result.expectReturned();
+                try result.expectHas(case.printed);
+            }
         }
     }
 }
 
 test "a delegate auto-vivified in a collection keeps the object, the value and the key" {
-    // OB203's fix (X3) allocates the delegate's clone while it holds the
-    // object, the value to push and the key: it roots them. Here they are
-    // in the nursery and the first allocation inside the operation
-    // collects, so each of them moves while it is held. A root of the
-    // object missed shows as a delegate bound into its old copy (bound has
-    // 0 elements: get_attribute vivifies again), one of the value as an
-    // element that is not the value pushed. The key's old copy reads as
-    // the key until the next collection, so a root of the key missed does
-    // not show here.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB203's fix (X3) allocates the delegate's clone while it holds the
+        // object, the value to push and the key: it roots them. Here they are
+        // in the nursery and the first allocation inside the operation
+        // collects, so each of them moves while it is held. A root of the
+        // object missed shows as a delegate bound into its old copy (bound has
+        // 0 elements: get_attribute vivifies again), one of the value as an
+        // element that is not the value pushed. The key's old copy reads as
+        // the key until the next collection, so a root of the key missed does
+        // not show here.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const Case = struct { operation: DelegateOperation, printed: []const u8 };
-    const cases = [_]Case{
-        .{ .operation = .push, .printed = "pushed; the delegate bound has 1 elements, the first the value pushed; elems 1\n" },
-        .{ .operation = .elems, .printed = "elems 0\n" },
-        .{ .operation = .at_key, .printed = "at_key gave null\n" },
-    };
-    for (cases, 0..) |case, case_index| {
-        errdefer std.debug.print("case {d}\n", .{case_index});
-        const result = try childRun(delegateOperationInChild, .{ tc, case.operation, true, DelegateAllocation.nursery });
-        try result.expectReturned();
-        try result.expectHas("moved during the operation: yes\n");
-        try result.expectHas(case.printed);
+        const Case = struct { operation: DelegateOperation, printed: []const u8 };
+        const cases = [_]Case{
+            .{ .operation = .push, .printed = "pushed; the delegate bound has 1 elements, the first the value pushed; elems 1\n" },
+            .{ .operation = .elems, .printed = "elems 0\n" },
+            .{ .operation = .at_key, .printed = "at_key gave null\n" },
+        };
+        for (cases, 0..) |case, case_index| {
+            errdefer std.debug.print("case {d}\n", .{case_index});
+            const result = try childRun(delegateOperationInChild, .{ tc, case.operation, true, DelegateAllocation.nursery });
+            try result.expectReturned();
+            try result.expectHas("moved during the operation: yes\n");
+            try result.expectHas(case.printed);
+        }
     }
 }
 
 test "an atomic integer operation on a big-integer attribute is refused" {
-    // OB208 (X8 of the P6opaque campaign): the atomic integer check asked
-    // for an inlined attribute that boxes BP_INT in 64 bits, which a
-    // P6bigint is too, whose body is a small integer and a flag or a
-    // pointer: `atomicinc_i` corrupted it.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB208 (X8 of the P6opaque campaign): the atomic integer check asked
+        // for an inlined attribute that boxes BP_INT in 64 bits, which a
+        // P6bigint is too, whose body is a small integer and a flag or a
+        // pointer: `atomicinc_i` corrupted it.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const big: []const Attribute = &.{.{ .name = "$!big", .kind = .bigint, .box_target = true }};
-    const refused = try childRun(atomicReferenceInChild, .{ tc, big, "$!big", c.MVM_reg_int64 });
-    try refused.expectThrew("Can only do an atomic integer operation on an atomicint attribute");
-    // A 64-bit P6int is given its slot.
-    const integer: []const Attribute = &.{.{ .name = "$!int", .kind = .int64 }};
-    const given = try childRun(atomicReferenceInChild, .{ tc, integer, "$!int", c.MVM_reg_int64 });
-    try given.expectReturned();
-    try given.expectHas("atomic reference given\n");
+        const big: []const Attribute = &.{.{ .name = "$!big", .kind = .bigint, .box_target = true }};
+        const refused = try childRun(atomicReferenceInChild, .{ tc, big, "$!big", c.MVM_reg_int64 });
+        try refused.expectThrew("Can only do an atomic integer operation on an atomicint attribute");
+        // A 64-bit P6int is given its slot.
+        const integer: []const Attribute = &.{.{ .name = "$!int", .kind = .int64 }};
+        const given = try childRun(atomicReferenceInChild, .{ tc, integer, "$!int", c.MVM_reg_int64 });
+        try given.expectReturned();
+        try given.expectHas("atomic reference given\n");
+    }
 }
 
 /// What a child does to an attribute through the entry points of the
@@ -1916,53 +2122,61 @@ fn attributeAtomicInChild(tc: *c.MVMThreadContext, operation: AttributeAtomic, c
 }
 
 test "an atomic operation on an attribute of a type object is refused" {
-    // OB221 (the author's ruling R26): `MVM_repr_atomic_bind_attr_o`,
-    // `MVM_repr_casattr_o` and the integer atomics of an attribute
-    // reference (`MVM_nativeref_as_atomic_attribute_i`) gave
-    // `attribute_as_atomic` the body of whatever they were handed, a type
-    // object too, which has none: the address it answered lay in the
-    // memory after the type object (or wherever the word there pointed),
-    // and the store went there. They refuse a type object now, with the
-    // words `bindattr` and `getattr` have for one.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB221 (the author's ruling R26): `MVM_repr_atomic_bind_attr_o`,
+        // `MVM_repr_casattr_o` and the integer atomics of an attribute
+        // reference (`MVM_nativeref_as_atomic_attribute_i`) gave
+        // `attribute_as_atomic` the body of whatever they were handed, a type
+        // object too, which has none: the address it answered lay in the
+        // memory after the type object (or wherever the word there pointed),
+        // and the store went there. They refuse a type object now, with the
+        // words `bindattr` and `getattr` have for one.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const bind_refusal = "Cannot bind attributes in a Composed type object. Did you forget a '.new'?";
-    const lookup_refusal = "Cannot look up attributes in a Composed type object. Did you forget a '.new'?";
-    const Case = struct { operation: AttributeAtomic, refusal: []const u8 };
-    const cases = [_]Case{
-        .{ .operation = .atomic_bind, .refusal = bind_refusal },
-        .{ .operation = .compare_and_swap, .refusal = bind_refusal },
-        .{ .operation = .integer_load, .refusal = lookup_refusal },
-    };
-    for (cases) |case| {
-        errdefer std.debug.print("operation {s}\n", .{@tagName(case.operation)});
-        const refused = try childRun(attributeAtomicInChild, .{ tc, case.operation, false });
-        try refused.expectHas("the list right after the type object: yes\n");
-        try refused.expectThrew(case.refusal);
-        // An object's attribute is operated on, as before.
-        const done = try childRun(attributeAtomicInChild, .{ tc, case.operation, true });
-        try done.expectReturned();
-        try done.expectHas("the list's header and STable: as they were\n");
+        const bind_refusal = "Cannot bind attributes in a Composed type object. Did you forget a '.new'?";
+        const lookup_refusal = "Cannot look up attributes in a Composed type object. Did you forget a '.new'?";
+        const Case = struct { operation: AttributeAtomic, refusal: []const u8 };
+        const cases = [_]Case{
+            .{ .operation = .atomic_bind, .refusal = bind_refusal },
+            .{ .operation = .compare_and_swap, .refusal = bind_refusal },
+            .{ .operation = .integer_load, .refusal = lookup_refusal },
+        };
+        for (cases) |case| {
+            errdefer std.debug.print("operation {s}\n", .{@tagName(case.operation)});
+            const refused = try childRun(attributeAtomicInChild, .{ tc, case.operation, false });
+            try refused.expectHas("the list right after the type object: yes\n");
+            try refused.expectThrew(case.refusal);
+            // An object's attribute is operated on, as before.
+            const done = try childRun(attributeAtomicInChild, .{ tc, case.operation, true });
+            try done.expectReturned();
+            try done.expectHas("the list's header and STable: as they were\n");
+        }
     }
 }
 
 // ---- the big-integer offset ----------------------------------------------------------
 
 test "the big-integer offset of an uncomposed type is 0" {
-    // OB211 (X11 of the P6opaque campaign, at MVM_p6opaque_get_bigint_offset):
-    // the function read the REPR data without a look, and a type that is
-    // not composed has none (the specialiser asks for it of any P6opaque
-    // type a big-integer op's operand is known to be).
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB211 (X11 of the P6opaque campaign, at MVM_p6opaque_get_bigint_offset):
+        // the function read the REPR data without a look, and a type that is
+        // not composed has none (the specialiser asks for it of any P6opaque
+        // type a big-integer op's operand is known to be).
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+        c.MVM_gc_allocate_gen2_default_set(tc);
+        defer c.MVM_gc_allocate_gen2_default_clear(tc);
 
-    const uncomposed_type = newOpaqueType(tc, "Uncomposed");
-    try expectEqual(@as(u16, 0), c.MVM_p6opaque_get_bigint_offset(tc, uncomposed_type.st));
+        const uncomposed_type = newOpaqueType(tc, "Uncomposed");
+        try expectEqual(@as(u16, 0), side_under_test.get_bigint_offset(tc, uncomposed_type.st));
+    }
 }
 
 // ---- a container whose body was replaced ------------------------------------------
@@ -2036,18 +2250,22 @@ fn containerAfterChangeInChild(tc: *c.MVMThreadContext) void {
 }
 
 test "a container whose body was replaced reads its value from the new body" {
-    // OB67 (the author's ruling R6): value_desc_cont read the value and the
-    // descriptor at a fixed offset from the start of the container, the
-    // inline body, which is stale once the container's type was changed to
-    // a larger mixin type (its body replaced): fetch read the value bound
-    // before the change, can_store a descriptor that was never bound.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB67 (the author's ruling R6): value_desc_cont read the value and the
+        // descriptor at a fixed offset from the start of the container, the
+        // inline body, which is stale once the container's type was changed to
+        // a larger mixin type (its body replaced): fetch read the value bound
+        // before the change, can_store a descriptor that was never bound.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const result = try childRun(containerAfterChangeInChild, .{tc});
-    try result.expectReturned();
-    try result.expectHas("fetch Second, atomic load Second, can store 1\n");
+        const result = try childRun(containerAfterChangeInChild, .{tc});
+        try result.expectReturned();
+        try result.expectHas("fetch Second, atomic load Second, can store 1\n");
+    }
 }
 
 /// In a child: a type object of a `value_desc_cont` container type
@@ -2080,103 +2298,119 @@ fn containerTypeObjectInChild(tc: *c.MVMThreadContext) void {
 }
 
 test "a container's type object is not read as a container" {
-    // OB219 (the author's ruling R24): value_desc_cont's fetch and
-    // can_store read the value and the descriptor in the body of the
-    // container they are given, a type object too, whose 24 bytes have no
-    // body: they read whatever follows it. can_store is reached with a
-    // type object by isrwcont before OB218's fix, fetch by the argument
-    // and result unboxing of src/core/args.c, a native callback's result
-    // and the debug server. A type object now stores nothing, and its
-    // fetch gives itself, as a decont of it does.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB219 (the author's ruling R24): value_desc_cont's fetch and
+        // can_store read the value and the descriptor in the body of the
+        // container they are given, a type object too, whose 24 bytes have no
+        // body: they read whatever follows it. can_store is reached with a
+        // type object by isrwcont before OB218's fix, fetch by the argument
+        // and result unboxing of src/core/args.c, a native callback's result
+        // and the debug server. A type object now stores nothing, and its
+        // fetch gives itself, as a decont of it does.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const result = try childRun(containerTypeObjectInChild, .{tc});
-    try result.expectReturned();
-    try result.expectHas("the list right after the type object: yes\n");
-    try result.expectHas("fetch gives the type object, can store 0\n");
+        const result = try childRun(containerTypeObjectInChild, .{tc});
+        try result.expectReturned();
+        try result.expectHas("the list right after the type object: yes\n");
+        try result.expectHas("fetch gives the type object, can store 0\n");
+    }
 }
 
 // ---- the storage spec --------------------------------------------------------------
 
 test "the storage spec says once that a type with an int and a uint box target boxes an int" {
-    // OB201 (X1 of the P6opaque campaign): mk_storage_spec added
-    // CAN_BOX_INT for the int box slot and again for the uint one. can_box
-    // is a set of bits (INT 1, NUM 2, STR 4), so a type with both read as
-    // one that boxes a num and not an int, and with a num box target too
-    // as one that boxes a str.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB201 (X1 of the P6opaque campaign): mk_storage_spec added
+        // CAN_BOX_INT for the int box slot and again for the uint one. can_box
+        // is a set of bits (INT 1, NUM 2, STR 4), so a type with both read as
+        // one that boxes a num and not an int, and with a num box target too
+        // as one that boxes a str.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+        c.MVM_gc_allocate_gen2_default_set(tc);
+        defer c.MVM_gc_allocate_gen2_default_clear(tc);
 
-    const types = Types.make(tc);
-    const int_target: Attribute = .{ .name = "$!int", .kind = .int64, .box_target = true };
-    const uint_target: Attribute = .{ .name = "$!uint", .kind = .uint64, .box_target = true };
-    const num_target: Attribute = .{ .name = "$!num", .kind = .num64, .box_target = true };
-    const Case = struct { attributes: []const Attribute, can_box: u16 };
-    const cases = [_]Case{
-        .{ .attributes = &.{int_target}, .can_box = c.MVM_STORAGE_SPEC_CAN_BOX_INT },
-        .{ .attributes = &.{uint_target}, .can_box = c.MVM_STORAGE_SPEC_CAN_BOX_INT },
-        .{ .attributes = &.{ int_target, uint_target }, .can_box = c.MVM_STORAGE_SPEC_CAN_BOX_INT },
-        .{ .attributes = &.{ int_target, uint_target, num_target }, .can_box = c.MVM_STORAGE_SPEC_CAN_BOX_INT | c.MVM_STORAGE_SPEC_CAN_BOX_NUM },
-    };
-    for (cases, 0..) |case, case_index| {
-        errdefer std.debug.print("case {d}\n", .{case_index});
-        const composed_type = newOpaqueType(tc, "Composed");
-        c.MVM_repr_compose(tc, composed_type, composeProtocol(tc, &types, &.{.{ .key = newOpaqueType(tc, "Key"), .attributes = case.attributes }}));
-        try expectEqual(case.can_box, reprDataOf(composed_type.st).?.storage_spec.can_box);
+        const types = Types.make(tc);
+        const int_target: Attribute = .{ .name = "$!int", .kind = .int64, .box_target = true };
+        const uint_target: Attribute = .{ .name = "$!uint", .kind = .uint64, .box_target = true };
+        const num_target: Attribute = .{ .name = "$!num", .kind = .num64, .box_target = true };
+        const Case = struct { attributes: []const Attribute, can_box: u16 };
+        const cases = [_]Case{
+            .{ .attributes = &.{int_target}, .can_box = c.MVM_STORAGE_SPEC_CAN_BOX_INT },
+            .{ .attributes = &.{uint_target}, .can_box = c.MVM_STORAGE_SPEC_CAN_BOX_INT },
+            .{ .attributes = &.{ int_target, uint_target }, .can_box = c.MVM_STORAGE_SPEC_CAN_BOX_INT },
+            .{ .attributes = &.{ int_target, uint_target, num_target }, .can_box = c.MVM_STORAGE_SPEC_CAN_BOX_INT | c.MVM_STORAGE_SPEC_CAN_BOX_NUM },
+        };
+        for (cases, 0..) |case, case_index| {
+            errdefer std.debug.print("case {d}\n", .{case_index});
+            const composed_type = newOpaqueType(tc, "Composed");
+            c.MVM_repr_compose(tc, composed_type, composeProtocol(tc, &types, &.{.{ .key = newOpaqueType(tc, "Key"), .attributes = case.attributes }}));
+            try expectEqual(case.can_box, reprDataOf(composed_type.st).?.storage_spec.can_box);
+        }
     }
 }
 
 // ---- the name map of a row ---------------------------------------------------------
 
 test "the reader refuses a class key that is null" {
-    // OB79 (traces llm/bench/cfix-open-bugs.md): the reader stored a null
-    // class key read from a row, and every walker of the name map stops at
-    // the first null key. The classes behind it were hidden from lookups,
-    // their names were not marked, and their blocks leaked when the REPR
-    // data was freed. The first pass now refuses the row.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB79 (traces llm/bench/cfix-open-bugs.md): the reader stored a null
+        // class key read from a row, and every walker of the name map stops at
+        // the first null key. The classes behind it were hidden from lookups,
+        // their names were not marked, and their blocks leaked when the REPR
+        // data was freed. The first pass now refuses the row.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+        c.MVM_gc_allocate_gen2_default_set(tc);
+        defer c.MVM_gc_allocate_gen2_default_clear(tc);
 
-    const classes_with_null_key: []const RowClass = &.{
-        .{ .key = newOpaqueType(tc, "KeyA"), .names = &.{.{ .name = "$!a", .slot = 0 }} },
-        .{ .key = null, .names = &.{.{ .name = "$!b", .slot = 1 }} },
-        .{ .key = newOpaqueType(tc, "KeyC"), .names = &.{.{ .name = "$!c", .slot = 2 }} },
-    };
-    const row: ReprDataRow = .{ .attributes = referenceAttributes(3), .classes = classes_with_null_key };
-    const result = try childRun(readRowInChild, .{ tc, row, .repr_data, 56 });
-    try result.expectThrew("Serialization error: P6opaque's class 1 of the name map has no class key.");
-    try result.expectHas("state: no REPR data\n");
-    if (liveAllocatedBytes() != null) try result.expectHas("blocks left: about 0 KiB");
+        const classes_with_null_key: []const RowClass = &.{
+            .{ .key = newOpaqueType(tc, "KeyA"), .names = &.{.{ .name = "$!a", .slot = 0 }} },
+            .{ .key = null, .names = &.{.{ .name = "$!b", .slot = 1 }} },
+            .{ .key = newOpaqueType(tc, "KeyC"), .names = &.{.{ .name = "$!c", .slot = 2 }} },
+        };
+        const row: ReprDataRow = .{ .attributes = referenceAttributes(3), .classes = classes_with_null_key };
+        const result = try childRun(readRowInChild, .{ tc, row, .repr_data, 56 });
+        try result.expectThrew("Serialization error: P6opaque's class 1 of the name map has no class key.");
+        try result.expectHas("state: no REPR data\n");
+        if (liveAllocatedBytes() != null) try result.expectHas("blocks left: about 0 KiB");
+    }
 }
 
 test "the reader refuses an attribute name that is null" {
-    // OB80: the reader stored a null attribute name (string 0 of the heap),
-    // and every lookup that reached it threw "requires a concrete string",
-    // so the names behind it in the class could not be found; the
-    // specialiser's lookup threw on its own thread. The first pass now
-    // refuses the row.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB80: the reader stored a null attribute name (string 0 of the heap),
+        // and every lookup that reached it threw "requires a concrete string",
+        // so the names behind it in the class could not be found; the
+        // specialiser's lookup threw on its own thread. The first pass now
+        // refuses the row.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+        c.MVM_gc_allocate_gen2_default_set(tc);
+        defer c.MVM_gc_allocate_gen2_default_clear(tc);
 
-    const class_with_null_name: []const RowClass = &.{
-        .{ .key = newOpaqueType(tc, "KeyA"), .names = &.{ .{ .name = "$!a", .slot = 0 }, .{ .name = null, .slot = 1 } } },
-    };
-    const row: ReprDataRow = .{ .attributes = referenceAttributes(2), .classes = class_with_null_name };
-    const result = try childRun(readRowInChild, .{ tc, row, .repr_data, 48 });
-    try result.expectThrew("Serialization error: P6opaque's name 1 of class 0 of the name map is null.");
-    try result.expectHas("state: no REPR data\n");
-    if (liveAllocatedBytes() != null) try result.expectHas("blocks left: about 0 KiB");
+        const class_with_null_name: []const RowClass = &.{
+            .{ .key = newOpaqueType(tc, "KeyA"), .names = &.{ .{ .name = "$!a", .slot = 0 }, .{ .name = null, .slot = 1 } } },
+        };
+        const row: ReprDataRow = .{ .attributes = referenceAttributes(2), .classes = class_with_null_name };
+        const result = try childRun(readRowInChild, .{ tc, row, .repr_data, 48 });
+        try result.expectThrew("Serialization error: P6opaque's name 1 of class 0 of the name map is null.");
+        try result.expectHas("state: no REPR data\n");
+        if (liveAllocatedBytes() != null) try result.expectHas("blocks left: about 0 KiB");
+    }
 }
 
 /// The flattened type of the row a child reads, whose mark its exit
@@ -2211,44 +2445,48 @@ fn readRowMarkInChild(tc: *c.MVMThreadContext, row: ReprDataRow, flattened_type:
 }
 
 test "a refused row leaves its flattened types unmarked" {
-    // The final review's m1 (traces llm/bench/kb-final-review.md): the
-    // second pass marked every flattened type as used as it read the
-    // type's reference, before the checks that need the tables could
-    // refuse the row. A refused row then left its flattened types marked,
-    // which can refuse a later first compose of such a type. The struct
-    // readers mark after their checks (nativecall.c); so does P6opaque's
-    // now, so that a refused row leaves nothing marked.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // The final review's m1 (traces llm/bench/kb-final-review.md): the
+        // second pass marked every flattened type as used as it read the
+        // type's reference, before the checks that need the tables could
+        // refuse the row. A refused row then left its flattened types marked,
+        // which can refuse a later first compose of such a type. The struct
+        // readers mark after their checks (nativecall.c); so does P6opaque's
+        // now, so that a refused row leaves nothing marked.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+        c.MVM_gc_allocate_gen2_default_set(tc);
+        defer c.MVM_gc_allocate_gen2_default_clear(tc);
 
-    const types = Types.make(tc);
-    const key = newOpaqueType(tc, "Key");
-    // A reference in slot 0 and an integer in slot 1.
-    const attributes: []const RowAttribute = &.{ .{}, .{ .flattened = types.int64 } };
-    const one_class: []const RowClass = &.{.{ .key = key, .names = &.{ .{ .slot = 0 }, .{ .slot = 1 } } }};
-    var message_buffer: [160]u8 = undefined;
-    const Case = struct { row: ReprDataRow, message: ?[]const u8, printed: []const u8 = "state: no REPR data\n", used_after: []const u8 = "flattened type used: 0\n" };
-    const cases = [_]Case{
-        // The three refusals that need the tables.
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 0 }, .message = "Serialization error: P6opaque's int box slot 0 is not a flattened attribute." },
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .positional_delegate_slot = 1 }, .message = "Serialization error: P6opaque's positional delegate slot 1 is a flattened attribute." },
-        .{
-            .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = c.MVM_REPR_ID_P6int, .slot = 0 }} },
-            .message = try std.fmt.bufPrint(&message_buffer, "Serialization error: P6opaque's unbox slot 0 holds no attribute of REPR id {d}.", .{c.MVM_REPR_ID_P6int}),
-        },
-        // A sound row marks the type its slot was laid out from.
-        .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 1 }, .message = null, .printed = "state: 2 attributes, size 48\n", .used_after = "flattened type used: 1\n" },
-    };
-    for (cases, 0..) |case, case_index| {
-        errdefer std.debug.print("case {d}\n", .{case_index});
-        const result = try childRun(readRowMarkInChild, .{ tc, case.row, types.int64 });
-        if (case.message) |message| try result.expectThrew(message) else try result.expectReturned();
-        try result.expectHas("flattened type used before: 0\n");
-        try result.expectHas(case.printed);
-        try result.expectHas(case.used_after);
+        const types = Types.make(tc);
+        const key = newOpaqueType(tc, "Key");
+        // A reference in slot 0 and an integer in slot 1.
+        const attributes: []const RowAttribute = &.{ .{}, .{ .flattened = types.int64 } };
+        const one_class: []const RowClass = &.{.{ .key = key, .names = &.{ .{ .slot = 0 }, .{ .slot = 1 } } }};
+        var message_buffer: [160]u8 = undefined;
+        const Case = struct { row: ReprDataRow, message: ?[]const u8, printed: []const u8 = "state: no REPR data\n", used_after: []const u8 = "flattened type used: 0\n" };
+        const cases = [_]Case{
+            // The three refusals that need the tables.
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 0 }, .message = "Serialization error: P6opaque's int box slot 0 is not a flattened attribute." },
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .positional_delegate_slot = 1 }, .message = "Serialization error: P6opaque's positional delegate slot 1 is a flattened attribute." },
+            .{
+                .row = .{ .attributes = attributes, .classes = one_class, .unbox_pairs = &.{.{ .repr_id = c.MVM_REPR_ID_P6int, .slot = 0 }} },
+                .message = try std.fmt.bufPrint(&message_buffer, "Serialization error: P6opaque's unbox slot 0 holds no attribute of REPR id {d}.", .{c.MVM_REPR_ID_P6int}),
+            },
+            // A sound row marks the type its slot was laid out from.
+            .{ .row = .{ .attributes = attributes, .classes = one_class, .unbox_int_slot = 1 }, .message = null, .printed = "state: 2 attributes, size 48\n", .used_after = "flattened type used: 1\n" },
+        };
+        for (cases, 0..) |case, case_index| {
+            errdefer std.debug.print("case {d}\n", .{case_index});
+            const result = try childRun(readRowMarkInChild, .{ tc, case.row, types.int64 });
+            if (case.message) |message| try result.expectThrew(message) else try result.expectReturned();
+            try result.expectHas("flattened type used before: 0\n");
+            try result.expectHas(case.printed);
+            try result.expectHas(case.used_after);
+        }
     }
 }
 
@@ -2336,43 +2574,47 @@ fn changeTypeInChild(tc: *c.MVMThreadContext, base_attributes: []const Attribute
 }
 
 test "change_type refuses another layout of a shared class and leaves the object" {
-    // `change_type` compared the class keys of the two types and nothing
-    // of the classes: an object was given a type whose shared class had
-    // other attributes, or the same in other places, and its bytes were
-    // read as what they are not (a pointer as an integer, an integer as
-    // a pointer: a segmentation fault).
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // `change_type` compared the class keys of the two types and nothing
+        // of the classes: an object was given a type whose shared class had
+        // other attributes, or the same in other places, and its bytes were
+        // read as what they are not (a pointer as an integer, an integer as
+        // a pointer: a segmentation fault).
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const a_object: Attribute = .{ .name = "$!a" };
-    const a_int: Attribute = .{ .name = "$!a", .kind = .int64 };
-    const b_object: Attribute = .{ .name = "$!b" };
-    const pad_int: Attribute = .{ .name = "$!pad", .kind = .int64 };
-    const refusal = "Incompatible attribute layouts in P6opaque rebless for types Base and Mixin ";
-    const Case = struct { base: []const Attribute, mixin: []const Attribute, message: ?[]const u8, printed: []const u8 = "" };
-    const cases = [_]Case{
-        // The same layout, from two protocols with name strings of their own.
-        .{ .base = &.{ a_object, pad_int }, .mixin = &.{ a_object, pad_int }, .message = null, .printed = "$!a: the object bound\n$!pad: 2^40 + 1\n" },
-        .{ .base = &.{a_object}, .mixin = &.{a_int}, .message = refusal ++ "(class Shared, attribute 0: $!a and $!a)" },
-        .{ .base = &.{a_int}, .mixin = &.{a_object}, .message = refusal ++ "(class Shared, attribute 0: $!a and $!a)" },
-        .{ .base = &.{ a_object, b_object, .{ .name = "$!c" }, .{ .name = "$!d" } }, .mixin = &.{a_object}, .message = refusal ++ "(class Shared has 4 and 1 attributes)" },
-        .{ .base = &.{ a_object, b_object }, .mixin = &.{ b_object, a_object }, .message = refusal ++ "(class Shared, attribute 0: $!a and $!b)" },
-        .{ .base = &.{ pad_int, a_object }, .mixin = &.{ a_object, pad_int }, .message = refusal ++ "(class Shared, attribute 0: $!pad and $!a)" },
-        // A later attribute, and another width of the same REPR.
-        .{ .base = &.{ a_object, b_object }, .mixin = &.{ a_object, .{ .name = "$!other" } }, .message = refusal ++ "(class Shared, attribute 1: $!b and $!other)" },
-        .{ .base = &.{ a_object, pad_int }, .mixin = &.{ a_object, .{ .name = "$!pad", .kind = .int8 } }, .message = refusal ++ "(class Shared, attribute 1: $!pad and $!pad)" },
-    };
-    for (cases, 0..) |case, case_index| {
-        errdefer std.debug.print("case {d}\n", .{case_index});
-        const result = try childRun(changeTypeInChild, .{ tc, case.base, case.mixin });
-        if (case.message) |message| {
-            try result.expectThrew(message);
-            try result.expectHas("object: type as before, body as before\n");
-        } else {
-            try result.expectReturned();
-            try result.expectHas(case.printed);
-            try result.expectHas("object: type changed, body changed\n");
+        const a_object: Attribute = .{ .name = "$!a" };
+        const a_int: Attribute = .{ .name = "$!a", .kind = .int64 };
+        const b_object: Attribute = .{ .name = "$!b" };
+        const pad_int: Attribute = .{ .name = "$!pad", .kind = .int64 };
+        const refusal = "Incompatible attribute layouts in P6opaque rebless for types Base and Mixin ";
+        const Case = struct { base: []const Attribute, mixin: []const Attribute, message: ?[]const u8, printed: []const u8 = "" };
+        const cases = [_]Case{
+            // The same layout, from two protocols with name strings of their own.
+            .{ .base = &.{ a_object, pad_int }, .mixin = &.{ a_object, pad_int }, .message = null, .printed = "$!a: the object bound\n$!pad: 2^40 + 1\n" },
+            .{ .base = &.{a_object}, .mixin = &.{a_int}, .message = refusal ++ "(class Shared, attribute 0: $!a and $!a)" },
+            .{ .base = &.{a_int}, .mixin = &.{a_object}, .message = refusal ++ "(class Shared, attribute 0: $!a and $!a)" },
+            .{ .base = &.{ a_object, b_object, .{ .name = "$!c" }, .{ .name = "$!d" } }, .mixin = &.{a_object}, .message = refusal ++ "(class Shared has 4 and 1 attributes)" },
+            .{ .base = &.{ a_object, b_object }, .mixin = &.{ b_object, a_object }, .message = refusal ++ "(class Shared, attribute 0: $!a and $!b)" },
+            .{ .base = &.{ pad_int, a_object }, .mixin = &.{ a_object, pad_int }, .message = refusal ++ "(class Shared, attribute 0: $!pad and $!a)" },
+            // A later attribute, and another width of the same REPR.
+            .{ .base = &.{ a_object, b_object }, .mixin = &.{ a_object, .{ .name = "$!other" } }, .message = refusal ++ "(class Shared, attribute 1: $!b and $!other)" },
+            .{ .base = &.{ a_object, pad_int }, .mixin = &.{ a_object, .{ .name = "$!pad", .kind = .int8 } }, .message = refusal ++ "(class Shared, attribute 1: $!pad and $!pad)" },
+        };
+        for (cases, 0..) |case, case_index| {
+            errdefer std.debug.print("case {d}\n", .{case_index});
+            const result = try childRun(changeTypeInChild, .{ tc, case.base, case.mixin });
+            if (case.message) |message| {
+                try result.expectThrew(message);
+                try result.expectHas("object: type as before, body as before\n");
+            } else {
+                try result.expectReturned();
+                try result.expectHas(case.printed);
+                try result.expectHas("object: type changed, body changed\n");
+            }
         }
     }
 }
@@ -2391,15 +2633,19 @@ fn changeToUncomposedTypeInChild(tc: *c.MVMThreadContext) void {
 }
 
 test "change_type refuses a type that is not composed" {
-    // OB70: the new type's REPR data was read without asking whether
-    // there is any: a segmentation fault.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB70: the new type's REPR data was read without asking whether
+        // there is any: a segmentation fault.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const result = try childRun(changeToUncomposedTypeInChild, .{tc});
-    try result.expectThrew("P6opaque: must compose Mixin before using change_type");
-    try result.expectHas("object: type as before, body as before\n");
+        const result = try childRun(changeToUncomposedTypeInChild, .{tc});
+        try result.expectThrew("P6opaque: must compose Mixin before using change_type");
+        try result.expectHas("object: type as before, body as before\n");
+    }
 }
 
 /// In a child: an object of a type with a big integer attribute `$!held`,
@@ -2432,20 +2678,24 @@ fn changeTypeAddingBigIntegerInChild(tc: *c.MVMThreadContext) void {
 }
 
 test "change_type initializes the flattened attributes the new type adds" {
-    // OB69: the body the object gets is zeroes where the new type adds
-    // attributes, and nothing ran their REPR's `initialize`. A big
-    // integer of all zeroes is one "with digits" whose digits are a null
-    // pointer: reading it was a segmentation fault. An object created of
-    // the mixin type reads 0. The attribute the object had keeps its
-    // value, which lies outside the body.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB69: the body the object gets is zeroes where the new type adds
+        // attributes, and nothing ran their REPR's `initialize`. A big
+        // integer of all zeroes is one "with digits" whose digits are a null
+        // pointer: reading it was a segmentation fault. An object created of
+        // the mixin type reads 0. The attribute the object had keeps its
+        // value, which lies outside the body.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const result = try childRun(changeTypeAddingBigIntegerInChild, .{tc});
-    try result.expectReturned();
-    try result.expectHas("$!added: 0\n");
-    try result.expectHas("$!held: 2^40 + 0\n");
+        const result = try childRun(changeTypeAddingBigIntegerInChild, .{tc});
+        try result.expectReturned();
+        try result.expectHas("$!added: 0\n");
+        try result.expectHas("$!held: 2^40 + 0\n");
+    }
 }
 
 /// Reads the integer attribute `name` of the class `key` through the type
@@ -2529,27 +2779,31 @@ fn changeTypeTwiceInChild(tc: *c.MVMThreadContext, first_change: FirstChange) vo
 }
 
 test "change_type initializes what a second change adds, whatever the first did to the body" {
-    // The initialize of OB69's fix on a body that an earlier change of
-    // type replaced, on one that holds an attribute the earlier change
-    // initialized and the program bound since (which must keep its value:
-    // a second initialize would make it 0 and lose its digits), and on an
-    // object whose earlier change found room for its attribute in the
-    // body the object was created with.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // The initialize of OB69's fix on a body that an earlier change of
+        // type replaced, on one that holds an attribute the earlier change
+        // initialized and the program bound since (which must keep its value:
+        // a second initialize would make it 0 and lose its digits), and on an
+        // object whose earlier change found room for its attribute in the
+        // body the object was created with.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const Case = struct { first_change: FirstChange, printed: []const []const u8 };
-    const cases = [_]Case{
-        .{ .first_change = .replaces_the_body, .printed = &.{ "the first change: a new body\n", "$!shared: 7\n", "$!big: 0\n", "$!big after a bind: 2^40 + 1\n" } },
-        .{ .first_change = .adds_a_big_integer, .printed = &.{ "the first change: a new body\n", "$!extra after the first change: 0\n", "$!shared: 7\n", "$!extra: 2^40 + 0\n", "$!big: 0\n", "$!big after a bind: 2^40 + 1\n" } },
-        .{ .first_change = .keeps_the_size, .printed = &.{ "the first change: no new body\n", "$!shared: 7\n", "$!extra: 9\n", "$!big: 0\n", "$!big after a bind: 2^40 + 1\n" } },
-    };
-    for (cases) |case| {
-        errdefer std.debug.print("the first change: {s}\n", .{@tagName(case.first_change)});
-        const result = try childRun(changeTypeTwiceInChild, .{ tc, case.first_change });
-        try result.expectReturned();
-        for (case.printed) |line| try result.expectHas(line);
+        const Case = struct { first_change: FirstChange, printed: []const []const u8 };
+        const cases = [_]Case{
+            .{ .first_change = .replaces_the_body, .printed = &.{ "the first change: a new body\n", "$!shared: 7\n", "$!big: 0\n", "$!big after a bind: 2^40 + 1\n" } },
+            .{ .first_change = .adds_a_big_integer, .printed = &.{ "the first change: a new body\n", "$!extra after the first change: 0\n", "$!shared: 7\n", "$!extra: 2^40 + 0\n", "$!big: 0\n", "$!big after a bind: 2^40 + 1\n" } },
+            .{ .first_change = .keeps_the_size, .printed = &.{ "the first change: no new body\n", "$!shared: 7\n", "$!extra: 9\n", "$!big: 0\n", "$!big after a bind: 2^40 + 1\n" } },
+        };
+        for (cases) |case| {
+            errdefer std.debug.print("the first change: {s}\n", .{@tagName(case.first_change)});
+            const result = try childRun(changeTypeTwiceInChild, .{ tc, case.first_change });
+            try result.expectReturned();
+            for (case.printed) |line| try result.expectHas(line);
+        }
     }
 }
 
@@ -2583,72 +2837,80 @@ fn changeTypeOfShortObjectInChild(tc: *c.MVMThreadContext) void {
 }
 
 test "change_type initializes an attribute of a shared class that lies past what the object holds" {
-    // An object can hold less than its type says (its type grew in a
-    // repossession and nothing read the object since). The body it gets
-    // in a change of type is zeroes from where the object ended, for the
-    // attributes of the shared classes too, and a big integer there needs
-    // its initialize as one of an added class does.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // An object can hold less than its type says (its type grew in a
+        // repossession and nothing read the object since). The body it gets
+        // in a change of type is zeroes from where the object ended, for the
+        // attributes of the shared classes too, and a big integer there needs
+        // its initialize as one of an added class does.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const result = try childRun(changeTypeOfShortObjectInChild, .{tc});
-    try result.expectReturned();
-    try result.expectHas("$!shared: 7\n");
-    try result.expectHas("$!big: 0\n");
+        const result = try childRun(changeTypeOfShortObjectInChild, .{tc});
+        try result.expectReturned();
+        try result.expectHas("$!shared: 7\n");
+        try result.expectHas("$!big: 0\n");
+    }
 }
 
 test "change_type copies no more of an object than the object holds" {
-    // The read bound of `allocate_replaced_body` (Task 2 of the other
-    // known bugs, review finding M3): an object says a type that is
-    // larger than the object was allocated for. The copy into the body of
-    // a still larger type took as many bytes as that type has, which are
-    // the bytes of whatever lies behind the object. Here a second object
-    // lies behind it in the nursery, its attributes all bits set.
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    c.MVM_gc_allocate_gen2_default_set(tc);
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // The read bound of `allocate_replaced_body` (Task 2 of the other
+        // known bugs, review finding M3): an object says a type that is
+        // larger than the object was allocated for. The copy into the body of
+        // a still larger type took as many bytes as that type has, which are
+        // the bytes of whatever lies behind the object. Here a second object
+        // lies behind it in the nursery, its attributes all bits set.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+        c.MVM_gc_allocate_gen2_default_set(tc);
 
-    const types = Types.make(tc);
-    const shared_key = newOpaqueType(tc, "Shared");
-    const extra_key = newOpaqueType(tc, "Extra");
-    const added_key = newOpaqueType(tc, "Added");
-    const shared_class: Class = .{ .key = shared_key, .attributes = &.{.{ .name = "$!a", .kind = .int64 }} };
-    const extra_class: Class = .{ .key = extra_key, .attributes = &.{ .{ .name = "$!b", .kind = .int64 }, .{ .name = "$!c", .kind = .int64 }, .{ .name = "$!d", .kind = .int64 } } };
-    const small_type = newOpaqueType(tc, "Small");
-    c.MVM_repr_compose(tc, small_type, composeProtocol(tc, &types, &.{shared_class}));
-    const large_type = newOpaqueType(tc, "Large");
-    c.MVM_repr_compose(tc, large_type, composeProtocol(tc, &types, &.{ extra_class, shared_class }));
-    const mixin_type = newMixinType(tc, "Mixin");
-    c.MVM_repr_compose(tc, mixin_type, composeProtocol(tc, &types, &.{ .{ .key = added_key, .attributes = &.{.{ .name = "$!added", .kind = .int64 }} }, extra_class, shared_class }));
-    const large_st: *c.MVMSTable = large_type.st;
+        const types = Types.make(tc);
+        const shared_key = newOpaqueType(tc, "Shared");
+        const extra_key = newOpaqueType(tc, "Extra");
+        const added_key = newOpaqueType(tc, "Added");
+        const shared_class: Class = .{ .key = shared_key, .attributes = &.{.{ .name = "$!a", .kind = .int64 }} };
+        const extra_class: Class = .{ .key = extra_key, .attributes = &.{ .{ .name = "$!b", .kind = .int64 }, .{ .name = "$!c", .kind = .int64 }, .{ .name = "$!d", .kind = .int64 } } };
+        const small_type = newOpaqueType(tc, "Small");
+        c.MVM_repr_compose(tc, small_type, composeProtocol(tc, &types, &.{shared_class}));
+        const large_type = newOpaqueType(tc, "Large");
+        c.MVM_repr_compose(tc, large_type, composeProtocol(tc, &types, &.{ extra_class, shared_class }));
+        const mixin_type = newMixinType(tc, "Mixin");
+        c.MVM_repr_compose(tc, mixin_type, composeProtocol(tc, &types, &.{ .{ .key = added_key, .attributes = &.{.{ .name = "$!added", .kind = .int64 }} }, extra_class, shared_class }));
+        const large_st: *c.MVMSTable = large_type.st;
 
-    // The two objects, one behind the other in the nursery.
-    c.MVM_gc_allocate_gen2_default_clear(tc);
-    const object: *Object = c.MVM_repr_alloc_init(tc, small_type);
-    const neighbour: *Object = c.MVM_repr_alloc_init(tc, large_type);
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    defer c.MVM_gc_allocate_gen2_default_clear(tc);
-    try expectEqual(@intFromPtr(object) + object.header.size, @intFromPtr(neighbour));
-    const small_st: *c.MVMSTable = small_type.st;
-    small_st.REPR.*.attr_funcs.bind_attribute.?(tc, small_st, object, bodyOf(object), shared_key, vmString(tc, "$!a"), c.MVM_NO_HINT, .{ .i64 = 0x1111111111111111 }, c.MVM_reg_int64);
-    for ([_][*:0]const u8{ "$!b", "$!c", "$!d" }) |name|
-        large_st.REPR.*.attr_funcs.bind_attribute.?(tc, large_st, neighbour, bodyOf(neighbour), extra_key, vmString(tc, name), c.MVM_NO_HINT, .{ .i64 = -1 }, c.MVM_reg_int64);
-    large_st.REPR.*.attr_funcs.bind_attribute.?(tc, large_st, neighbour, bodyOf(neighbour), shared_key, vmString(tc, "$!a"), c.MVM_NO_HINT, .{ .i64 = -1 }, c.MVM_reg_int64);
+        // The two objects, one behind the other in the nursery.
+        c.MVM_gc_allocate_gen2_default_clear(tc);
+        const object: *Object = c.MVM_repr_alloc_init(tc, small_type);
+        const neighbour: *Object = c.MVM_repr_alloc_init(tc, large_type);
+        c.MVM_gc_allocate_gen2_default_set(tc);
+        defer c.MVM_gc_allocate_gen2_default_clear(tc);
+        try expectEqual(@intFromPtr(object) + object.header.size, @intFromPtr(neighbour));
+        const small_st: *c.MVMSTable = small_type.st;
+        small_st.REPR.*.attr_funcs.bind_attribute.?(tc, small_st, object, bodyOf(object), shared_key, vmString(tc, "$!a"), c.MVM_NO_HINT, .{ .i64 = 0x1111111111111111 }, c.MVM_reg_int64);
+        for ([_][*:0]const u8{ "$!b", "$!c", "$!d" }) |name|
+            large_st.REPR.*.attr_funcs.bind_attribute.?(tc, large_st, neighbour, bodyOf(neighbour), extra_key, vmString(tc, name), c.MVM_NO_HINT, .{ .i64 = -1 }, c.MVM_reg_int64);
+        large_st.REPR.*.attr_funcs.bind_attribute.?(tc, large_st, neighbour, bodyOf(neighbour), shared_key, vmString(tc, "$!a"), c.MVM_NO_HINT, .{ .i64 = -1 }, c.MVM_reg_int64);
 
-    // The object says the large type and holds the small one's body.
-    object.st = large_st;
-    large_st.REPR.*.change_type.?(tc, object, mixin_type);
-    // The collector frees the new body with the object.
-    const body: *const c.MVMP6opaqueBody = @ptrCast(@alignCast(bodyOf(object)));
-    const new_body: [*]const u8 = @ptrCast(body.replaced.?);
-    const new_body_size = mixin_type.st.*.size - @sizeOf(c.MVMObject);
-    try expectEqual(@as(usize, 48), new_body_size);
-    // The pointer to a replaced body, then `$!a`, then zeroes.
-    var expected_body: [48]u8 = @splat(0);
-    @memset(expected_body[8..16], 0x11);
-    try std.testing.expectEqualSlices(u8, &expected_body, new_body[0..new_body_size]);
+        // The object says the large type and holds the small one's body.
+        object.st = large_st;
+        large_st.REPR.*.change_type.?(tc, object, mixin_type);
+        // The collector frees the new body with the object.
+        const body: *const c.MVMP6opaqueBody = @ptrCast(@alignCast(bodyOf(object)));
+        const new_body: [*]const u8 = @ptrCast(body.replaced.?);
+        const new_body_size = mixin_type.st.*.size - @sizeOf(c.MVMObject);
+        try expectEqual(@as(usize, 48), new_body_size);
+        // The pointer to a replaced body, then `$!a`, then zeroes.
+        var expected_body: [48]u8 = @splat(0);
+        @memset(expected_body[8..16], 0x11);
+        try std.testing.expectEqualSlices(u8, &expected_body, new_body[0..new_body_size]);
+    }
 }
 
 // OB193 (traces llm/bench/cfix-open-bugs.md): the reader stubs a type's
@@ -2693,13 +2955,1028 @@ fn collectObjectWithoutReprDataInChild(tc: *c.MVMThreadContext) void {
 }
 
 test "an object whose STable has no REPR data is marked and freed by full collections (OB193)" {
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+        const result = try childRun(collectObjectWithoutReprDataInChild, .{tc});
+        try result.expectHas("REPR data: none\n");
+        try result.expectHas("marked: the object kept\n");
+        try result.expectHas("freed\n");
+        try result.expectReturned();
+    }
+}
+
+// ---- twin tests: the two sides held to each other ----------------------------------
+
+/// One class of a twin case, most derived first in a case's list.
+const TwinClass = struct { attributes: []const Attribute = &.{}, parent_count: usize = 0 };
+
+/// One type of the twin tests: its classes, and what its objects can be
+/// asked (a transcript skips what would throw for the type).
+const TwinCase = struct {
+    name: []const u8,
+    classes: []const TwinClass,
+};
+
+/// The types the twin tests compose, on each side from one protocol.
+const twin_cases = [_]TwinCase{
+    .{ .name = "every kind of attribute, two classes, multiple inheritance", .classes = &.{
+        .{ .parent_count = 2, .attributes = &.{
+            .{ .name = "$!big", .kind = .bigint, .box_target = true },
+            .{ .name = "$!narrow", .kind = .int8 },
+            .{ .name = "$!hash", .associative_delegate = true, .auto_viv = true },
+        } },
+        .{ .attributes = &.{
+            .{ .name = "$!list", .positional_delegate = true, .auto_viv = true },
+            .{ .name = "$!text", .kind = .str, .box_target = true },
+            .{ .name = "$!count", .kind = .int64 },
+            .{ .name = "$!ratio", .kind = .num64, .box_target = true },
+        } },
+    } },
+    .{ .name = "no class", .classes = &.{} },
+    .{ .name = "one class without attributes", .classes = &.{.{}} },
+    .{ .name = "single inheritance, three classes, the middle one empty, references only", .classes = &.{
+        .{ .parent_count = 1, .attributes = &.{ .{ .name = "$!c" }, .{ .name = "$!d" } } },
+        .{ .parent_count = 1 },
+        .{ .attributes = &.{.{ .name = "$!a" }} },
+    } },
+    .{ .name = "an int box target", .classes = &.{.{ .attributes = &.{.{ .name = "$!value", .kind = .int64, .box_target = true }} }} },
+    .{ .name = "a uint box target", .classes = &.{.{ .attributes = &.{.{ .name = "$!value", .kind = .uint64, .box_target = true }} }} },
+    .{ .name = "an int and a uint box target", .classes = &.{.{ .attributes = &.{
+        .{ .name = "$!signed", .kind = .int64, .box_target = true },
+        .{ .name = "$!unsigned", .kind = .uint64, .box_target = true },
+    } }} },
+    .{ .name = "a num box target", .classes = &.{.{ .attributes = &.{.{ .name = "$!value", .kind = .num64, .box_target = true }} }} },
+    .{ .name = "a str box target", .classes = &.{.{ .attributes = &.{.{ .name = "$!value", .kind = .str, .box_target = true }} }} },
+    .{ .name = "a big integer box target after a byte", .classes = &.{.{ .attributes = &.{
+        .{ .name = "$!flag", .kind = .int8 },
+        .{ .name = "$!value", .kind = .bigint, .box_target = true },
+    } }} },
+    .{ .name = "a positional delegate without a value to vivify", .classes = &.{.{ .attributes = &.{.{ .name = "$!list", .positional_delegate = true }} }} },
+    .{ .name = "bytes between wider attributes, and a native call site", .classes = &.{
+        .{ .parent_count = 1, .attributes = &.{ .{ .name = "$!site", .kind = .native_call }, .{ .name = "$!last", .kind = .int8 } } },
+        .{ .attributes = &.{ .{ .name = "$!first", .kind = .int8 }, .{ .name = "$!wide", .kind = .int64 }, .{ .name = "$!second", .kind = .int8 }, .{ .name = "$!reference" } } },
+    } },
+};
+
+/// A twin case composed on each side: the two types, of one protocol (the
+/// same class keys, name strings, flattened types and auto-vivification
+/// values), so what the two sides leave is compared pointer for pointer.
+const Twins = struct {
+    zig_type: *Object,
+    library_type: *Object,
+    keys: [8]*Object,
+
+    /// The type of `side`.
+    fn typeOf(twins: *const Twins, side: *const Side) *Object {
+        return if (side == &zig_side) twins.zig_type else twins.library_type;
+    }
+};
+
+/// Composes `twin_case` on each side. The caller has set the gen2 default.
+fn composeTwins(tc: *c.MVMThreadContext, types: *const Types, twin_case: *const TwinCase) Twins {
+    var twins: Twins = undefined;
+    var classes: [8]Class = undefined;
+    // A class key is a type object that nothing composes: of either side.
+    side_under_test = &library_side;
+    // A case with fewer classes than keys has the first key, or a key of
+    // no class, in the places behind them.
+    twins.keys = @splat(newOpaqueType(tc, "Key"));
+    for (twin_case.classes, 0..) |twin_class, class_index| {
+        if (class_index > 0) twins.keys[class_index] = newOpaqueType(tc, "Key");
+        classes[class_index] = .{ .key = twins.keys[class_index], .attributes = twin_class.attributes, .parent_count = twin_class.parent_count };
+    }
+    const info = composeProtocol(tc, types, classes[0..twin_case.classes.len]);
+    side_under_test = &zig_side;
+    twins.zig_type = newOpaqueType(tc, "Twin");
+    c.MVM_repr_compose(tc, twins.zig_type, info);
+    side_under_test = &library_side;
+    twins.library_type = newOpaqueType(tc, "Twin");
+    c.MVM_repr_compose(tc, twins.library_type, info);
+    return twins;
+}
+
+/// That the REPR data of the two sides is the same, field by field: every
+/// number, every table NULL where the other's is NULL (the ruling R8; the
+/// table is in the header of reprs/P6opaque.zig), and every entry, the
+/// pointers the same pointers. Past the name map's end mark nothing is
+/// compared: the reader sets the mark's class key and nothing else of it.
+/// The auto-vivification values are the same objects after a compose of
+/// one protocol; a row holds a copy of such a value, and each read of the
+/// row makes an object of its own (`.same_types`).
+fn expectTwinReprData(zig_data: *const ReprData, library_data: *const ReprData, auto_viv_values: enum { same_objects, same_types }) !void {
+    inline for (.{ "num_attributes", "pos_del_slot", "ass_del_slot", "mi", "unbox_int_slot", "unbox_uint_slot", "unbox_num_slot", "unbox_str_slot", "gc_obj_mark_offsets_count" }) |field_name| {
+        errdefer std.debug.print("field {s}\n", .{field_name});
+        try expectEqual(@field(library_data, field_name), @field(zig_data, field_name));
+    }
+    inline for (.{ "gc_obj_mark_offsets", "attribute_offsets", "flattened_stables", "auto_viv_values", "unbox_slots", "name_to_index_mapping", "initialize_slots", "gc_mark_slots", "gc_cleanup_slots" }) |field_name| {
+        errdefer std.debug.print("field {s}: NULL on one side\n", .{field_name});
+        try expectEqual(@field(library_data, field_name) == null, @field(zig_data, field_name) == null);
+    }
+    const attribute_count: usize = library_data.num_attributes;
+    if (library_data.attribute_offsets != null)
+        try std.testing.expectEqualSlices(u16, library_data.attribute_offsets[0..attribute_count], zig_data.attribute_offsets[0..attribute_count]);
+    if (library_data.flattened_stables != null) {
+        for (0..attribute_count) |slot| try expectEqual(@intFromPtr(library_data.flattened_stables[slot]), @intFromPtr(zig_data.flattened_stables[slot]));
+    }
+    if (library_data.auto_viv_values != null) {
+        for (0..attribute_count) |slot| {
+            const library_value: ?*Object = library_data.auto_viv_values[slot];
+            const zig_value: ?*Object = zig_data.auto_viv_values[slot];
+            switch (auto_viv_values) {
+                .same_objects => try expectEqual(@intFromPtr(library_value), @intFromPtr(zig_value)),
+                .same_types => {
+                    try expectEqual(library_value == null, zig_value == null);
+                    if (library_value) |value| {
+                        try expectEqual(@intFromPtr(value.st), @intFromPtr(zig_value.?.st));
+                        try expectEqual(value.header.flags1 & c.MVM_CF_TYPE_OBJECT, zig_value.?.header.flags1 & c.MVM_CF_TYPE_OBJECT);
+                    }
+                },
+            }
+        }
+    }
+    if (library_data.gc_obj_mark_offsets != null) {
+        const mark_count: usize = library_data.gc_obj_mark_offsets_count;
+        try std.testing.expectEqualSlices(u16, library_data.gc_obj_mark_offsets[0..mark_count], zig_data.gc_obj_mark_offsets[0..mark_count]);
+    }
+    if (library_data.unbox_slots != null)
+        try std.testing.expectEqualSlices(u16, library_data.unbox_slots[0..c.MVM_REPR_MAX_COUNT], zig_data.unbox_slots[0..c.MVM_REPR_MAX_COUNT]);
+    if (library_data.name_to_index_mapping != null) {
+        var class_index: usize = 0;
+        while (library_data.name_to_index_mapping[class_index].class_key != null) : (class_index += 1) {
+            errdefer std.debug.print("name map entry {d}\n", .{class_index});
+            const library_entry = &library_data.name_to_index_mapping[class_index];
+            const zig_entry = &zig_data.name_to_index_mapping[class_index];
+            try expectEqual(@intFromPtr(library_entry.class_key), @intFromPtr(zig_entry.class_key));
+            try expectEqual(library_entry.num_attrs, zig_entry.num_attrs);
+            try expectEqual(library_entry.names == null, zig_entry.names == null);
+            try expectEqual(library_entry.slots == null, zig_entry.slots == null);
+            for (0..library_entry.num_attrs) |name_index| {
+                try expectEqual(@intFromPtr(library_entry.names[name_index]), @intFromPtr(zig_entry.names[name_index]));
+                try expectEqual(library_entry.slots[name_index], zig_entry.slots[name_index]);
+            }
+        }
+        try expect(zig_data.name_to_index_mapping[class_index].class_key == null);
+    }
+    inline for (.{ "initialize_slots", "gc_mark_slots", "gc_cleanup_slots" }) |list_name| {
+        errdefer std.debug.print("list {s}\n", .{list_name});
+        const library_list: [*]const i16 = @field(library_data, list_name);
+        const zig_list: [*]const i16 = @field(zig_data, list_name);
+        var list_index: usize = 0;
+        while (library_list[list_index] != -1) : (list_index += 1) try expectEqual(library_list[list_index], zig_list[list_index]);
+        try expectEqual(@as(i16, -1), zig_list[list_index]);
+    }
+    inline for (.{ "inlineable", "bits", "align", "boxed_primitive", "can_box", "is_unsigned" }) |field_name| {
+        errdefer std.debug.print("storage spec field {s}\n", .{field_name});
+        try expectEqual(@field(library_data.storage_spec, field_name), @field(zig_data.storage_spec, field_name));
+    }
+}
+
+test "twins: compose leaves the same REPR data on the two sides, NULL where the other has NULL" {
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
 
-    const result = try childRun(collectObjectWithoutReprDataInChild, .{tc});
-    try result.expectHas("REPR data: none\n");
-    try result.expectHas("marked: the object kept\n");
-    try result.expectHas("freed\n");
-    try result.expectReturned();
+    const types = Types.make(tc);
+    for (&twin_cases) |*twin_case| {
+        errdefer std.debug.print("case: {s}\n", .{twin_case.name});
+        const twins = composeTwins(tc, &types, twin_case);
+        const zig_st: *c.MVMSTable = twins.zig_type.st;
+        const library_st: *c.MVMSTable = twins.library_type.st;
+        try expect(zig_st.REPR == test_table);
+        try expect(library_st.REPR == opaqueOpsOf(tc, &library_side));
+        try expectEqual(library_st.size, zig_st.size);
+        try expectTwinReprData(reprDataOf(zig_st).?, reprDataOf(library_st).?, .same_objects);
+        // The spec each side hands out is the one in its REPR data.
+        const zig_spec: *const c.MVMStorageSpec = zig_st.REPR.*.get_storage_spec.?(tc, zig_st);
+        try expectEqual(@intFromPtr(&reprDataOf(zig_st).?.storage_spec), @intFromPtr(zig_spec));
+        const library_spec: *const c.MVMStorageSpec = library_st.REPR.*.get_storage_spec.?(tc, library_st);
+        try expectEqual(@intFromPtr(&reprDataOf(library_st).?.storage_spec), @intFromPtr(library_spec));
+    }
+}
+
+test "twins: an uncomposed type has no REPR data, a size of 0 and the default storage spec" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    var specs: [2]c.MVMStorageSpec = undefined;
+    for (both_sides, 0..) |side, side_index| {
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        side_under_test = side;
+        const uncomposed_type = newOpaqueType(tc, "Uncomposed");
+        const st: *c.MVMSTable = uncomposed_type.st;
+        try expect(st.REPR == opaqueOpsOf(tc, side));
+        try expect(st.REPR_data == null);
+        try expectEqual(@as(u32, 0), st.size);
+        try expect(st.WHAT == uncomposed_type);
+        try expect(uncomposed_type.header.flags1 & c.MVM_CF_TYPE_OBJECT != 0);
+        // A type object is a header and no body.
+        try expectEqual(@as(u32, @sizeOf(c.MVMObject)), uncomposed_type.header.size);
+        specs[side_index] = st.REPR.*.get_storage_spec.?(tc, st).*;
+    }
+    try std.testing.expectEqualSlices(u8, std.mem.asBytes(&specs[1])[0..@offsetOf(c.MVMStorageSpec, "is_unsigned")], std.mem.asBytes(&specs[0])[0..@offsetOf(c.MVMStorageSpec, "is_unsigned")]);
+    try expectEqual(specs[1].is_unsigned, specs[0].is_unsigned);
+}
+
+test "twins: each side writes the row the other writes and reads it into the same REPR data" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const types = Types.make(tc);
+    var row_writer: RowWriter = undefined;
+    row_writer.init(tc);
+    defer row_writer.deinit();
+    for (&twin_cases) |*twin_case| {
+        errdefer std.debug.print("case: {s}\n", .{twin_case.name});
+        const twins = composeTwins(tc, &types, twin_case);
+        row_writer.noteNamesOf(tc, reprDataOf(twins.zig_type.st).?);
+
+        // The row, byte for byte.
+        var rows: [2][]u8 = undefined;
+        for (both_sides, 0..) |side, side_index| {
+            row_writer.grow.write_offset = 0;
+            const st: *c.MVMSTable = twins.typeOf(side).st;
+            st.REPR.*.serialize_repr_data.?(tc, st, &row_writer.grow.writer);
+            rows[side_index] = try std.testing.allocator.dupe(u8, row_writer.written());
+        }
+        defer for (rows) |row| std.testing.allocator.free(row);
+        try std.testing.expectEqualSlices(u8, rows[1], rows[0]);
+
+        // Read by each side, with the size of the STable's stub and without.
+        for ([_]bool{ true, false }) |with_held_size| {
+            errdefer std.debug.print("with the size held: {}\n", .{with_held_size});
+            var read_sts: [2]c.MVMSTable = undefined;
+            var read_offsets: [2]c.MVMint32 = undefined;
+            for (both_sides, 0..) |side, side_index| {
+                errdefer std.debug.print("side: {s}\n", .{side.name});
+                side_under_test = side;
+                read_sts[side_index] = unreadStable(tc, if (with_held_size) twins.typeOf(side).st.*.size else 0);
+                var row_reader: RowReader = undefined;
+                row_reader.init(&row_writer, rows[side_index]);
+                defer c.MVM_free(row_reader.reader);
+                const temp_roots_before = tc.num_temproots;
+                opaqueOpsOf(tc, side).deserialize_repr_data.?(tc, &read_sts[side_index], row_reader.reader);
+                try expectEqual(temp_roots_before, tc.num_temproots);
+                read_offsets[side_index] = row_reader.read_offset;
+                try expectSameReprData(tc, reprDataOf(twins.typeOf(side).st).?, reprDataOf(&read_sts[side_index]).?);
+                try expectEqual(twins.typeOf(side).st.*.size, read_sts[side_index].size);
+            }
+            try expectEqual(read_offsets[1], read_offsets[0]);
+            try expectEqual(read_sts[1].size, read_sts[0].size);
+            try expectTwinReprData(reprDataOf(&read_sts[0]).?, reprDataOf(&read_sts[1]).?, .same_types);
+            // What a side read is a set of blocks of the VM's allocator,
+            // which the other side frees (the reader's exchange hands REPR
+            // data from one STable to another).
+            opaqueOpsOf(tc, &library_side).gc_free_repr_data.?(tc, &read_sts[0]);
+            opaqueOpsOf(tc, &zig_side).gc_free_repr_data.?(tc, &read_sts[1]);
+            // Neither clears the STable's pointer (R8).
+            try expect(read_sts[0].REPR_data != null and read_sts[1].REPR_data != null);
+        }
+
+        // The size of a stub: what the row's start comes to.
+        var stub_sizes: [2]u32 = undefined;
+        var stub_offsets: [2]c.MVMint32 = undefined;
+        for (both_sides, 0..) |side, side_index| {
+            side_under_test = side;
+            var stub_st = unreadStable(tc, 0);
+            var row_reader: RowReader = undefined;
+            row_reader.init(&row_writer, rows[side_index]);
+            defer c.MVM_free(row_reader.reader);
+            opaqueOpsOf(tc, side).deserialize_stable_size.?(tc, &stub_st, row_reader.reader);
+            stub_sizes[side_index] = stub_st.size;
+            stub_offsets[side_index] = row_reader.read_offset;
+            try expect(stub_st.REPR_data == null);
+            try expectEqual(twins.typeOf(side).st.*.size, stub_st.size);
+        }
+        try expectEqual(stub_sizes[1], stub_sizes[0]);
+        try expectEqual(stub_offsets[1], stub_offsets[0]);
+    }
+}
+
+/// What one side answered, as text; the two sides' texts are compared.
+const Transcript = struct {
+    out: std.Io.Writer.Allocating,
+
+    fn init() Transcript {
+        return .{ .out = .init(std.testing.allocator) };
+    }
+    fn deinit(transcript: *Transcript) void {
+        transcript.out.deinit();
+    }
+    fn print(transcript: *Transcript, comptime format: []const u8, args: anytype) void {
+        transcript.out.writer.print(format, args) catch @panic("the transcript ran out of memory");
+    }
+    fn text(transcript: *Transcript) []const u8 {
+        return transcript.out.written();
+    }
+};
+
+/// Runs `transcribe` for each side on the type of `twin_case` that the
+/// side composed, and holds the two texts to each other. `transcribe` is
+/// `fn (tc, side, twins, types, *Transcript) void`.
+fn expectTwinTranscripts(tc: *c.MVMThreadContext, types: *const Types, twin_case: *const TwinCase, comptime transcribe: anytype) !void {
+    errdefer std.debug.print("case: {s}\n", .{twin_case.name});
+    const twins = composeTwins(tc, types, twin_case);
+    // A transcript may run a full collection, which frees what nothing
+    // refers to: the types of the other side, which runs after it, and the
+    // flattened types are held by a list that is rooted here.
+    var kept_alive: *Object = c.MVM_repr_alloc_init(tc, tc.instance.*.boot_types.BOOTArray);
+    c.MVM_gc_root_temp_push(tc, @ptrCast(&kept_alive));
+    defer c.MVM_gc_root_temp_pop(tc);
+    for ([_]*Object{ twins.zig_type, twins.library_type, types.int8, types.int64, types.num64, types.str, types.bigint, types.native_call, types.uint64 }) |kept_object|
+        c.MVM_repr_push_o(tc, kept_alive, kept_object);
+    for (twins.keys[0..twin_case.classes.len]) |key| c.MVM_repr_push_o(tc, kept_alive, key);
+    var transcripts: [2]Transcript = .{ .init(), .init() };
+    defer for (&transcripts) |*transcript| transcript.deinit();
+    for (both_sides, 0..) |side, side_index| {
+        side_under_test = side;
+        transcribe(tc, side, &twins, types, &transcripts[side_index]);
+    }
+    try expect(transcripts[1].text().len > 0);
+    try std.testing.expectEqualStrings(transcripts[1].text(), transcripts[0].text());
+    // With P6OPAQUE_TEST_TRANSCRIPTS in the environment, what the two sides
+    // agreed on is printed, for a reader of the test.
+    if (std.c.getenv("P6OPAQUE_TEST_TRANSCRIPTS") != null) std.debug.print("---- {s}\n{s}", .{ twin_case.name, transcripts[0].text() });
+}
+
+/// The class key and the attribute of `twin_case` at `slot`, counted as
+/// compose lays them out: the last class first.
+const SlotName = struct { key: *Object, attribute: Attribute };
+
+fn slotNames(twin_case: *const TwinCase, twins: *const Twins, buffer: *[16]SlotName) []const SlotName {
+    var slot_count: usize = 0;
+    var class_index = twin_case.classes.len;
+    while (class_index > 0) {
+        class_index -= 1;
+        for (twin_case.classes[class_index].attributes) |attribute| {
+            buffer[slot_count] = .{ .key = twins.keys[class_index], .attribute = attribute };
+            slot_count += 1;
+        }
+    }
+    return buffer[0..slot_count];
+}
+
+/// The register kind an attribute of `kind` is read and bound with.
+fn registerKindOf(kind: Kind) u16 {
+    return switch (kind) {
+        .object, .native_call => c.MVM_reg_obj,
+        .int8, .int64, .bigint => c.MVM_reg_int64,
+        .uint64 => c.MVM_reg_uint64,
+        .num64 => c.MVM_reg_num64,
+        .str => c.MVM_reg_str,
+    };
+}
+
+/// Prints what an attribute of `kind` read as.
+fn printRegister(transcript: *Transcript, tc: *c.MVMThreadContext, kind: Kind, value: c.MVMRegister, known_objects: []const *Object) void {
+    switch (kind) {
+        .object, .native_call => {
+            if (value.o == null) return transcript.print("NULL", .{});
+            if (value.o == tc.instance.*.VMNull) return transcript.print("VMNull", .{});
+            for (known_objects, 0..) |known_object, known_index| {
+                if (value.o == known_object) return transcript.print("known object {d}", .{known_index});
+            }
+            transcript.print("an object of REPR {d}, {s}", .{ value.o.*.st.*.REPR.*.ID, if (value.o.*.header.flags1 & c.MVM_CF_TYPE_OBJECT != 0) "a type object" else "concrete" });
+        },
+        .int8, .int64, .bigint => transcript.print("{d}", .{value.i64}),
+        .uint64 => transcript.print("{d}", .{value.u64}),
+        .num64 => transcript.print("{d}", .{value.n64}),
+        .str => {
+            if (value.s == null) return transcript.print("the null string", .{});
+            var text_buffer: [64]u8 = undefined;
+            const length: usize = value.s.*.body.num_graphs;
+            for (0..@min(length, text_buffer.len)) |index| text_buffer[index] = @intCast(c.MVM_string_get_grapheme_at(tc, value.s, @intCast(index)));
+            transcript.print("\"{s}\"", .{text_buffer[0..@min(length, text_buffer.len)]});
+        },
+    }
+}
+
+/// The value test `position` binds into an attribute of `kind`.
+fn valueToBind(tc: *c.MVMThreadContext, kind: Kind, position: usize, known_objects: []const *Object) c.MVMRegister {
+    return switch (kind) {
+        .object, .native_call => .{ .o = known_objects[position % known_objects.len] },
+        .int8 => .{ .i64 = 300 + @as(i64, @intCast(position)) },
+        .int64 => .{ .i64 = -(@as(i64, 1) << 40) - @as(i64, @intCast(position)) },
+        .bigint => .{ .i64 = (@as(i64, 1) << 50) + @as(i64, @intCast(position)) },
+        .uint64 => .{ .u64 = (@as(u64, 1) << 63) + position },
+        .num64 => .{ .n64 = 1.5 + @as(f64, @floatFromInt(position)) },
+        .str => .{ .s = vmString(tc, if (position % 2 == 0) "even" else "odd") },
+    };
+}
+
+/// The attribute functions on an object of the side's type: every attribute
+/// asked for before it is bound, bound, and asked for again, by name and by
+/// hint; then the six functions of P6opaque.h that go by a type.
+fn transcribeAttributes(tc: *c.MVMThreadContext, side: *const Side, twins: *const Twins, types: *const Types, transcript: *Transcript) void {
+    _ = types;
+    const twin_case = current_twin_case;
+    const composed_type = twins.typeOf(side);
+    const st: *c.MVMSTable = composed_type.st;
+    const attr_funcs = &st.REPR.*.attr_funcs;
+    var slot_buffer: [16]SlotName = undefined;
+    const slots = slotNames(twin_case, twins, &slot_buffer);
+    const object: *Object = c.MVM_repr_alloc_init(tc, composed_type);
+    const known_objects = [_]*Object{ twins.keys[0], composed_type, object };
+
+    for (slots, 0..) |slot, position| {
+        const name = vmString(tc, slot.attribute.name);
+        const kind = slot.attribute.kind;
+        const hint = attr_funcs.hint_for.?(tc, st, slot.key, name);
+        transcript.print("{s}: hint {d}, initialized {d}", .{ slot.attribute.name, hint, @intFromBool(attr_funcs.is_attribute_initialized.?(tc, st, bodyOf(object), slot.key, name, hint) != 0) });
+        // A native call site is read as nothing but a reference to a box of
+        // it, and nothing binds one here.
+        if (kind == .native_call) {
+            transcript.print("\n", .{});
+            continue;
+        }
+        var value: c.MVMRegister = undefined;
+        attr_funcs.get_attribute.?(tc, st, object, bodyOf(object), slot.key, name, c.MVM_NO_HINT, &value, registerKindOf(kind));
+        transcript.print(", unbound ", .{});
+        printRegister(transcript, tc, kind, value, &known_objects);
+        if (kind == .object) {
+            // What was vivified is bound: the second read gives it again.
+            var second_value: c.MVMRegister = undefined;
+            attr_funcs.get_attribute.?(tc, st, object, bodyOf(object), slot.key, name, hint, &second_value, c.MVM_reg_obj);
+            transcript.print(" ({s} again)", .{if (second_value.o == value.o) "the same" else "another"});
+        }
+        attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), slot.key, name, if (position % 2 == 0) hint else c.MVM_NO_HINT, valueToBind(tc, kind, position, &known_objects), registerKindOf(kind));
+        attr_funcs.get_attribute.?(tc, st, object, bodyOf(object), slot.key, name, if (position % 2 == 0) c.MVM_NO_HINT else hint, &value, registerKindOf(kind));
+        transcript.print(", bound ", .{});
+        printRegister(transcript, tc, kind, value, &known_objects);
+        transcript.print(", initialized {d}", .{@intFromBool(attr_funcs.is_attribute_initialized.?(tc, st, bodyOf(object), slot.key, name, hint) != 0)});
+        if (kind != .object) {
+            // A flattened attribute read as an object is boxed into a new
+            // object of its type, and bound from one by a copy.
+            attr_funcs.get_attribute.?(tc, st, object, bodyOf(object), slot.key, name, hint, &value, c.MVM_reg_obj);
+            transcript.print(", boxed into REPR {d}", .{value.o.*.st.*.REPR.*.ID});
+            attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), slot.key, name, hint, value, c.MVM_reg_obj);
+            var value_again: c.MVMRegister = undefined;
+            attr_funcs.get_attribute.?(tc, st, object, bodyOf(object), slot.key, name, hint, &value_again, registerKindOf(kind));
+            transcript.print(", bound from the box ", .{});
+            printRegister(transcript, tc, kind, value_again, &known_objects);
+        }
+        if (kind == .object or kind == .int64) {
+            const atomic_kind: u16 = if (kind == .object) c.MVM_reg_obj else c.MVM_reg_int64;
+            const atomic_address = attr_funcs.attribute_as_atomic.?(tc, st, bodyOf(object), slot.key, name, atomic_kind);
+            transcript.print(", atomic at {d}", .{@intFromPtr(atomic_address) - @intFromPtr(object)});
+        }
+        const offset = side.attr_offset(tc, composed_type, slot.key, name);
+        transcript.print(", offset {d}, slot {d}", .{ offset, side.offset_to_attr_idx(tc, composed_type, offset) });
+        // A byte and a big integer are no arguments (the refusals are
+        // tested above).
+        if (kind != .int8 and kind != .bigint) {
+            var offset_out: usize = 0;
+            var arg_type: c.MVMCallsiteFlags = 0;
+            side.attr_offset_and_arg_type(tc, composed_type, slot.key, name, &offset_out, &arg_type);
+            transcript.print(", offset {d} with the argument type {d}", .{ offset_out, arg_type });
+        }
+        transcript.print("\n", .{});
+    }
+    // A name the class does not have, and a class the type does not have.
+    if (slots.len > 0) {
+        transcript.print("hint for a name not there: {d}; for a class not there: {d}\n", .{
+            attr_funcs.hint_for.?(tc, st, slots[0].key, vmString(tc, "$!absent")),
+            attr_funcs.hint_for.?(tc, st, composed_type, vmString(tc, slots[0].attribute.name)),
+        });
+    }
+    transcript.print("big integer offset {d}; a box keeps:", .{side.get_bigint_offset(tc, st)});
+    for ([_]u16{ c.MVM_reg_int64, c.MVM_reg_uint64, c.MVM_reg_num64, c.MVM_reg_str, c.MVM_reg_obj }) |register_kind|
+        transcript.print(" {d}", .{side.box_keeps_value(tc, st, register_kind)});
+    transcript.print("\nbody:", .{});
+    printBodyWords(transcript, object, &known_objects);
+}
+
+/// The twin case a transcript function is called for (a `transcribe`
+/// function has no parameter for it).
+var current_twin_case: *const TwinCase = undefined;
+
+/// The words of the object's body (of its replaced body when it has one),
+/// each as a number, or as `->` for a word that is no small number: a
+/// pointer, which is the same on the two sides only when they hold one
+/// object. Known objects print as themselves.
+fn printBodyWords(transcript: *Transcript, object: *Object, known_objects: []const *Object) void {
+    const own_body: *const c.MVMP6opaqueBody = @ptrCast(@alignCast(bodyOf(object)));
+    const replaced = own_body.replaced != null;
+    const words: [*]const u64 = if (own_body.replaced) |replaced_body| @ptrCast(@alignCast(replaced_body)) else @ptrCast(@alignCast(bodyOf(object)));
+    const word_count = (object.st.*.size - @sizeOf(c.MVMObject)) / 8;
+    transcript.print(" {s}", .{if (replaced) "replaced" else "in place"});
+    word: for (0..word_count) |word_index| {
+        // The first word of a body in place is the pointer to a replaced one.
+        const word = words[word_index];
+        for (known_objects, 0..) |known_object, known_index| {
+            if (word == @intFromPtr(known_object)) {
+                transcript.print(" known{d}", .{known_index});
+                continue :word;
+            }
+        }
+        if (word < (1 << 32) or word > ~@as(u64, 0) - (1 << 32)) transcript.print(" {x}", .{word}) else transcript.print(" ->", .{});
+    }
+    transcript.print("\n", .{});
+}
+
+test "twins: the attribute functions and the functions of P6opaque.h answer the same on the two sides" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const types = Types.make(tc);
+    for (&twin_cases) |*twin_case| {
+        current_twin_case = twin_case;
+        try expectTwinTranscripts(tc, &types, twin_case, transcribeAttributes);
+    }
+}
+
+/// The box functions on an object of the side's type: each one the type
+/// has a box target for, and the reads that fall back to another target.
+fn transcribeBoxes(tc: *c.MVMThreadContext, side: *const Side, twins: *const Twins, types: *const Types, transcript: *Transcript) void {
+    _ = types;
+    const composed_type = twins.typeOf(side);
+    const st: *c.MVMSTable = composed_type.st;
+    const repr_data = reprDataOf(st).?;
+    const box_funcs = &st.REPR.*.box_funcs;
+    const object: *Object = c.MVM_repr_alloc_init(tc, composed_type);
+    const body = bodyOf(object);
+    const has_int = repr_data.unbox_int_slot >= 0;
+    const has_uint = repr_data.unbox_uint_slot >= 0;
+    const int_is_big = has_int and repr_data.flattened_stables[@intCast(repr_data.unbox_int_slot)].*.REPR.*.ID == c.MVM_REPR_ID_P6bigint;
+
+    if (has_int) {
+        for ([_]i64{ 0, 42, -5, std.math.minInt(i64), std.math.maxInt(i64) }) |value| {
+            box_funcs.set_int.?(tc, st, object, body, value);
+            transcript.print("set_int {d}: get_int {d}", .{ value, box_funcs.get_int.?(tc, st, object, body) });
+            // A negative big integer is no unsigned one; a native integer's
+            // bits are read as they are.
+            if (!int_is_big or value >= 0) transcript.print(", get_uint {d}", .{box_funcs.get_uint.?(tc, st, object, body)});
+            transcript.print("\n", .{});
+        }
+    }
+    if (has_int or has_uint) {
+        for ([_]u64{ 0, 7, 1 << 62, (1 << 63) + 1, std.math.maxInt(u64) }) |value| {
+            box_funcs.set_uint.?(tc, st, object, body, value);
+            transcript.print("set_uint {d}: get_uint {d}", .{ value, box_funcs.get_uint.?(tc, st, object, body) });
+            if (!int_is_big or value <= std.math.maxInt(i64)) transcript.print(", get_int {d}", .{box_funcs.get_int.?(tc, st, object, body)});
+            transcript.print("\n", .{});
+        }
+    }
+    if (repr_data.unbox_num_slot >= 0) {
+        for ([_]f64{ 0.0, -1.5, 1e300 }) |value| {
+            box_funcs.set_num.?(tc, st, object, body, value);
+            transcript.print("set_num {d}: get_num {d}\n", .{ value, box_funcs.get_num.?(tc, st, object, body) });
+        }
+    }
+    if (repr_data.unbox_str_slot >= 0) {
+        transcript.print("get_str before a set: {s}\n", .{if (box_funcs.get_str.?(tc, st, object, body) == null) "the null string" else "a string"});
+        const text = vmString(tc, "boxed");
+        box_funcs.set_str.?(tc, st, object, body, text);
+        transcript.print("set_str: get_str gives {s}\n", .{if (box_funcs.get_str.?(tc, st, object, body) == text) "the string set" else "another"});
+    }
+    if (repr_data.unbox_slots != null) {
+        for (0..c.MVM_REPR_MAX_COUNT) |repr_id| {
+            if (repr_data.unbox_slots[repr_id] == 0xffff) continue;
+            const boxed_address = box_funcs.get_boxed_ref.?(tc, st, object, body, @intCast(repr_id));
+            transcript.print("get_boxed_ref of REPR {d}: at {d}\n", .{ repr_id, @intFromPtr(boxed_address.?) - @intFromPtr(object) });
+        }
+    }
+    const spec: *const c.MVMStorageSpec = st.REPR.*.get_storage_spec.?(tc, st);
+    transcript.print("spec: inlineable {d}, bits {d}, align {d}, boxed primitive {d}, can box {d}, unsigned {d}\n", .{ spec.inlineable, spec.bits, spec.@"align", spec.boxed_primitive, spec.can_box, spec.is_unsigned });
+    transcript.print("a box keeps:", .{});
+    for ([_]u16{ c.MVM_reg_int64, c.MVM_reg_uint64, c.MVM_reg_num64, c.MVM_reg_str }) |register_kind|
+        transcript.print(" {d}", .{side.box_keeps_value(tc, st, register_kind)});
+    transcript.print("\nbody:", .{});
+    printBodyWords(transcript, object, &.{});
+}
+
+test "twins: the box functions answer the same on the two sides" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const types = Types.make(tc);
+    for (&twin_cases) |*twin_case| try expectTwinTranscripts(tc, &types, twin_case, transcribeBoxes);
+}
+
+/// The delegate functions on an object of a type with a positional and an
+/// associative delegate, each with a value to vivify: every slot of
+/// `pos_funcs` and `ass_funcs` that P6opaque has, `elems`, and
+/// `MVM_P6opaque_at_pos`.
+fn transcribeDelegates(tc: *c.MVMThreadContext, side: *const Side, twins: *const Twins, types: *const Types, transcript: *Transcript) void {
+    _ = types;
+    const boot_types = &tc.instance.*.boot_types;
+    const composed_type = twins.typeOf(side);
+    const st: *c.MVMSTable = composed_type.st;
+    const pos_funcs = &st.REPR.*.pos_funcs;
+    const ass_funcs = &st.REPR.*.ass_funcs;
+    const object: *Object = c.MVM_repr_alloc_init(tc, composed_type);
+    const body = bodyOf(object);
+    const known_objects = [_]*Object{ twins.keys[0], twins.keys[1], composed_type };
+    var value: c.MVMRegister = undefined;
+
+    transcript.print("elems of nothing bound: {d}\n", .{st.REPR.*.elems.?(tc, st, object, body)});
+    pos_funcs.push.?(tc, st, object, body, .{ .o = known_objects[0] }, c.MVM_reg_obj);
+    pos_funcs.push.?(tc, st, object, body, .{ .o = known_objects[1] }, c.MVM_reg_obj);
+    pos_funcs.unshift.?(tc, st, object, body, .{ .o = known_objects[2] }, c.MVM_reg_obj);
+    transcript.print("after two pushes and an unshift: elems {d};", .{st.REPR.*.elems.?(tc, st, object, body)});
+    for (0..3) |index| {
+        pos_funcs.at_pos.?(tc, st, object, body, @intCast(index), &value, c.MVM_reg_obj);
+        transcript.print(" ", .{});
+        printRegister(transcript, tc, .object, value, &known_objects);
+    }
+    side.at_pos(tc, st, object, body, 1, &value, c.MVM_reg_obj);
+    transcript.print("; MVM_P6opaque_at_pos 1: ", .{});
+    printRegister(transcript, tc, .object, value, &known_objects);
+    pos_funcs.bind_pos.?(tc, st, object, body, 4, .{ .o = known_objects[1] }, c.MVM_reg_obj);
+    transcript.print("\nafter bind_pos 4: elems {d}", .{st.REPR.*.elems.?(tc, st, object, body)});
+    pos_funcs.set_elems.?(tc, st, object, body, 6);
+    transcript.print("; after set_elems 6: elems {d}", .{st.REPR.*.elems.?(tc, st, object, body)});
+    pos_funcs.set_elems.?(tc, st, object, body, 3);
+    pos_funcs.pop.?(tc, st, object, body, &value, c.MVM_reg_obj);
+    transcript.print("; after set_elems 3: pop ", .{});
+    printRegister(transcript, tc, .object, value, &known_objects);
+    pos_funcs.shift.?(tc, st, object, body, &value, c.MVM_reg_obj);
+    transcript.print(", shift ", .{});
+    printRegister(transcript, tc, .object, value, &known_objects);
+    const spliced_in: *Object = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    c.MVM_repr_push_o(tc, spliced_in, known_objects[2]);
+    c.MVM_repr_push_o(tc, spliced_in, known_objects[1]);
+    pos_funcs.splice.?(tc, st, object, body, spliced_in, 0, 1);
+    transcript.print("\nafter a splice of two for one: elems {d};", .{st.REPR.*.elems.?(tc, st, object, body)});
+    for (0..2) |index| {
+        pos_funcs.at_pos.?(tc, st, object, body, @intCast(index), &value, c.MVM_reg_obj);
+        transcript.print(" ", .{});
+        printRegister(transcript, tc, .object, value, &known_objects);
+    }
+
+    const hash_key: *Object = @ptrCast(vmString(tc, "key"));
+    transcript.print("\nexists_key before: {d}", .{ass_funcs.exists_key.?(tc, st, object, body, hash_key)});
+    ass_funcs.at_key.?(tc, st, object, body, hash_key, &value, c.MVM_reg_obj);
+    transcript.print("; at_key before: ", .{});
+    printRegister(transcript, tc, .object, value, &known_objects);
+    ass_funcs.bind_key.?(tc, st, object, body, hash_key, .{ .o = known_objects[1] }, c.MVM_reg_obj);
+    ass_funcs.at_key.?(tc, st, object, body, hash_key, &value, c.MVM_reg_obj);
+    transcript.print("; after bind_key: exists_key {d}, at_key ", .{ass_funcs.exists_key.?(tc, st, object, body, hash_key)});
+    printRegister(transcript, tc, .object, value, &known_objects);
+    ass_funcs.delete_key.?(tc, st, object, body, hash_key);
+    transcript.print("; after delete_key: exists_key {d}\n", .{ass_funcs.exists_key.?(tc, st, object, body, hash_key)});
+}
+
+/// A type with one delegate of each kind, each with a value to vivify.
+const delegates_twin_case: TwinCase = .{ .name = "a positional and an associative delegate", .classes = &.{
+    .{ .parent_count = 1, .attributes = &.{.{ .name = "$!hash", .associative_delegate = true, .auto_viv = true }} },
+    .{ .attributes = &.{ .{ .name = "$!count", .kind = .int64 }, .{ .name = "$!list", .positional_delegate = true, .auto_viv = true } } },
+} };
+
+/// A type with only an associative delegate: `elems` asks it.
+fn transcribeAssociativeElems(tc: *c.MVMThreadContext, side: *const Side, twins: *const Twins, types: *const Types, transcript: *Transcript) void {
+    _ = types;
+    const composed_type = twins.typeOf(side);
+    const st: *c.MVMSTable = composed_type.st;
+    const object: *Object = c.MVM_repr_alloc_init(tc, composed_type);
+    const body = bodyOf(object);
+    transcript.print("elems before: {d}", .{st.REPR.*.elems.?(tc, st, object, body)});
+    st.REPR.*.ass_funcs.bind_key.?(tc, st, object, body, @ptrCast(vmString(tc, "key")), .{ .o = composed_type }, c.MVM_reg_obj);
+    transcript.print("; after a bind_key: {d}\n", .{st.REPR.*.elems.?(tc, st, object, body)});
+}
+
+test "twins: the delegate functions answer the same on the two sides" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const types = Types.make(tc);
+    try expectTwinTranscripts(tc, &types, &delegates_twin_case, transcribeDelegates);
+    const associative_only: TwinCase = .{ .name = "an associative delegate only", .classes = &.{
+        .{ .attributes = &.{.{ .name = "$!hash", .associative_delegate = true, .auto_viv = true }} },
+    } };
+    try expectTwinTranscripts(tc, &types, &associative_only, transcribeAssociativeElems);
+}
+
+/// Binds every attribute of the case that test values exist for, and
+/// prints every one of them as it reads.
+fn bindEveryAttribute(tc: *c.MVMThreadContext, object: *Object, slots: []const SlotName, known_objects: []const *Object) void {
+    const st: *c.MVMSTable = object.st;
+    for (slots, 0..) |slot, position| {
+        if (slot.attribute.kind == .native_call) continue;
+        st.REPR.*.attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), slot.key, vmString(tc, slot.attribute.name), c.MVM_NO_HINT, valueToBind(tc, slot.attribute.kind, position, known_objects), registerKindOf(slot.attribute.kind));
+    }
+}
+
+fn printEveryAttribute(transcript: *Transcript, tc: *c.MVMThreadContext, object: *Object, slots: []const SlotName, known_objects: []const *Object) void {
+    const st: *c.MVMSTable = object.st;
+    for (slots) |slot| {
+        if (slot.attribute.kind == .native_call) continue;
+        var value: c.MVMRegister = undefined;
+        st.REPR.*.attr_funcs.get_attribute.?(tc, st, object, bodyOf(object), slot.key, vmString(tc, slot.attribute.name), c.MVM_NO_HINT, &value, registerKindOf(slot.attribute.kind));
+        transcript.print(" {s}=", .{slot.attribute.name});
+        printRegister(transcript, tc, slot.attribute.kind, value, known_objects);
+    }
+    transcript.print("\n", .{});
+}
+
+/// `copy_to` (through `MVM_repr_clone`), `serialize` and `deserialize` of
+/// an object with every attribute bound; then, where the case's type can
+/// be a mixin's base, `change_type` to a mixin of the side that adds a
+/// class, the attributes read through the new type from the replaced body,
+/// a copy of the changed object, and a full collection of it.
+fn transcribeCopies(tc: *c.MVMThreadContext, side: *const Side, twins: *const Twins, types: *const Types, transcript: *Transcript) void {
+    const twin_case = current_twin_case;
+    const composed_type = twins.typeOf(side);
+    const st: *c.MVMSTable = composed_type.st;
+    var slot_buffer: [16]SlotName = undefined;
+    const slots = slotNames(twin_case, twins, &slot_buffer);
+    var object: *Object = c.MVM_repr_alloc_init(tc, composed_type);
+    // Objects the two sides share: an object's row names what it refers to
+    // by its place in the serialization context, which is another for the
+    // type of each side.
+    const known_objects = [_]*Object{ twins.keys[0], twins.keys[twin_case.classes.len -| 1] };
+    bindEveryAttribute(tc, object, slots, &known_objects);
+
+    const clone: *Object = c.MVM_repr_clone(tc, object);
+    transcript.print("the clone is {s} of the type; it reads", .{if (clone != object and clone.st == st) "another object" else "not an object"});
+    printEveryAttribute(transcript, tc, clone, slots, &known_objects);
+    transcript.print("its body:", .{});
+    printBodyWords(transcript, clone, &known_objects);
+
+    // The object's row, and an object read from it.
+    var row_writer: RowWriter = undefined;
+    row_writer.init(tc);
+    defer row_writer.deinit();
+    for ([_][*:0]const u8{ "even", "odd" }) |text| row_writer.noteString(tc, vmString(tc, text));
+    for (slots) |slot| {
+        // A big integer beyond 32 bits is written as its decimal digits, a
+        // string the heap must have (see `noteString`).
+        if (slot.attribute.kind != .bigint) continue;
+        var value: c.MVMRegister = undefined;
+        st.REPR.*.attr_funcs.get_attribute.?(tc, st, object, bodyOf(object), slot.key, vmString(tc, slot.attribute.name), c.MVM_NO_HINT, &value, c.MVM_reg_int64);
+        var digits_buffer: [32]u8 = @splat(0);
+        _ = std.fmt.bufPrint(digits_buffer[0..31], "{d}", .{value.i64}) catch unreachable;
+        row_writer.noteString(tc, vmString(tc, @ptrCast(&digits_buffer)));
+    }
+    st.REPR.*.serialize.?(tc, st, bodyOf(object), &row_writer.grow.writer);
+    transcript.print("the object's row: {x}\n", .{row_writer.written()});
+    var row_reader: RowReader = undefined;
+    row_reader.init(&row_writer, row_writer.written());
+    defer c.MVM_free(row_reader.reader);
+    const read_object: *Object = st.REPR.*.allocate.?(tc, st);
+    st.REPR.*.deserialize.?(tc, st, read_object, bodyOf(read_object), row_reader.reader);
+    transcript.print("read to offset {d}; it reads", .{row_reader.read_offset});
+    printEveryAttribute(transcript, tc, read_object, slots, &known_objects);
+
+    // The mixin: a class `Added` in front of the case's classes.
+    var classes: [8]Class = undefined;
+    const added_key = newOpaqueType(tc, "Added");
+    classes[0] = .{ .key = added_key, .parent_count = 1, .attributes = &.{ .{ .name = "$!added_big", .kind = .bigint }, .{ .name = "$!added" }, .{ .name = "$!added_count", .kind = .int64 } } };
+    for (twin_case.classes, 0..) |twin_class, class_index|
+        classes[class_index + 1] = .{ .key = twins.keys[class_index], .attributes = twin_class.attributes, .parent_count = twin_class.parent_count };
+    const mixin_type = newMixinType(tc, "Mixin");
+    c.MVM_repr_compose(tc, mixin_type, composeProtocol(tc, types, classes[0 .. twin_case.classes.len + 1]));
+    st.REPR.*.change_type.?(tc, object, mixin_type);
+    const mixin_st: *c.MVMSTable = object.st;
+    transcript.print("changed: {s}; it reads", .{if (mixin_st == mixin_type.st) "the mixin's type" else "another type"});
+    printEveryAttribute(transcript, tc, object, slots, &known_objects);
+    var added_value: c.MVMRegister = undefined;
+    mixin_st.REPR.*.attr_funcs.get_attribute.?(tc, mixin_st, object, bodyOf(object), added_key, vmString(tc, "$!added_big"), c.MVM_NO_HINT, &added_value, c.MVM_reg_int64);
+    transcript.print("the big integer added reads {d}; body:", .{added_value.i64});
+    printBodyWords(transcript, object, &known_objects);
+    mixin_st.REPR.*.attr_funcs.bind_attribute.?(tc, mixin_st, object, bodyOf(object), added_key, vmString(tc, "$!added"), c.MVM_NO_HINT, .{ .o = twins.keys[0] }, c.MVM_reg_obj);
+    mixin_st.REPR.*.attr_funcs.bind_attribute.?(tc, mixin_st, object, bodyOf(object), added_key, vmString(tc, "$!added_count"), c.MVM_NO_HINT, .{ .i64 = 77 }, c.MVM_reg_int64);
+
+    // A copy of an object whose body was replaced has its body in place.
+    const changed_clone: *Object = c.MVM_repr_clone(tc, object);
+    transcript.print("the changed object's clone reads", .{});
+    printEveryAttribute(transcript, tc, changed_clone, slots, &known_objects);
+    transcript.print("its body:", .{});
+    printBodyWords(transcript, changed_clone, &known_objects);
+
+    // A full collection marks the object through its replaced body.
+    c.MVM_gc_root_temp_push(tc, @ptrCast(&object));
+    nextCollectionFull(tc.instance);
+    c.MVM_gc_enter_from_allocator(tc);
+    c.MVM_gc_root_temp_pop(tc);
+    transcript.print("after a full collection it reads", .{});
+    printEveryAttribute(transcript, tc, object, slots, &known_objects);
+    mixin_st.REPR.*.attr_funcs.get_attribute.?(tc, mixin_st, object, bodyOf(object), added_key, vmString(tc, "$!added_count"), c.MVM_NO_HINT, &added_value, c.MVM_reg_int64);
+    transcript.print("the count added reads {d}\n", .{added_value.i64});
+}
+
+test "twins: copy_to, serialize, deserialize and change_type answer the same on the two sides" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const types = Types.make(tc);
+    for (&twin_cases) |*twin_case| {
+        // A native call site has no `serialize`, and P6opaque refuses to
+        // write a type that flattens one.
+        if (std.mem.find(u8, twin_case.name, "native call") != null) continue;
+        current_twin_case = twin_case;
+        try expectTwinTranscripts(tc, &types, twin_case, transcribeCopies);
+    }
+}
+
+/// Objects in the nursery, their references to objects in the nursery: a
+/// collection moves them, and `gc_mark` gives the collector every
+/// reference and every flattened string.
+fn transcribeCollection(tc: *c.MVMThreadContext, side: *const Side, twins: *const Twins, types: *const Types, transcript: *Transcript) void {
+    _ = types;
+    const boot_types = &tc.instance.*.boot_types;
+    const twin_case = current_twin_case;
+    const composed_type = twins.typeOf(side);
+    var slot_buffer: [16]SlotName = undefined;
+    const slots = slotNames(twin_case, twins, &slot_buffer);
+
+    c.MVM_gc_allocate_gen2_default_clear(tc);
+    defer c.MVM_gc_allocate_gen2_default_set(tc);
+    var object: *Object = c.MVM_repr_alloc_init(tc, composed_type);
+    c.MVM_gc_root_temp_push(tc, @ptrCast(&object));
+    var referenced: *Object = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    c.MVM_gc_root_temp_push(tc, @ptrCast(&referenced));
+    c.MVM_repr_push_o(tc, referenced, composed_type);
+    {
+        const st: *c.MVMSTable = object.st;
+        for (slots, 0..) |slot, position| {
+            const kind = slot.attribute.kind;
+            if (kind == .native_call) continue;
+            // The name first: it is allocated, and the value must not move
+            // between its read and the bind.
+            const name = vmString(tc, slot.attribute.name);
+            const value: c.MVMRegister = if (kind == .object) .{ .o = referenced } else valueToBind(tc, kind, position, &.{composed_type});
+            st.REPR.*.attr_funcs.bind_attribute.?(tc, st, object, bodyOf(object), slot.key, name, c.MVM_NO_HINT, value, registerKindOf(kind));
+        }
+    }
+    const object_before = @intFromPtr(object);
+    const referenced_before = @intFromPtr(referenced);
+    c.MVM_gc_enter_from_allocator(tc);
+    transcript.print("the object moved: {s}; what it refers to moved: {s}; it reads", .{
+        if (@intFromPtr(object) != object_before) "yes" else "no",
+        if (@intFromPtr(referenced) != referenced_before) "yes" else "no",
+    });
+    printEveryAttribute(transcript, tc, object, slots, &.{ twins.keys[0], composed_type, referenced });
+    c.MVM_gc_root_temp_pop_n(tc, 2);
+}
+
+test "twins: a collection moves an object's references and flattened strings the same on the two sides" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    defer c.MVM_gc_allocate_gen2_default_clear(tc);
+
+    const types = Types.make(tc);
+    for (&twin_cases) |*twin_case| {
+        current_twin_case = twin_case;
+        try expectTwinTranscripts(tc, &types, twin_case, transcribeCollection);
+    }
+}
+
+// ---- the table ---------------------------------------------------------------------
+
+test "the table built from the Zig functions dumps as the recorded C table with the intended differences" {
+    // test/p6opaque_vtable_c.tsv is the dump of P6opaque.c's table;
+    // test/p6opaque_vtable_intended.tsv lists the slots the Zig table is
+    // meant to differ in, each with its class in the Zig table (the
+    // specialiser hook, until it is ported). The C dump with those lines
+    // replaced is the Zig dump, exactly.
+    var intended: std.StringHashMapUnmanaged([]const u8) = .empty;
+    defer intended.deinit(std.testing.allocator);
+    var intended_lines = std.mem.tokenizeScalar(u8, @embedFile("p6opaque_vtable_intended.tsv"), '\n');
+    while (intended_lines.next()) |line| {
+        const tab = std.mem.findScalar(u8, line, '\t') orelse return error.IntendedLineWithoutTab;
+        try intended.put(std.testing.allocator, line[0..tab], line[tab + 1 ..]);
+    }
+    var expected: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer expected.deinit();
+    var applied: usize = 0;
+    var c_lines = std.mem.tokenizeScalar(u8, @embedFile("p6opaque_vtable_c.tsv"), '\n');
+    while (c_lines.next()) |line| {
+        const tab = std.mem.findScalar(u8, line, '\t') orelse return error.RecordedLineWithoutTab;
+        if (intended.get(line[0..tab])) |intended_class| {
+            // A line that changes nothing is no intended difference.
+            try expect(!std.mem.eql(u8, intended_class, line[tab + 1 ..]));
+            try expected.writer.print("{s}\t{s}\n", .{ line[0..tab], intended_class });
+            applied += 1;
+        } else try expected.writer.print("{s}\n", .{line});
+    }
+    // Every intended line named a slot of the table.
+    try expectEqual(@as(usize, intended.count()), applied);
+
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try repr.dumpOps(test_table, &out.writer);
+    try std.testing.expectEqualStrings(expected.written(), out.written());
+
+    // The linked table: the C's, which dumps as recorded, or the Zig one.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    var linked: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer linked.deinit();
+    try repr.dumpOps(opaqueOpsOf(tc, &library_side), &linked.writer);
+    const linked_is_c = std.mem.eql(u8, linked.written(), @embedFile("p6opaque_vtable_c.tsv"));
+    try expect(linked_is_c or std.mem.eql(u8, linked.written(), expected.written()));
+}
+
+test "the four positional slots of a REPR without dimensions hold the VM's functions, and the fifth associative slot none" {
+    // P6opaque.c names `MVM_REPR_DEFAULT_*_NO_MULTIDIM` for these four
+    // slots, not the defaults `repr.Ops` would fill in, and NULL for
+    // `ass_funcs.get_value_storage_spec`: a dump says `own` for the four
+    // whatever function they hold, so they are compared here, with the
+    // linked table's too.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+    for ([_]*const c.MVMREPROps{ test_table, opaqueOpsOf(tc, &library_side) }) |ops| {
+        try expectEqual(@intFromPtr(&c.MVM_REPR_DEFAULT_AT_POS_MULTIDIM_NO_MULTIDIM), @intFromPtr(ops.pos_funcs.at_pos_multidim.?));
+        try expectEqual(@intFromPtr(&c.MVM_REPR_DEFAULT_BIND_POS_MULTIDIM_NO_MULTIDIM), @intFromPtr(ops.pos_funcs.bind_pos_multidim.?));
+        try expectEqual(@intFromPtr(&c.MVM_REPR_DEFAULT_DIMENSIONS_NO_MULTIDIM), @intFromPtr(ops.pos_funcs.dimensions.?));
+        try expectEqual(@intFromPtr(&c.MVM_REPR_DEFAULT_SET_DIMENSIONS_NO_MULTIDIM), @intFromPtr(ops.pos_funcs.set_dimensions.?));
+        try expect(ops.ass_funcs.get_value_storage_spec == null);
+        try expect(ops.gc_cleanup == null);
+        try expect(ops.unmanaged_size == null);
+        try expect(ops.describe_refs == null);
+    }
+}
+
+// ---- layouts -----------------------------------------------------------------------
+
+// The C compiler's sizes and offsets of P6opaque.h's three structs
+// (src/zig/test/layout_probe.c), which translate-c's must equal: the port
+// reads and writes the structs through translate-c's types.
+extern fn moar_probe_sizeof_p6opaque_body() usize;
+extern fn moar_probe_sizeof_p6opaque() usize;
+extern fn moar_probe_sizeof_p6opaque_name_map() usize;
+extern fn moar_probe_sizeof_p6opaque_repr_data() usize;
+extern fn moar_probe_offsetof_p6opaque_body_replaced() usize;
+extern fn moar_probe_offsetof_p6opaque_replaced_in_body() usize;
+extern fn moar_probe_offsetof_p6opaque_common() usize;
+extern fn moar_probe_offsetof_p6opaque_body() usize;
+extern fn moar_probe_offsetof_p6opaque_name_map_class_key() usize;
+extern fn moar_probe_offsetof_p6opaque_name_map_names() usize;
+extern fn moar_probe_offsetof_p6opaque_name_map_slots() usize;
+extern fn moar_probe_offsetof_p6opaque_name_map_num_attrs() usize;
+extern fn moar_probe_offsetof_p6opaque_repr_data_num_attributes() usize;
+extern fn moar_probe_offsetof_p6opaque_repr_data_pos_del_slot() usize;
+extern fn moar_probe_offsetof_p6opaque_repr_data_ass_del_slot() usize;
+extern fn moar_probe_offsetof_p6opaque_repr_data_mi() usize;
+extern fn moar_probe_offsetof_p6opaque_repr_data_unbox_int_slot() usize;
+extern fn moar_probe_offsetof_p6opaque_repr_data_unbox_uint_slot() usize;
+extern fn moar_probe_offsetof_p6opaque_repr_data_unbox_num_slot() usize;
+extern fn moar_probe_offsetof_p6opaque_repr_data_unbox_str_slot() usize;
+extern fn moar_probe_offsetof_p6opaque_repr_data_gc_obj_mark_offsets_count() usize;
+extern fn moar_probe_offsetof_p6opaque_repr_data_gc_obj_mark_offsets() usize;
+extern fn moar_probe_offsetof_p6opaque_repr_data_attribute_offsets() usize;
+extern fn moar_probe_offsetof_p6opaque_repr_data_flattened_stables() usize;
+extern fn moar_probe_offsetof_p6opaque_repr_data_auto_viv_values() usize;
+extern fn moar_probe_offsetof_p6opaque_repr_data_unbox_slots() usize;
+extern fn moar_probe_offsetof_p6opaque_repr_data_name_to_index_mapping() usize;
+extern fn moar_probe_offsetof_p6opaque_repr_data_initialize_slots() usize;
+extern fn moar_probe_offsetof_p6opaque_repr_data_gc_mark_slots() usize;
+extern fn moar_probe_offsetof_p6opaque_repr_data_gc_cleanup_slots() usize;
+extern fn moar_probe_offsetof_p6opaque_repr_data_storage_spec() usize;
+
+test "translate-c's layouts of P6opaque.h's structs are the C compiler's" {
+    try expectEqual(moar_probe_sizeof_p6opaque_body(), @as(usize, @sizeOf(c.MVMP6opaqueBody)));
+    try expectEqual(moar_probe_sizeof_p6opaque(), @as(usize, @sizeOf(c.MVMP6opaque)));
+    try expectEqual(moar_probe_sizeof_p6opaque_name_map(), @as(usize, @sizeOf(c.MVMP6opaqueNameMap)));
+    try expectEqual(moar_probe_sizeof_p6opaque_repr_data(), @as(usize, @sizeOf(c.MVMP6opaqueREPRData)));
+    // The pointer to a replaced body, within the object (what the
+    // specialiser's instructions and the JIT go by) and within the body
+    // (what the REPR functions, handed the body, go by).
+    try expectEqual(moar_probe_offsetof_p6opaque_body_replaced(), @as(usize, @offsetOf(c.MVMP6opaque, "body") + @offsetOf(c.MVMP6opaqueBody, "replaced")));
+    try expectEqual(moar_probe_offsetof_p6opaque_replaced_in_body(), @as(usize, @offsetOf(c.MVMP6opaqueBody, "replaced")));
+    try expectEqual(moar_probe_offsetof_p6opaque_common(), @as(usize, @offsetOf(c.MVMP6opaque, "common")));
+    try expectEqual(moar_probe_offsetof_p6opaque_body(), @as(usize, @offsetOf(c.MVMP6opaque, "body")));
+    // What the port's layout step starts from.
+    try expectEqual(moar_probe_sizeof_p6opaque(), layout.instance_size);
+    try expectEqual(moar_probe_sizeof_p6opaque_body(), layout.body_size);
+    inline for (.{ "class_key", "names", "slots", "num_attrs" }) |field_name| {
+        const probe = @field(@This(), "moar_probe_offsetof_p6opaque_name_map_" ++ field_name);
+        try expectEqual(probe(), @as(usize, @offsetOf(c.MVMP6opaqueNameMap, field_name)));
+    }
+    // Every field of the REPR data: a field added to the header without a
+    // probe fails here.
+    inline for (@typeInfo(c.MVMP6opaqueREPRData).@"struct".field_names) |field_name| {
+        const probe = @field(@This(), "moar_probe_offsetof_p6opaque_repr_data_" ++ field_name);
+        try expectEqual(probe(), @as(usize, @offsetOf(c.MVMP6opaqueREPRData, field_name)));
+    }
+    try expectEqual(@as(usize, 19), @typeInfo(c.MVMP6opaqueREPRData).@"struct".field_names.len);
 }
