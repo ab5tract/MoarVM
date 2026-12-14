@@ -3064,8 +3064,18 @@ static void dump_p6opaque(MVMThreadContext *tc, MVMObject *obj, int nested) {
                                     MVM_free(c_str);
                             }
                             else if (attr_st->REPR->ID == MVM_REPR_ID_P6int) {
-                                MVMint64 val = attr_st->REPR->box_funcs.get_int(tc, attr_st, obj, (char *)data + offset);
-                                fprintf(stderr, "=%"PRIi64, val);
+                                /* An unsigned type's value is read and printed as unsigned:
+                                 * get_int takes the attribute's bits as signed, so that an
+                                 * unsigned byte of 200 came out as -56. */
+                                const MVMStorageSpec *spec = attr_st->REPR->get_storage_spec(tc, attr_st);
+                                if (spec->is_unsigned) {
+                                    MVMuint64 val = attr_st->REPR->box_funcs.get_uint(tc, attr_st, obj, (char *)data + offset);
+                                    fprintf(stderr, "=%"PRIu64, val);
+                                }
+                                else {
+                                    MVMint64 val = attr_st->REPR->box_funcs.get_int(tc, attr_st, obj, (char *)data + offset);
+                                    fprintf(stderr, "=%"PRIi64, val);
+                                }
                             }
                             else if (attr_st->REPR->ID == MVM_REPR_ID_P6bigint) {
                                 MVMP6bigintBody *body = (MVMP6bigintBody *)((char *)data + offset);
