@@ -1,0 +1,320 @@
+//! What every file of the P6opaque port goes by: the three structs of
+//! src/6model/reprs/P6opaque.h as translate-c gives them (nothing is
+//! redefined here), the limits of a type, the readers of an object's body,
+//! the one layout step that compose and the three readers share, the
+//! walkers of the two sentinel-ended tables, and the blocks of the REPR
+//! data.
+//!
+//! The conventions of the REPR data are the C's, kept exactly (the per-field
+//! NULL table is in the header of ../P6opaque.zig): the name map ends with
+//! an entry whose class key is NULL; the three slot lists end with -1; -1
+//! says "no slot" for a box target or a delegate; `unbox_slots`, when a type
+//! has it, has `MVM_REPR_MAX_COUNT` entries with 0xFFFF for "none".
+const std = @import("std");
+const moar = @import("moar");
+const c = moar.c;
+const shared = @import("../p6/shared.zig");
+
+pub const Tc = shared.Tc;
+pub const St = shared.St;
+pub const Obj = shared.Obj;
+
+/// `MVMP6opaqueREPRData`, what a composed type's `st->REPR_data` points at.
+pub const ReprData = c.MVMP6opaqueREPRData;
+/// `MVMP6opaqueNameMap`, one class of the name map.
+pub const NameMap = c.MVMP6opaqueNameMap;
+/// `MVMP6opaqueBody`: the pointer to a replaced body; the attributes follow.
+pub const Body = c.MVMP6opaqueBody;
+/// `MVMP6opaque`: the object header, then the body.
+pub const Instance = c.MVMP6opaque;
+
+/// `sizeof(MVMP6opaque)`: the size of an object without attributes, and
+/// where `deserialize_stable_size` starts its layout.
+pub const instance_size: usize = @sizeOf(Instance);
+/// `sizeof(MVMP6opaqueBody)`: where the first attribute lies in the body,
+/// and where compose and the REPR-data reader start their layouts.
+pub const body_size: usize = @sizeOf(Body);
+
+/// `MVM_P6OPAQUE_NO_UNBOX_SLOT`: the entry of `unbox_slots` for a REPR the
+/// type has no box target of.
+pub const no_unbox_slot: u16 = 0xFFFF;
+
+/// The limits of a type (P6opaque.c 45-56). They follow from the widths of
+/// what holds a layout. An object's size is the 16 bits of its header, and
+/// a size is a multiple of 8 bytes, so 65,528 is the largest; with the size
+/// bounded, every offset fits the 16 bits of `attribute_offsets` and of the
+/// interpreter's operands. The lists of slots are signed 16 bits with -1
+/// for "none", so a slot number is 32,767 at most. The entries of the name
+/// map are counted in 16 bits when a type is serialized. Compose and the
+/// reader refuse a type beyond these.
+pub const max_object_size = 65528;
+pub const max_attributes = 32768;
+pub const max_classes = 65535;
+
+/// `ALIGNOF(void *)`: the alignment of a reference attribute, and of an
+/// object's size.
+pub const pointer_alignment: u32 = @alignOf(?*anyopaque);
+/// The bits of a reference attribute (`sizeof(MVMObject *) * 8`).
+pub const pointer_bits: u32 = @bitSizeOf(usize);
+
+// Generates nothing: the layouts the port's arithmetic relies on. The body
+// is one pointer and directly follows the object header (the specialiser
+// and the JIT read `replaced` at that offset); the three slot lists and the
+// slot fields are 16 bits; the storage spec is handed out by its address
+// inside the REPR data.
+comptime {
+    std.debug.assert(@sizeOf(Body) == @sizeOf(?*anyopaque));
+    std.debug.assert(@offsetOf(Body, "replaced") == 0);
+    std.debug.assert(@offsetOf(Instance, "body") == @sizeOf(c.MVMObject));
+    std.debug.assert(@sizeOf(Instance) == @sizeOf(c.MVMObject) + @sizeOf(Body));
+    std.debug.assert(@FieldType(ReprData, "attribute_offsets") == [*c]c.MVMuint16);
+    std.debug.assert(@FieldType(ReprData, "initialize_slots") == [*c]c.MVMint16);
+    std.debug.assert(@FieldType(ReprData, "unbox_slots") == [*c]c.MVMuint16);
+    std.debug.assert(@FieldType(ReprData, "storage_spec") == c.MVMStorageSpec);
+    std.debug.assert(@FieldType(NameMap, "slots") == [*c]c.MVMuint16);
+    std.debug.assert(pointer_alignment == 8 and pointer_bits == 64);
+}
+
+// ---- the REPR data of an STable ----------------------------------------------------
+
+/// `(MVMP6opaqueREPRData *)st->REPR_data`, null for a type that is not
+/// composed (or whose row the reader refused): for the sites where the C
+/// tests it.
+pub inline fn reprDataOf(st: St) ?*ReprData {
+    return @ptrCast(@alignCast(st.*.REPR_data));
+}
+
+/// The REPR data of a type at a site where the C reads it without a test
+/// (the ruling R7): the C dereferences NULL there, and this panics with
+/// `P6opaque <function>: no REPR data`. `function` is the C function's
+/// name. Generates the unwrap and, per site, the message.
+pub inline fn requireReprData(st: St, comptime function: []const u8) *ReprData {
+    return reprDataOf(st) orelse @panic("P6opaque " ++ function ++ ": no REPR data");
+}
+
+// ---- an object's body --------------------------------------------------------------
+
+/// `MVM_p6opaque_real_data` (P6opaque.h 113-116): the body the attributes
+/// are in, which is the replaced one when the object was mixed into.
+pub inline fn realData(data: ?*anyopaque) [*]u8 {
+    const body: *const Body = @ptrCast(@alignCast(data));
+    return @ptrCast(body.replaced orelse data);
+}
+
+/// `OBJECT_BODY(object)`.
+pub inline fn bodyOf(object: Obj) ?*anyopaque {
+    return @as([*]u8, @ptrCast(object)) + @sizeOf(c.MVMObject);
+}
+
+/// The slot of a reference attribute at `offset` of the body `data`.
+pub inline fn referenceSlot(data: [*]u8, offset: usize) *Obj {
+    return @ptrCast(@alignCast(data + offset));
+}
+
+/// `get_obj_at_offset` (P6opaque.c 15-18).
+pub inline fn objectAt(data: [*]u8, offset: usize) Obj {
+    return referenceSlot(data, offset).*;
+}
+
+/// `set_obj_at_offset` (P6opaque.c 19-22): the store with the write
+/// barrier of `root`.
+pub inline fn setObjectAt(tc: Tc, root: Obj, data: [*]u8, offset: usize, value: Obj) void {
+    moar.assignRef(tc, &root.*.header, referenceSlot(data, offset), value);
+}
+
+/// `IS_CONCRETE(object)`.
+pub inline fn isConcrete(object: Obj) bool {
+    return object.*.header.flags1 & c.MVM_CF_TYPE_OBJECT == 0;
+}
+
+/// `REPR(object)->elems(tc, STABLE(object), object, OBJECT_BODY(object))`,
+/// as compose asks the lists of a protocol.
+pub inline fn elemsOf(tc: Tc, object: Obj) c.MVMuint64 {
+    const st: St = object.*.st;
+    return st.*.REPR.*.elems.?(tc, st, object, bodyOf(object));
+}
+
+// ---- the layout step ---------------------------------------------------------------
+
+/// `attribute_storage_bytes` (P6opaque.c 31-43): the bytes an attribute
+/// takes in the body when the type flattened into it has a storage spec of
+/// `bits` bits. A width that is not a whole number of bytes is rounded up:
+/// only P6int has such widths (1, 2 and 4 bits), and it stores a value of
+/// each as one byte.
+pub inline fn attributeStorageBytes(bits: u32) u32 {
+    return (bits + 7) / 8;
+}
+
+/// Where the next attribute goes: the one step that the five loops of the
+/// C share (compose's two passes, `deserialize_stable_size`, and the two
+/// layouts of `deserialize_repr_data`), each of which keeps its own checks
+/// and messages around it. The C's `cur_alloc_addr`, `cur_offset` and
+/// `row_object_size`.
+pub const Cursor = struct {
+    /// The first byte no attribute has yet.
+    next: u64,
+
+    /// At the first attribute of a body: compose and the REPR-data reader
+    /// count from the body's start, where the pointer to a replaced body
+    /// lies.
+    pub const at_body_start: Cursor = .{ .next = body_size };
+    /// At the first attribute of an object: `deserialize_stable_size`
+    /// counts from the object's start.
+    pub const at_instance_start: Cursor = .{ .next = instance_size };
+
+    /// `align_to` (P6opaque.c 25-29). The caller has refused an alignment
+    /// of 0.
+    pub inline fn alignTo(cursor: *Cursor, alignment: u32) void {
+        const past = cursor.next % alignment;
+        if (past != 0) cursor.next += alignment - past;
+    }
+
+    /// Places an attribute of `bits` bits aligned to `alignment`: aligns,
+    /// and gives the attribute's offset, with the cursor behind it.
+    pub inline fn place(cursor: *Cursor, alignment: u32, bits: u32) u64 {
+        cursor.alignTo(alignment);
+        const offset = cursor.next;
+        cursor.next += attributeStorageBytes(bits);
+        return offset;
+    }
+
+    /// The size of an object whose last attribute was placed, for a cursor
+    /// that started at the body's start: aligned to a pointer, and with
+    /// the header (`sizeof(MVMP6opaque) + (cur_alloc_addr -
+    /// sizeof(MVMP6opaqueBody))`).
+    pub inline fn objectSize(cursor: *Cursor) u64 {
+        cursor.alignTo(pointer_alignment);
+        return instance_size + (cursor.next - body_size);
+    }
+};
+
+// ---- the sentinel walkers ----------------------------------------------------------
+
+/// The classes of a name map, up to the entry whose class key is NULL. A
+/// type with no name map (NULL) has no class: the C tests the pointer at
+/// every walk.
+pub const NameMapWalker = struct {
+    entry: [*c]NameMap,
+
+    pub inline fn of(repr_data: *const ReprData) NameMapWalker {
+        return .{ .entry = repr_data.name_to_index_mapping };
+    }
+
+    pub inline fn next(walker: *NameMapWalker) ?*NameMap {
+        if (walker.entry == null or walker.entry.*.class_key == null) return null;
+        const entry: *NameMap = walker.entry;
+        walker.entry += 1;
+        return entry;
+    }
+};
+
+/// The slots of one of the three lists (`initialize_slots`,
+/// `gc_mark_slots`, `gc_cleanup_slots`), up to the entry below 0.
+pub const SlotListWalker = struct {
+    entry: [*]const c.MVMint16,
+
+    pub inline fn of(list: [*c]const c.MVMint16) SlotListWalker {
+        return .{ .entry = list };
+    }
+
+    pub inline fn next(walker: *SlotListWalker) ?usize {
+        const slot = walker.entry[0];
+        if (slot < 0) return null;
+        walker.entry += 1;
+        return @intCast(slot);
+    }
+};
+
+/// `try_get_slot` (P6opaque.c 59-75): the slot of the attribute `name` of
+/// the class `class_key`, or -1.
+pub fn tryGetSlot(tc: Tc, repr_data: *const ReprData, class_key: Obj, name: [*c]c.MVMString) c.MVMint64 {
+    var walker: NameMapWalker = .of(repr_data);
+    while (walker.next()) |entry| {
+        if (entry.class_key != class_key) continue;
+        for (0..entry.num_attrs) |name_index| {
+            if (c.MVM_string_equal(tc, entry.names[name_index], name) != 0) return entry.slots[name_index];
+        }
+    }
+    return -1;
+}
+
+// ---- the blocks of the REPR data ---------------------------------------------------
+
+/// `MVM_calloc(count, sizeof(T))`: a zeroed block for `count` values of
+/// `T`, from the VM's allocator. Generates one call of `moar.allocZeroed`
+/// with the byte count.
+pub inline fn allocZeroed(comptime T: type, count: usize) [*]T {
+    return @ptrCast(@alignCast(moar.allocZeroed(count * @sizeOf(T))));
+}
+
+/// The blocks of the REPR data over an allocator: `Source` is a struct
+/// type with `pub fn get() std.mem.Allocator` (../P6opaque.zig's returns
+/// `moar.mvm_allocator`). The allocator must be the VM's: the zeroed blocks
+/// come from `moar.allocZeroed`, the reader's exchange moves REPR data
+/// between STables, and a C REPR's or the VM's `MVM_free` may meet a block.
+/// `Blocks(Source)` is the namespace
+///
+/// ```zig
+/// struct {
+///     pub fn alloc(comptime T: type, count: usize) [*]T  // MVM_malloc(count * sizeof(T))
+///     pub fn free(block: anytype) void                   // MVM_free(block); NULL is nothing
+///     pub fn unboxSlots() [*]u16                         // allocate_unbox_slots
+///     pub fn freeReprData(repr_data: *ReprData) void     // free_repr_data
+/// }
+/// ```
+pub fn Blocks(comptime Source: type) type {
+    return struct {
+        /// `MVM_malloc(count * sizeof(T))`, not zeroed. The allocator's
+        /// NULL is the VM's panic, as `MVM_malloc`'s. Generates one
+        /// function per element type, with the type's size and alignment
+        /// in its call of the allocator.
+        pub fn alloc(comptime T: type, count: usize) [*]T {
+            const byte_count = count * @sizeOf(T);
+            const block = Source.get().rawAlloc(byte_count, .of(T), @returnAddress()) orelse
+                c.MVM_panic_allocation_failed(byte_count);
+            return @ptrCast(@alignCast(block));
+        }
+
+        /// `MVM_free(block)` for a C pointer field or an optional pointer:
+        /// nothing for NULL. The length is not known here and the
+        /// allocator ignores it (`rawFree`, as vmarray/storage.zig).
+        /// Generates one function per pointer type it is called with, each
+        /// the same cast to bytes and the same call.
+        pub fn free(block: anytype) void {
+            const pointer: ?*anyopaque = @ptrCast(block);
+            const bytes: [*]u8 = @ptrCast(pointer orelse return);
+            Source.get().rawFree(bytes[0..0], .@"1", @returnAddress());
+        }
+
+        /// `allocate_unbox_slots` (P6opaque.c 748-754): the list of box
+        /// targets by REPR, every entry "none".
+        pub fn unboxSlots() [*]c.MVMuint16 {
+            const slots = alloc(c.MVMuint16, c.MVM_REPR_MAX_COUNT);
+            @memset(slots[0..c.MVM_REPR_MAX_COUNT], no_unbox_slot);
+            return slots;
+        }
+
+        /// `free_repr_data` (P6opaque.c 221-242): every table, then the
+        /// block. The names and slots of each class up to the end mark are
+        /// freed, NULL or not.
+        pub fn freeReprData(repr_data: *ReprData) void {
+            if (repr_data.name_to_index_mapping != null) {
+                var walker: NameMapWalker = .of(repr_data);
+                while (walker.next()) |entry| {
+                    free(entry.names);
+                    free(entry.slots);
+                }
+                free(repr_data.name_to_index_mapping);
+            }
+            free(repr_data.attribute_offsets);
+            free(repr_data.flattened_stables);
+            free(repr_data.auto_viv_values);
+            free(repr_data.unbox_slots);
+            free(repr_data.gc_obj_mark_offsets);
+            free(repr_data.initialize_slots);
+            free(repr_data.gc_mark_slots);
+            free(repr_data.gc_cleanup_slots);
+            free(repr_data);
+        }
+    };
+}

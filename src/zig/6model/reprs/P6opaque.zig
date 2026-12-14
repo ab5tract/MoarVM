@@ -1,0 +1,157 @@
+//! The P6opaque REPR: MoarVM's representation of an object with attributes
+//! (`MVMP6opaque`, src/6model/reprs/P6opaque.h), in place of
+//! src/6model/reprs/P6opaque.c. The objects of nqp's and Raku's classes are
+//! P6opaque objects: a header, the pointer to a replaced body, and then the
+//! attributes of every class of the type, a reference each or the body of a
+//! native type flattened into the object. This file is what makes the REPR
+//! part of libmoar and holds no logic of its own:
+//!
+//! - `allocator`, the one allocator of the REPR data;
+//! - `table`, the REPR's vtable: `Repr` of p6opaque/table.zig over that
+//!   allocator, which is the REPR's declaration (its name, ID and the
+//!   function of each vtable slot it implements, under the slot's name) and
+//!   the table `repr.Ops` (src/zig/6model/repr.zig) builds from it;
+//! - the seven C symbols of P6opaque.h, exported with the header's names
+//!   and signatures. The header's inline readers stay C.
+//!
+//! The functions live in p6opaque/:
+//!
+//! - layout.zig: the structs, the limits of a type, the layout step, the
+//!   walkers of the name map and the slot lists, the blocks;
+//! - compose.zig: `compose`;
+//! - serial.zig: the size of a stub, the reader and the writer of the REPR
+//!   data, the row of an object;
+//! - body.zig: type objects, objects, the collector's hooks, the replaced
+//!   body, `change_type`;
+//! - attrs.zig: the attribute functions and the offsets of attributes;
+//! - box.zig: the box functions and the storage spec;
+//! - delegate.zig: the positional and associative delegates;
+//! - table.zig: the declaration and the table, which the unit tests build
+//!   in their own binary.
+//!
+//! The specialiser hook (the `spesh` slot) is not ported yet: the slot is
+//! null, and a build with this table specialises no P6opaque instruction.
+//!
+//! # Where the REPR data is NULL
+//!
+//! Three paths make or move a type's REPR data: `compose`, the reader
+//! (`deserialize_repr_data`), and the reader's exchange
+//! (`exchange_with_read_aside_stable` of src/6model/serialization.c, for a
+//! repossessed STable). The C is not uniform in what is NULL after each,
+//! and its readers go by that; the port keeps it, field by field (the
+//! ruling R8), and the twin tests compare the pointers for NULL
+//! (test/p6opaque_test.zig `expectTwinReprData`).
+//!
+//! ```text
+//! field                    compose                         the reader
+//! -----------------------  ------------------------------  ------------------------------
+//! st->REPR_data            NULL until the last store; a    NULL until the last store (a
+//!                          zeroed block                    refused row leaves NULL); a
+//!                                                          zeroed block
+//! attribute_offsets        NULL without attributes         never NULL (1 entry at least)
+//! gc_obj_mark_offsets      NULL without attributes         never NULL (1 entry at least)
+//! flattened_stables        NULL without attributes; else   never NULL (1 entry at least);
+//!                          zeroed, NULL per reference      NULL per reference
+//! auto_viv_values          NULL without attributes; else   NULL when the row's flag is 0;
+//!                          zeroed, NULL per attribute      else 1 entry at least, NULL
+//!                          without a value                 per attribute without a value
+//! unbox_slots              NULL unless an attribute is a   NULL unless a pair of the
+//!                          flattened box target            row's list is taken
+//! name_to_index_mapping    never NULL: one zeroed entry    never NULL: one entry per
+//!                          per class and the end mark      class and the end mark, of
+//!                          (all of it zero)                which only the class key is
+//!                                                          set (NULL)
+//!   .names, .slots         NULL for a class without        never NULL (1 entry at least)
+//!                          attributes
+//!   .class_key             the key the protocol has        never NULL but in the end
+//!                          (NULL would end the map)        mark (a row with one is
+//!                                                          refused)
+//! initialize_slots,        never NULL: the -1 at least     never NULL once installed: the
+//! gc_mark_slots,                                           -1 at least (NULL while the
+//! gc_cleanup_slots                                         table checks run, which free
+//!                                                          a refused row's block)
+//! ```
+//!
+//! The exchange changes no field: it swaps the `REPR_data` pointers of the
+//! STable and of the read-aside STable the row was read into. The type's
+//! REPR data is then the reader's block, with the reader's column above,
+//! whatever made the block it held; the read-aside STable holds that block
+//! (compose's or a reader's, or NULL for a type that had none) until the
+//! collector frees it through `gc_free_repr_data`. Before it exchanges,
+//! serialization.c compares the two layouts (`p6opaque_layout_differs`):
+//! it reads `attribute_offsets` and `flattened_stables` of both blocks
+//! without a test, for the attributes the two counts agree on, and the
+//! name maps with a test for NULL.
+//!
+//! What goes by the table: `gc_mark_repr_data` tests `flattened_stables`,
+//! `auto_viv_values` and the name map; the name lookup tests the name map;
+//! `get_attribute` and the delegates test `auto_viv_values`; the writer
+//! writes its flag from `auto_viv_values` and from `unbox_slots`;
+//! `get_boxed_ref` and `MVM_p6opaque_get_bigint_offset` test
+//! `unbox_slots`; freeing takes NULL for any table. Nothing tests the
+//! offsets or the slot lists, and the writer and `change_type` read the
+//! name map without a test. `gc_free_repr_data` frees the block and leaves
+//! `st->REPR_data` as it is.
+//!
+//! A type's REPR data itself is NULL for a type that is not composed and
+//! for an STable the reader stubbed whose row was refused. Each function
+//! that the C has test it tests it here, with the C's answer; the others
+//! unwrap it with the panic `P6opaque <function>: no REPR data` where the
+//! C dereferences NULL (the ruling R7; `layout.requireReprData`).
+const std = @import("std");
+const moar = @import("moar");
+const c = moar.c;
+const attrs = @import("p6opaque/attrs.zig");
+const box = @import("p6opaque/box.zig");
+const delegate = @import("p6opaque/delegate.zig");
+const opaque_table = @import("p6opaque/table.zig");
+const shared = @import("p6/shared.zig");
+
+/// The REPR's allocator: the blocks of a type's REPR data are allocated and
+/// freed through it, and a replaced body is freed through it. Two helpers
+/// of src/zig/moar.zig stand beside it, over the same allocator of the VM:
+/// `moar.allocZeroed` for the blocks the C allocates zeroed (the REPR data
+/// block, compose's zeroed tables, a replaced body) and
+/// `moar.freeAtSafepoint` for a replaced body that another thread may still
+/// read. The blocks must be the VM's: the reader's exchange hands REPR
+/// data from one STable to another.
+const allocator: std.mem.Allocator = moar.mvm_allocator;
+
+/// The allocator source `opaque_table.Repr` takes: it hands out `allocator`.
+const Source = struct {
+    pub fn get() std.mem.Allocator {
+        return allocator;
+    }
+};
+
+/// P6opaque's vtable, with static storage as the C's `P6opaque_this_repr`:
+/// the table of `opaque_table.Repr` over `allocator`.
+const table: *const c.MVMREPROps = &opaque_table.Repr(Source).table;
+
+/// `MVMP6opaque_initialize`: the table's address, as the C returns
+/// `&P6opaque_this_repr`.
+fn initialize(tc: [*c]c.MVMThreadContext) callconv(.c) [*c]const c.MVMREPROps {
+    _ = tc;
+    return table;
+}
+
+/// The exports: the seven symbols P6opaque.h declares (its lines 102 and
+/// 137-144). `MVM_P6opaque_at_pos` is the function in the table's `at_pos`
+/// slot, which the interpreter calls directly; the other five answer
+/// questions about a type for the specialiser, the dispatcher and the
+/// container configurers.
+const exports = .{
+    .{ "MVMP6opaque_initialize", &initialize },
+    .{ "MVM_p6opaque_attr_offset", &attrs.attrOffset },
+    .{ "MVM_p6opaque_attr_offset_and_arg_type", &attrs.attrOffsetAndArgType },
+    .{ "MVM_p6opaque_box_keeps_value", &box.boxKeepsValue },
+    .{ "MVM_p6opaque_get_bigint_offset", &box.getBigintOffset },
+    .{ "MVM_p6opaque_offset_to_attr_idx", &attrs.offsetToAttrIdx },
+    .{ "MVM_P6opaque_at_pos", &delegate.atPos },
+};
+
+// Generates one `@export` per entry of `exports`, each checked against the
+// header's declaration of its name (`shared.exportSymbols`).
+comptime {
+    shared.exportSymbols("P6opaque.zig", exports, @import("zig_options").lto);
+}
