@@ -341,6 +341,16 @@ pub fn freeAtSafepoint(tc: *ThreadContext, to_free: *anyopaque) void {
     }
 }
 
+/// MVM_calloc(1, byte_count) (alloc.h): a zeroed block of the VM's
+/// allocator, which `MVM_free` and `mvm_allocator` free. It is for REPR
+/// data that the C allocates with `MVM_calloc` (P6opaque's REPR data, its
+/// zeroed tables and a replaced body): a REPR's Zig file names this helper
+/// and makes no `MVM_calloc` call of its own. Never null: the C panics
+/// when the allocator has no memory.
+pub fn allocZeroed(byte_count: usize) [*]u8 {
+    return @ptrCast(c.MVM_calloc(1, byte_count) orelse unreachable);
+}
+
 // ---- std.mem.Allocator over MVM_malloc / MVM_free -------------------------
 
 fn mvmAlloc(_: *anyopaque, len: usize, alignment: std.mem.Alignment, _: usize) ?[*]u8 {
