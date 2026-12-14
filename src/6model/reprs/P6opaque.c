@@ -2974,17 +2974,19 @@ MVMuint32 MVM_p6opaque_offset_to_attr_idx(MVMThreadContext *tc, MVMObject *type,
 MVM_VECTOR_DECL(MVMObject*, dump_p6opaque_seen);
 static void dump_p6opaque(MVMThreadContext *tc, MVMObject *obj, int nested) {
     MVMP6opaqueREPRData *repr_data = (MVMP6opaqueREPRData *)STABLE(obj)->REPR_data;
-    MVMP6opaqueBody *data = MVM_p6opaque_real_data(tc, OBJECT_BODY(obj));
     MVM_VECTOR_PUSH(dump_p6opaque_seen, obj);
     if (repr_data) {
         MVMint16 const num_attributes = repr_data->num_attributes;
         MVMint16 cur_attribute = 0;
         MVMP6opaqueNameMap * const name_to_index_mapping = repr_data->name_to_index_mapping;
+        MVMP6opaqueBody *data;
         if (!IS_CONCRETE(obj)) {
             fprintf(stderr, "(%s", MVM_6model_get_debug_name(tc, obj));
             fprintf(stderr, nested ? ")" : ")\n");
             return;
         }
+        /* Read for a concrete object only: a type object has no body. */
+        data = MVM_p6opaque_real_data(tc, OBJECT_BODY(obj));
         fprintf(stderr, "%s.new(", MVM_6model_get_debug_name(tc, obj));
         if (name_to_index_mapping != NULL) {
             MVMP6opaqueNameMap *cur_map_entry = name_to_index_mapping;
