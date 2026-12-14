@@ -68,8 +68,9 @@
 //! st->REPR_data            NULL until the last store; a    NULL until the last store (a
 //!                          zeroed block                    refused row leaves NULL); a
 //!                                                          zeroed block
-//! attribute_offsets        NULL without attributes         never NULL (1 entry at least)
-//! gc_obj_mark_offsets      NULL without attributes         never NULL (1 entry at least)
+//! attribute_offsets,       NULL without attributes         never NULL once installed (1
+//! gc_obj_mark_offsets                                      entry at least); NULL while
+//!                                                          the table checks run (*)
 //! flattened_stables        NULL without attributes; else   never NULL (1 entry at least);
 //!                          zeroed, NULL per reference      NULL per reference
 //! auto_viv_values          NULL without attributes; else   NULL when the row's flag is 0;
@@ -87,10 +88,15 @@
 //!                          (NULL would end the map)        mark (a row with one is
 //!                                                          refused)
 //! initialize_slots,        never NULL: the -1 at least     never NULL once installed: the
-//! gc_mark_slots,                                           -1 at least (NULL while the
-//! gc_cleanup_slots                                         table checks run, which free
-//!                                                          a refused row's block)
+//! gc_mark_slots,                                           -1 at least; NULL while the
+//! gc_cleanup_slots                                         table checks run (*)
 //! ```
+//!
+//! (*) The reader allocates these five tables last (P6opaque.c 1586-1590),
+//! after the checks that need the tables it has read (1539-1583: the unbox
+//! list, the box slots, the delegate slots). A row one of those checks
+//! refuses has its block freed with the five still NULL, which
+//! `free_repr_data` takes; nothing else sees the block in that state.
 //!
 //! The exchange changes no field: it swaps the `REPR_data` pointers of the
 //! STable and of the read-aside STable the row was read into. The type's
