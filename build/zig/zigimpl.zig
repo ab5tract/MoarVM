@@ -40,6 +40,15 @@ fn configDirName(config_h: []const u8) []const u8 {
 /// compiles (`sources.reprNames` of the applied lists; empty when the REPRs
 /// stay C): src/zig/root.zig imports a REPR's file only if its name is here.
 pub fn add(b: *std.Build, opts: Options, config: ConfigSource, zig_repr_names: []const []const u8) Impl {
+    // No stack probes in the modules of a Debug object (the translated C,
+    // the `moar` module and the root; the test roots import the first two).
+    // LLVM's Debug code probes the stack through `__zig_probe_stack`, which
+    // is in Zig's compiler-rt: the zig build's own link has it, the Perl
+    // build's link of libmoar.so (gcc) has not, and its `moar` would not
+    // link (OB232; `use_llvm` below). Zig's own backend, which made the
+    // Debug object before, emitted no probes either. Null in the other
+    // modes: each keeps its default.
+    const object_stack_check: ?bool = if (opts.optimize == .debug) false else null;
     const t: Translator = .init(b.dependency("translate_c", .{}), .{
         .c_source_file = b.path("src/zig/moar_c.h"),
         .target = opts.target,
@@ -57,11 +66,13 @@ pub fn add(b: *std.Build, opts: Options, config: ConfigSource, zig_repr_names: [
     // Rooted at t.output_file, with the package's c_builtins and helpers
     // modules the translated file imports.
     const c_mod = t.mod;
+    c_mod.stack_check = object_stack_check;
     const moar_mod = b.createModule(.{
         .root_source_file = b.path("src/zig/moar.zig"),
         .target = opts.target,
         .optimize = opts.optimize,
         .link_libc = true,
+        .stack_check = object_stack_check,
         .imports = &.{.{ .name = "c", .module = c_mod }},
     });
     // Read by src/zig/core/hash/*_exports.zig for the exports' visibility.
@@ -86,6 +97,7 @@ pub fn add(b: *std.Build, opts: Options, config: ConfigSource, zig_repr_names: [
         // Match thirdparty.newCModule for the optimize mode and -Dasan.
         .strip = opts.strip orelse (opts.optimize != .debug),
         .omit_frame_pointer = !opts.asan and opts.optimize != .debug,
+        .stack_check = object_stack_check,
         .imports = &.{
             .{ .name = "moar", .module = moar_mod },
             .{ .name = "zig_options", .module = zig_opts.createModule() },
@@ -100,7 +112,10 @@ pub fn add(b: *std.Build, opts: Options, config: ConfigSource, zig_repr_names: [
     // `perl Configure.pl --debug --zig`; OB232). LLVM's object has no such
     // reference. A definition for the linker, as the collector's test root
     // has, would be an exported one here: that backend does not make an
-    // export hidden. The other modes use LLVM already.
+    // export hidden. LLVM's Debug object also describes a function that
+    // returns nothing so that gdb calls it without a cast (`call
+    // MVM_dump_p6opaque(tc, obj)`), which that backend's did not. The
+    // other modes use LLVM already.
     const object = b.addObject(.{ .name = "moar_zig", .root_module = root_mod, .use_llvm = true });
     if (opts.lto) object.lto = .full;
 
