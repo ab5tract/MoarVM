@@ -4906,23 +4906,20 @@ test "the table built from the Zig functions dumps as the recorded C table with 
         defer linked.deinit();
         try repr.dumpOps(opaqueOpsOf(tc, &library_side), &linked.writer);
         try std.testing.expectEqualStrings(expected.written(), linked.written());
-    }
 
-    // The linked table is the C's or the Zig one, and which of the two
-    // should be what the build selected: a control build that linked the
-    // Zig table would make every twin test a comparison of the Zig
-    // functions with themselves. Nothing in this test tells the two apart
-    // any more. The dump told them apart while the Zig table had no hook.
-    // Then the one thing the two hooks did differently did: the C's
-    // rewrote the decont of a container (OB225), the Zig one leaves it
-    // (`decontIsAFetch` of reprs/p6/shared.zig). With OB225 fixed in the
-    // C's hook the two do the same there too (the test of the container's
-    // decont above holds both sides to it), and no behaviour is known that
-    // differs. The way that does not rest on behaviour is a table of the
-    // selected Zig REPRs' ops exported from src/zig/root.zig
-    // (`MVM_zig_repr_ops`, about ten lines and one more exported name, 3050
-    // for 3049); the author ruled it out on 2026-12-14, while the hooks
-    // still differed, and has not ruled since.
+        // The linked table is the C's or the Zig one, and which of the two
+        // is what the build selected: a control build that linked the Zig
+        // table would make every twin test a comparison of the Zig
+        // functions with themselves. No behaviour tells the two apart: the
+        // dump did while the Zig table had no hook, then the one thing the
+        // two hooks did differently did (the C's rewrote the decont of a
+        // container, OB225), and with OB225 fixed in the C's hook the two
+        // do the same. What tells them is the marker the library exports
+        // (`MVM_zig_repr_ops` of src/zig/root.zig: the addresses of its Zig
+        // REPR tables, null for a REPR it has in C): the linked table is
+        // the marker's entry exactly when the build selected P6opaque.
+        try support.expectLinkedTableAsSelected("P6opaque", opaqueOpsOf(tc, &library_side));
+    }
 }
 
 test "the four positional slots of a REPR without dimensions hold the VM's functions, and the fifth associative slot none" {

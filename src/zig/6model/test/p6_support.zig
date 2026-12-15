@@ -11,12 +11,18 @@
 //! (`MadeUpInstruction`), and the rows that hold a native box REPR's hook
 //! to lowering an unbox and leaving the decont of a container type
 //! (`expectUnboxLoweredAndContainerDecontLeft`).
+//!
+//! And what tells the linked library's table of a REPR from the Zig one of
+//! the test binary: the build's selection (`libraryHasZig`) and the marker
+//! the library exports (`expectLinkedTableAsSelected`).
 const std = @import("std");
 const moar = @import("moar");
 const c = moar.c;
 
+const repr = @import("../repr.zig");
 const serialization_support = @import("serialization_support.zig");
 
+const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 
 pub const OneBuffer = serialization_support.OneBuffer;
@@ -128,6 +134,39 @@ pub fn libraryHasZig(comptime repr_name: []const u8) bool {
             if (std.mem.eql(u8, selected_name, repr_name)) return true;
         }
         return false;
+    }
+}
+
+/// The marker of the linked library (src/zig/root.zig): the address of its
+/// Zig table of each REPR that `-Dzig-reprs` selected, and null for a REPR
+/// that it has in C.
+extern const MVM_zig_repr_ops: repr.ZigReprOps;
+
+/// Holds the linked library's table of the REPR `repr_name` to the build's
+/// selection. `linked_table` is the table the library hands out for the
+/// REPR (its `initialize`, or `MVM_repr_get_by_id`). When `-Dzig-reprs`
+/// selected the REPR, it must be the marker's entry, the library's Zig
+/// table. When it did not, the marker's entry must be null, so the linked
+/// table is not a Zig one.
+///
+/// Without this a control build that linked a Zig table would make every
+/// twin test a comparison of the Zig functions with themselves, and
+/// nothing a table does or dumps shows it: the two tables dump alike, do
+/// the same, and the library is stripped. The marker is structural: it
+/// rests on no difference of behaviour between the C and the Zig.
+pub fn expectLinkedTableAsSelected(comptime repr_name: []const u8, linked_table: *const c.MVMREPROps) !void {
+    const library_zig_table: ?*const c.MVMREPROps = @field(MVM_zig_repr_ops, repr_name);
+    if (comptime libraryHasZig(repr_name)) {
+        expect(library_zig_table == linked_table) catch |err| {
+            std.debug.print("{s}: the build selected the Zig REPR, and the linked table is not the library's Zig table (the marker's entry is {s})\n", .{ repr_name, if (library_zig_table == null) "null" else "another table" });
+            return err;
+        };
+    } else {
+        expect(library_zig_table == null) catch |err| {
+            std.debug.print("{s}: the build did not select the Zig REPR, and the library's marker has a Zig table of it (it is {s})\n", .{ repr_name, if (library_zig_table == linked_table) "the linked table" else "not the linked table" });
+            return err;
+        };
+        try expect(library_zig_table != linked_table);
     }
 }
 

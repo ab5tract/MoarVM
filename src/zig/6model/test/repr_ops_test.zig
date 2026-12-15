@@ -6,6 +6,7 @@ const std = @import("std");
 const moar = @import("moar");
 const c = moar.c;
 const repr = @import("../repr.zig");
+const support = @import("p6_support.zig");
 
 // Stub functions of the four required slots' types. They are never called.
 fn typeObjectFor(tc: [*c]c.MVMThreadContext, how: [*c]c.MVMObject) callconv(.c) [*c]c.MVMObject {
@@ -422,6 +423,27 @@ test "the linked library's P6int, P6num and P6str tables have the C tables' shap
             return err;
         };
     }
+}
+
+// The tables above dump alike whether they are the C's or the Zig ones, so
+// the dumps do not show which the library linked. The library's marker
+// does (`MVM_zig_repr_ops`, src/zig/root.zig): a twin test of one of these
+// REPRs compares the Zig functions with the library's, and that is a
+// comparison with the C only where the build did not select the REPR.
+// P6opaque's table is held to it in p6opaque_test.zig.
+test "the linked library's array, P6int, P6num and P6str tables are its Zig tables exactly where the build selected the REPR" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc = instance.*.main_thread;
+    try support.expectLinkedTableAsSelected("VMArray", c.MVMArray_initialize(tc));
+    try support.expectLinkedTableAsSelected("P6int", c.MVMP6int_initialize(tc));
+    try support.expectLinkedTableAsSelected("P6num", c.MVMP6num_initialize(tc));
+    try support.expectLinkedTableAsSelected("P6str", c.MVMP6str_initialize(tc));
+    // What `initialize` returns is the table the VM calls through.
+    try std.testing.expect(c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_VMArray) == c.MVMArray_initialize(tc));
+    try std.testing.expect(c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6int) == c.MVMP6int_initialize(tc));
+    try std.testing.expect(c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6num) == c.MVMP6num_initialize(tc));
+    try std.testing.expect(c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6str) == c.MVMP6str_initialize(tc));
 }
 
 // ---- the paper check (traces/llm/bench/va-mechanism-check.md) -------------
