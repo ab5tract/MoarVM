@@ -34,4 +34,7 @@ test {
     // reprconv.c's MVM_repr_* functions, which JIT-compiled code calls:
     // their refusal of a type object, and box_uint's use of the int cache.
     _ = @import("test/reprconv_test.zig");
+    // P6bigint's box functions, C in every selection: the bound of a small
+    // integer, the free of a held big integer, and the one word of a body.
+    _ = @import("test/p6bigint_test.zig");
 }
