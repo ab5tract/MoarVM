@@ -265,9 +265,12 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
         }
         case MVM_OP_unbox_n:
         case MVM_OP_decont_n: {
-            /* Only an object known to be concrete has a value to read: the
+            /* The decont of a container type is the container's fetch and
+             * is left as it is, before its facts are used (OB225). Only an
+             * object known to be concrete has a value to read: the
              * interpreter refuses a type object (OB183's sibling). */
-            if (repr_data->bits == 64 && (MVM_spesh_get_and_use_facts(tc, g, ins->operands[1])->flags & MVM_SPESH_FACT_CONCRETE)) {
+            if (repr_data->bits == 64 && !MVM_6model_container_decont_is_a_fetch(st, ins->info->opcode)
+                    && (MVM_spesh_get_and_use_facts(tc, g, ins->operands[1])->flags & MVM_SPESH_FACT_CONCRETE)) {
                 /* Lower into a direct memory read. */
                 MVMSpeshOperand *orig_operands = ins->operands;
 

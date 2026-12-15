@@ -104,5 +104,25 @@ MVMint64 MVM_6model_container_atomic_inc(MVMThreadContext *tc, MVMObject *cont);
 MVMint64 MVM_6model_container_atomic_dec(MVMThreadContext *tc, MVMObject *cont);
 MVMint64 MVM_6model_container_atomic_add(MVMThreadContext *tc, MVMObject *cont, MVMint64 value);
 
+/* Whether the op, on an object of the STable's type, is not an unbox but a
+ * container's fetch: a decont_i, decont_u, decont_n or decont_s of a type
+ * with a container spec. Such an instruction calls the spec's fetch_* for a
+ * concrete object (MVM_6model_container_decont_*), which gives what the
+ * container holds and not the type's own box value; an unbox_* reads the box
+ * value whatever the type is. The specialiser hands every decont_* of a known
+ * type to the REPR's spesh hook, and a hook that lowers an unbox asks this
+ * first and leaves such a decont as it is (OB225). */
+MVM_STATIC_INLINE MVMint32 MVM_6model_container_decont_is_a_fetch(MVMSTable *st, MVMuint16 opcode) {
+    switch (opcode) {
+        case MVM_OP_decont_i:
+        case MVM_OP_decont_u:
+        case MVM_OP_decont_n:
+        case MVM_OP_decont_s:
+            return st->container_spec != NULL;
+        default:
+            return 0;
+    }
+}
+
 void *MVM_container_devirtualize_fetch_for_jit(MVMThreadContext *tc, MVMSTable *st, MVMuint16 type);
 void *MVM_container_devirtualize_store_for_jit(MVMThreadContext *tc, MVMSTable *st, MVMuint16 type);

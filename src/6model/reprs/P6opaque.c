@@ -2102,6 +2102,12 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
     MVMuint16             opcode    = ins->info->opcode;
     if (!repr_data)
         return;
+    /* The decont_* of a container type is the container's fetch, not a read
+     * of the type's own box target: it is left as it is, before any of its
+     * facts is read or used, so that it gets no comment and keeps no guard
+     * (OB225). The unbox_* arms below share their code with decont_*. */
+    if (MVM_6model_container_decont_is_a_fetch(st, opcode))
+        return;
     switch (opcode) {
     case MVM_OP_create: {
         /* Create can be optimized if there are no initialization slots. */
