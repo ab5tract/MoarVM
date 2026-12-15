@@ -79,7 +79,18 @@ static void initialize(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, voi
  * set_uint on it. A body of all zeroes tests as big and holds nothing: that
  * is the body of an object between its allocation and its first value (the
  * destination of a clone, a flattened attribute that initialize has not
- * seen). */
+ * seen).
+ *
+ * The big integer is freed at once: the author's ruling (OB234). A reader
+ * that races the write (another thread that reads the attribute; the
+ * specialiser's thread folding an unbox of a known object) and took the
+ * body's pointer before it can therefore read freed memory. That is known
+ * and accepted. Freeing at a safe point instead was tried and measured: what
+ * a loop gives up then waits for a collection, a loop that writes over a
+ * big integer and allocates nothing on the collector's heap reaches none,
+ * and it grew by about 330 bytes a write without bound. The only general
+ * cure, a collection that the thread asks of itself at its next sync point,
+ * is not small. */
 static void free_held_big_integer(MVMP6bigintBody *body) {
     if (MVM_BIGINT_IS_BIG(body) && body->u.bigint) {
         mp_clear(body->u.bigint);
