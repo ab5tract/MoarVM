@@ -17,6 +17,10 @@ const c = moar.c;
 const str = @import("p6/str.zig");
 const shared = @import("p6/shared.zig");
 
+/// The table's address, for the library's marker (`MVM_zig_repr_ops` of
+/// src/zig/root.zig).
+pub const ops_table: *const c.MVMREPROps = &str.table;
+
 /// `MVMP6str_initialize`: the table's address, as the C returns
 /// `&P6str_this_repr`.
 fn initialize(tc: [*c]c.MVMThreadContext) callconv(.c) [*c]const c.MVMREPROps {

@@ -119,6 +119,10 @@ const VMArray = struct {
 /// `VMArray.type_object_for` holds its address (see there).
 const table: c.MVMREPROps = repr.Ops(VMArray);
 
+/// The table's address, for the library's marker (`MVM_zig_repr_ops` of
+/// src/zig/root.zig).
+pub const ops_table: *const c.MVMREPROps = &table;
+
 /// `MVMArray_initialize`: the table's address, as the C returns
 /// `&VMArray_this_repr`.
 fn initialize(tc: [*c]c.MVMThreadContext) callconv(.c) [*c]const c.MVMREPROps {

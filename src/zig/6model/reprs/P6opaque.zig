@@ -159,6 +159,10 @@ const Source = struct {
 /// the table of `opaque_table.Repr` over `allocator`.
 const table: *const c.MVMREPROps = &opaque_table.Repr(Source).table;
 
+/// The table's address, for the library's marker (`MVM_zig_repr_ops` of
+/// src/zig/root.zig).
+pub const ops_table: *const c.MVMREPROps = table;
+
 /// `MVMP6opaque_initialize`: the table's address, as the C returns
 /// `&P6opaque_this_repr`.
 fn initialize(tc: [*c]c.MVMThreadContext) callconv(.c) [*c]const c.MVMREPROps {

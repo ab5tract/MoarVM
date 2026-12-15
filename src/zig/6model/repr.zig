@@ -177,6 +177,26 @@ fn defaultFor(comptime path: []const u8, comptime F: type) F {
 /// Adding `pub const pos_funcs = struct { pub const push = myPush; };`
 /// changes exactly one value: `pos_funcs.push` becomes `myPush`, and the
 /// other seventeen positional slots keep their defaults.
+/// The marker a libmoar with Zig implementations exports as
+/// `MVM_zig_repr_ops` (src/zig/root.zig fills and exports it, in every
+/// selection of `-Dzig-reprs`): one entry per REPR that has a Zig port, the
+/// lines of [zig-reprs] in build/sources.list, each field named as its
+/// line. An entry is the address of the library's Zig table of that REPR,
+/// or null where the build left the REPR in C.
+///
+/// Nothing in the VM reads it. It is there for a test linked against the
+/// library, which compares the Zig functions with the library's: the test
+/// must know whether the library's table is the C's or the Zig one, and the
+/// two dump alike, behave alike, and the library is stripped (the tests'
+/// `expectLinkedTableAsSelected`, test/p6_support.zig).
+pub const ZigReprOps = extern struct {
+    VMArray: ?*const c.MVMREPROps,
+    P6int: ?*const c.MVMREPROps,
+    P6num: ?*const c.MVMREPROps,
+    P6str: ?*const c.MVMREPROps,
+    P6opaque: ?*const c.MVMREPROps,
+};
+
 pub fn Ops(comptime R: type) c.MVMREPROps {
     // The walks compare field and declaration names byte by byte at compile
     // time, which takes more than the default 1000 backward branches.

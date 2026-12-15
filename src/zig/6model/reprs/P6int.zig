@@ -44,6 +44,10 @@ const Source = struct {
 /// table of `int.Repr` over `allocator`.
 const table: *const c.MVMREPROps = &int.Repr(Source).table;
 
+/// The table's address, for the library's marker (`MVM_zig_repr_ops` of
+/// src/zig/root.zig).
+pub const ops_table: *const c.MVMREPROps = table;
+
 /// `MVMP6int_initialize`: the table's address, as the C returns
 /// `&P6int_this_repr`.
 fn initialize(tc: [*c]c.MVMThreadContext) callconv(.c) [*c]const c.MVMREPROps {
