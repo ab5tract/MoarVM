@@ -188,7 +188,9 @@ fn printFlattened(tc: Tc, object: Obj, data: [*]u8, offset: c.MVMuint16, attribu
             _ = c.fprintf(c.stderr, "=%" ++ c.PRIi64, number);
         }
     } else if (repr_id == c.MVM_REPR_ID_P6bigint) {
-        const big_integer_body: *const c.MVMP6bigintBody = @ptrCast(@alignCast(data + offset));
+        // The body is read once (OB238).
+        const held_big_integer_body = layout.loadBigIntegerBody(@ptrCast(@alignCast(data + offset)));
+        const big_integer_body = &held_big_integer_body;
         // `MVM_BIGINT_IS_BIG(body)` (P6bigint.h).
         if (big_integer_body.u.smallint.flag != c.MVM_BIGINT_32_FLAG) {
             const big_integer: [*c]const c.mp_int = big_integer_body.u.bigint;

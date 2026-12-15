@@ -69,8 +69,7 @@ static mp_int * force_bigint(MVMThreadContext *tc, const MVMP6bigintBody *body, 
  * is in range, or a big integer if not. */
 static void store_int64_result(MVMThreadContext *tc, MVMP6bigintBody *body, MVMint64 result) {
     if (MVM_IS_32BIT_INT(result)) {
-        body->u.smallint.flag = MVM_BIGINT_32_FLAG;
-        body->u.smallint.value = (MVMint32)result;
+        MVM_p6bigint_body_store_small(body, (MVMint32)result);
     }
     else {
         mp_err err;
@@ -79,7 +78,7 @@ static void store_int64_result(MVMThreadContext *tc, MVMP6bigintBody *body, MVMi
             MVM_free(i);
             MVM_exception_throw_adhoc(tc, "Error creating a big integer from a native integer (%"PRIi64"): %s", result, mp_error_to_string(err));
         }
-        body->u.bigint = i;
+        MVM_p6bigint_body_store_big(body, i);
     }
 }
 
@@ -88,13 +87,12 @@ static void store_int64_result(MVMThreadContext *tc, MVMP6bigintBody *body, MVMi
  * it is not being used. */
 static void store_bigint_result(MVMP6bigintBody *body, mp_int *i) {
     if (can_be_smallint(i)) {
-        body->u.smallint.flag = MVM_BIGINT_32_FLAG;
-        body->u.smallint.value = i->sign == MP_NEG ? -i->dp[0] : i->dp[0];
+        MVM_p6bigint_body_store_small(body, (MVMint32)(i->sign == MP_NEG ? -i->dp[0] : i->dp[0]));
         mp_clear(i);
         MVM_free(i);
     }
     else {
-        body->u.bigint = i;
+        MVM_p6bigint_body_store_big(body, i);
     }
 }
 
@@ -904,14 +902,13 @@ void MVM_bigint_from_str(MVMThreadContext *tc, MVMObject *a, const char *buf) {
     }
     adjust_nursery(tc, body);
     if (can_be_smallint(i)) {
-        body->u.smallint.flag = MVM_BIGINT_32_FLAG;
-        body->u.smallint.value = i->sign == MP_NEG ? -i->dp[0] : i->dp[0];
+        MVM_p6bigint_body_store_small(body, (MVMint32)(i->sign == MP_NEG ? -i->dp[0] : i->dp[0]));
         mp_clear(i);
     }
     else {
         mp_int *i_cpy = MVM_malloc(sizeof(mp_int));
         memcpy(i_cpy, i, sizeof(mp_int));
-        body->u.bigint = i_cpy;
+        MVM_p6bigint_body_store_big(body, i_cpy);
     }
 }
 #define can_fit_into_8bit(g) ((-128 <= (g) && (g) <= 127))
@@ -975,6 +972,7 @@ MVMObject * MVM_coerce_sI(MVMThreadContext *tc, MVMString *s, MVMObject *type) {
 }
 
 MVMObject * MVM_bigint_from_bigint(MVMThreadContext *tc, MVMObject *result_type, MVMObject *a) {
+    MVMP6bigintBody  a_held_body;
     MVMP6bigintBody *a_body;
     MVMP6bigintBody *r_body;
     MVMObject       *result;
@@ -983,7 +981,9 @@ MVMObject * MVM_bigint_from_bigint(MVMThreadContext *tc, MVMObject *result_type,
         result = MVM_repr_alloc_init(tc, result_type);
     }
 
-    a_body = get_bigint_body(tc, a);
+    /* The source is read once, and the result is stored whole (OB238). */
+    a_held_body = MVM_p6bigint_body_load(get_bigint_body(tc, a));
+    a_body = &a_held_body;
     r_body = get_bigint_body(tc, result);
 
     if (MVM_BIGINT_IS_BIG(a_body)) {
@@ -997,9 +997,7 @@ MVMObject * MVM_bigint_from_bigint(MVMThreadContext *tc, MVMObject *result_type,
         adjust_nursery(tc, r_body);
     }
     else {
-        r_body->u.smallint       = a_body->u.smallint;
-        r_body->u.smallint.flag  = a_body->u.smallint.flag;
-        r_body->u.smallint.value = a_body->u.smallint.value;
+        MVM_p6bigint_body_store(r_body, a_held_body);
     }
 
     return result;

@@ -575,7 +575,11 @@ inline fn isBig(body: *const c.MVMP6bigintBody) bool {
 ///   value as the unbox does, and the instruction is declined for one that
 ///   is not.
 pub fn bigIntegerUnboxDecision(comptime signedness: Signedness, known_body: ?*const c.MVMP6bigintBody, known_concrete: bool) UnboxDecision {
-    if (known_body) |body| {
+    if (known_body) |body_of_object| {
+        // The body is read once (OB238): the object is a live one, and
+        // this is the specialiser's thread.
+        const held_body = layout.loadBigIntegerBody(body_of_object);
+        const body = &held_body;
         if (!isBig(body)) return .{ .fold = body.u.smallint.value };
         const big: [*c]const c.mp_int = body.u.bigint;
         const bit_count = c.mp_count_bits(big);

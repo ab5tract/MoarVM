@@ -31,6 +31,58 @@ struct MVMP6bigint {
     MVMP6bigintBody body;
 };
 
+/* A body is read and written as one word (OB238). A flattened attribute's
+ * body can be written again while another thread reads it (P6opaque's
+ * bind_attribute calls set_int, set_uint and copy_to on it in place), and a
+ * small integer is two halves: were the flag and the value stored one after
+ * the other, a reader that tested the flag before the stores and took the
+ * pointer between them would take a word that is half flag for a pointer.
+ *
+ * MVM_p6bigint_body_store writes a whole value with one store of the word
+ * that holds the flag and the pointer, and MVM_p6bigint_body_load reads that
+ * word once and answers from what it read: a reader gets the body as it was
+ * before a write or as it is after, never part of each. With pointers of
+ * 64 bits the body is that one word. With pointers of 32 bits the flag and
+ * the pointer share the first word and the value is the second: a small
+ * value is stored before its flag, so a reader that finds the flag finds a
+ * value that was stored as one, and a reader that finds a pointer does not
+ * look at the second word.
+ *
+ * Neither orders the access (MVM_store_relaxed, MVM_load_relaxed): what a
+ * racing reader is kept from is a torn word, not an old value. The pointer
+ * a reader takes can still be of a big integer that the writer then frees:
+ * see free_held_big_integer in P6bigint.c. */
+MVM_STATIC_INLINE void MVM_p6bigint_body_store(MVMP6bigintBody *body, MVMP6bigintBody new_body) {
+    uintptr_t flag_and_pointer_word;
+    memcpy(&flag_and_pointer_word, &new_body, sizeof(flag_and_pointer_word));
+#if MVM_PTR_SIZE < 8
+    if (!MVM_BIGINT_IS_BIG(&new_body))
+        body->u.smallint.value = new_body.u.smallint.value;
+#endif
+    MVM_store_relaxed(body, flag_and_pointer_word);
+}
+MVM_STATIC_INLINE MVMP6bigintBody MVM_p6bigint_body_load(MVMP6bigintBody *body) {
+    MVMP6bigintBody held_body;
+    uintptr_t flag_and_pointer_word = MVM_load_relaxed(body);
+    memcpy(&held_body, &flag_and_pointer_word, sizeof(flag_and_pointer_word));
+#if MVM_PTR_SIZE < 8
+    held_body.u.smallint.value = body->u.smallint.value;
+#endif
+    return held_body;
+}
+/* Stores a small integer, and a pointer to a big one, each as a whole value. */
+MVM_STATIC_INLINE void MVM_p6bigint_body_store_small(MVMP6bigintBody *body, MVMint32 value) {
+    MVMP6bigintBody new_body;
+    new_body.u.smallint.flag  = MVM_BIGINT_32_FLAG;
+    new_body.u.smallint.value = value;
+    MVM_p6bigint_body_store(body, new_body);
+}
+MVM_STATIC_INLINE void MVM_p6bigint_body_store_big(MVMP6bigintBody *body, mp_int *big_integer) {
+    MVMP6bigintBody new_body;
+    new_body.u.bigint = big_integer;
+    MVM_p6bigint_body_store(body, new_body);
+}
+
 /* Function for REPR setup. */
 const MVMREPROps * MVMP6bigint_initialize(MVMThreadContext *tc);
 

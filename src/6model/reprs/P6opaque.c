@@ -2572,7 +2572,9 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
                      */
                     void * data = OBJECT_BODY(facts->value.o);
                     data = MVM_p6opaque_real_data(tc, data);
-                    MVMP6bigintBody *body = (MVMP6bigintBody *)((char *)data + repr_data->attribute_offsets[repr_data->unbox_int_slot]);
+                    /* The body is read once (OB238). */
+                    MVMP6bigintBody held_body = MVM_p6bigint_body_load((MVMP6bigintBody *)((char *)data + repr_data->attribute_offsets[repr_data->unbox_int_slot]));
+                    MVMP6bigintBody *body = &held_body;
 
                     if (MVM_BIGINT_IS_BIG(body)) {
                         mp_int *i = body->u.bigint;
@@ -2641,7 +2643,9 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
                      */
                     void * data = OBJECT_BODY(facts->value.o);
                     data = MVM_p6opaque_real_data(tc, data);
-                    MVMP6bigintBody *body = (MVMP6bigintBody *)((char *)data + repr_data->attribute_offsets[repr_data->unbox_uint_slot]);
+                    /* The body is read once (OB238). */
+                    MVMP6bigintBody held_body = MVM_p6bigint_body_load((MVMP6bigintBody *)((char *)data + repr_data->attribute_offsets[repr_data->unbox_uint_slot]));
+                    MVMP6bigintBody *body = &held_body;
 
                     if (MVM_BIGINT_IS_BIG(body)) {
                         mp_int *i = body->u.bigint;
@@ -3086,7 +3090,9 @@ static void dump_p6opaque(MVMThreadContext *tc, MVMObject *obj, int nested) {
                                 }
                             }
                             else if (attr_st->REPR->ID == MVM_REPR_ID_P6bigint) {
-                                MVMP6bigintBody *body = (MVMP6bigintBody *)((char *)data + offset);
+                                /* The body is read once (OB238). */
+                                MVMP6bigintBody held_body = MVM_p6bigint_body_load((MVMP6bigintBody *)((char *)data + offset));
+                                MVMP6bigintBody *body = &held_body;
                                 if (MVM_BIGINT_IS_BIG(body)) {
                                     mp_int *i = body->u.bigint;
                                     const int bits = mp_count_bits(i);

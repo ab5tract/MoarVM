@@ -855,10 +855,14 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
             |4:
         } else if (op == MVM_OP_sp_p6oget_bi) {
             /* Big integer case */
-            | mov TMP4d, BIGINTBODY:TMP2->u.smallint.flag;
-            | cmp TMP4d, dword MVM_BIGINT_32_FLAG;
+            /* The body is read once (OB238): the flag is the low half
+             * of the word and the value the high half. The function
+             * reads the body again, once, and answers for a small
+             * integer too. */
+            | mov TMP3, qword BIGINTBODY:TMP2->u.bigint;
+            | cmp TMP3d, dword MVM_BIGINT_32_FLAG;
             | jne >5;
-            | movsxd TMP3, dword BIGINTBODY:TMP2->u.smallint.value;
+            | sar TMP3, 32;
             | jmp >6;
             | 5:
             | mov ARG1, TC;
@@ -870,10 +874,14 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
             /* Big integer read as unsigned: a small negative wraps (the
              * sign extension), an mp_int is read by a function call that
              * refuses a negative value */
-            | mov TMP4d, BIGINTBODY:TMP2->u.smallint.flag;
-            | cmp TMP4d, dword MVM_BIGINT_32_FLAG;
+            /* The body is read once (OB238): the flag is the low half
+             * of the word and the value the high half. The function
+             * reads the body again, once, and answers for a small
+             * integer too. */
+            | mov TMP3, qword BIGINTBODY:TMP2->u.bigint;
+            | cmp TMP3d, dword MVM_BIGINT_32_FLAG;
             | jne >5;
-            | movsxd TMP3, dword BIGINTBODY:TMP2->u.smallint.value;
+            | sar TMP3, 32;
             | jmp >6;
             | 5:
             | mov ARG1, TC;
@@ -2641,19 +2649,20 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
         MVMint16 dst = ins->operands[0].reg.orig;
         MVMint16 a = ins->operands[1].reg.orig;
         MVMuint16 offset = ins->operands[2].lit_ui16;
-        MVMuint16 val_offset = offset + 4;
         /* Is this a smallint? An operand whose body was replaced is read
-         * from the new body, as for sp_add_I. */
+         * from the new body, as for sp_add_I. The big integer's body is
+         * read once (OB238): the flag is the low half of the word, and the
+         * word is the value in its high half or the pointer. */
         | mov TMP1, WORK[a];
         | mov TMP5, P6OPAQUE:TMP1->body.replaced;
         | test TMP5, TMP5;
         | lea TMP5, [TMP5 - offsetof(MVMP6opaque, body)];
         | cmovnz TMP1, TMP5;
-        | mov TMP4d, dword [TMP1 + offset];
+        | mov TMP4, qword [TMP1 + offset];
         | cmp TMP4d, MVM_BIGINT_32_FLAG;
         | jne >1;
         /* Smallbigint. Test the 32bit value for nonzero. */
-        | mov TMP4d, dword [TMP1 + val_offset]
+        | shr TMP4, 32;
         | test TMP4d, TMP4d;
         | setnz TMP3b;
         | movzx TMP3, TMP3b;
@@ -2661,7 +2670,6 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
         | jmp >2
         |1:
         /* Bigint; check a->used for nonzero. */
-        | mov TMP4, [TMP1 + offset]
         | mov TMP3d, dword MPINT:TMP4->used;
         | test TMP3d, TMP3d;
         | setnz TMP3b;

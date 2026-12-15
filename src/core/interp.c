@@ -6250,21 +6250,23 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
             OP(sp_p6oget_bi): {
                 MVMObject *o     = GET_REG(cur_op, 2).o;
                 char      *data  = MVM_p6opaque_real_data(tc, OBJECT_BODY(o));
-                MVMP6bigintBody *bi = (MVMP6bigintBody *)(data + GET_UI16(cur_op, 4));
-                GET_REG(cur_op, 0).i64 = MVM_BIGINT_IS_BIG(bi)
-                    ? MVM_p6bigint_get_int64(tc, bi)
-                    : bi->u.smallint.value;
+                /* The body is read once (OB238). */
+                MVMP6bigintBody held_body = MVM_p6bigint_body_load((MVMP6bigintBody *)(data + GET_UI16(cur_op, 4)));
+                GET_REG(cur_op, 0).i64 = MVM_BIGINT_IS_BIG(&held_body)
+                    ? MVM_p6bigint_get_int64(tc, &held_body)
+                    : held_body.u.smallint.value;
                 cur_op += 6;
                 goto NEXT;
             }
             OP(sp_p6oget_bu): {
                 MVMObject *o     = GET_REG(cur_op, 2).o;
                 char      *data  = MVM_p6opaque_real_data(tc, OBJECT_BODY(o));
-                MVMP6bigintBody *bi = (MVMP6bigintBody *)(data + GET_UI16(cur_op, 4));
+                /* The body is read once (OB238). */
+                MVMP6bigintBody held_body = MVM_p6bigint_body_load((MVMP6bigintBody *)(data + GET_UI16(cur_op, 4)));
                 /* A small negative value wraps, as get_uint gives it. */
-                GET_REG(cur_op, 0).u64 = MVM_BIGINT_IS_BIG(bi)
-                    ? MVM_p6bigint_get_uint64(tc, bi)
-                    : (MVMuint64)(MVMint64)bi->u.smallint.value;
+                GET_REG(cur_op, 0).u64 = MVM_BIGINT_IS_BIG(&held_body)
+                    ? MVM_p6bigint_get_uint64(tc, &held_body)
+                    : (MVMuint64)(MVMint64)held_body.u.smallint.value;
                 cur_op += 6;
                 goto NEXT;
             }
@@ -6380,8 +6382,7 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                 MVMP6bigintBody *body = (MVMP6bigintBody *)((char *)obj + GET_UI16(cur_op, 6));
                 MVMint64 value = GET_REG(cur_op, 8).i64;
                 if (MVM_IS_32BIT_INT(value)) {
-                    body->u.smallint.value = (MVMint32)value;
-                    body->u.smallint.flag = MVM_BIGINT_32_FLAG;
+                    MVM_p6bigint_body_store_small(body, (MVMint32)value);
                 }
                 else {
                     MVM_p6bigint_store_as_mp_int(tc, body, value);
@@ -6395,8 +6396,7 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                 MVMP6bigintBody *body = (MVMP6bigintBody *)((char *)obj + GET_UI16(cur_op, 6));
                 MVMuint64 value = GET_REG(cur_op, 8).u64;
                 if (value <= 2147483647ULL) {
-                    body->u.smallint.value = (MVMint32)value;
-                    body->u.smallint.flag = MVM_BIGINT_32_FLAG;
+                    MVM_p6bigint_body_store_small(body, (MVMint32)value);
                 }
                 else {
                     MVM_p6bigint_store_uint64_as_mp_int(tc, body, value);
@@ -6443,8 +6443,7 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                     MVMObject *obj = fastcreate(tc, cur_op);
                     MVMP6bigintBody *body = (MVMP6bigintBody *)((char *)obj + GET_UI16(cur_op, 6));
                     if (MVM_IS_32BIT_INT(value)) {
-                        body->u.smallint.value = (MVMint32)value;
-                        body->u.smallint.flag = MVM_BIGINT_32_FLAG;
+                        MVM_p6bigint_body_store_small(body, (MVMint32)value);
                     }
                     else {
                         MVM_p6bigint_store_as_mp_int(tc, body, value);
@@ -6464,8 +6463,7 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                     MVMObject *obj = fastcreate(tc, cur_op);
                     MVMP6bigintBody *body = (MVMP6bigintBody *)((char *)obj + GET_UI16(cur_op, 6));
                     if (value <= 2147483647ULL) {
-                        body->u.smallint.value = (MVMint32)value;
-                        body->u.smallint.flag = MVM_BIGINT_32_FLAG;
+                        MVM_p6bigint_body_store_small(body, (MVMint32)value);
                     }
                     else {
                         MVM_p6bigint_store_uint64_as_mp_int(tc, body, value);
@@ -6651,8 +6649,7 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                         if (result < -1 || result >= 15) {
                             result_obj = fastcreate(tc, cur_op);
                             bc = (MVMP6bigintBody *)((char *)result_obj + offset);
-                            bc->u.smallint.value = (MVMint32)result;
-                            bc->u.smallint.flag = MVM_BIGINT_32_FLAG;
+                            MVM_p6bigint_body_store_small(bc, (MVMint32)result);
                         }
                         else {
                             result_obj = tc->instance->int_const_cache->cache[GET_UI16(cur_op, 12)][result + 1];
@@ -6682,8 +6679,7 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                         if (result < -1 || result >= 15) {
                             result_obj = fastcreate(tc, cur_op);
                             bc = (MVMP6bigintBody *)((char *)result_obj + offset);
-                            bc->u.smallint.value = (MVMint32)result;
-                            bc->u.smallint.flag = MVM_BIGINT_32_FLAG;
+                            MVM_p6bigint_body_store_small(bc, (MVMint32)result);
                         }
                         else {
                             result_obj = tc->instance->int_const_cache->cache[GET_UI16(cur_op, 12)][result + 1];
@@ -6713,8 +6709,7 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                         if (result < -1 || result >= 15) {
                             result_obj = fastcreate(tc, cur_op);
                             bc = (MVMP6bigintBody *)((char *)result_obj + offset);
-                            bc->u.smallint.value = (MVMint32)result;
-                            bc->u.smallint.flag = MVM_BIGINT_32_FLAG;
+                            MVM_p6bigint_body_store_small(bc, (MVMint32)result);
                         }
                         else {
                             result_obj = tc->instance->int_const_cache->cache[GET_UI16(cur_op, 12)][result + 1];
@@ -6736,11 +6731,13 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                 MVMuint16 offset = GET_UI16(cur_op, 4);
                 MVMP6bigintBody *b = bigint_operand_body(tc, GET_REG(cur_op, 2).o, offset);
                 MVMint64 result = 0;
-                if (b->u.smallint.flag == MVM_BIGINT_32_FLAG) {
-                    result = (MVMint64)b->u.smallint.value != 0;
+                /* The body is read once (OB238). */
+                MVMP6bigintBody held_body = MVM_p6bigint_body_load(b);
+                if (held_body.u.smallint.flag == MVM_BIGINT_32_FLAG) {
+                    result = (MVMint64)held_body.u.smallint.value != 0;
                 }
-                else if (b->u.smallint.flag != MVM_BIGINT_32_FLAG) {
-                    result = !mp_iszero(b->u.bigint);
+                else {
+                    result = !mp_iszero(held_body.u.bigint);
                 }
                 GET_REG(cur_op, 0).i64 = result;
                 cur_op += 6;

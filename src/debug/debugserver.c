@@ -2404,7 +2404,9 @@ static MVMint32 request_object_attributes(MVMThreadContext *dtc, cmp_ctx_t *ctx,
                                 case MVM_STORAGE_SPEC_BP_INT:
                                     if (attr_st->REPR->ID == MVM_REPR_ID_P6bigint) {
                                         char *bodyc = (char *)data + offset;
-                                        MVMP6bigintBody *body = (MVMP6bigintBody *)bodyc;
+                                        /* The body is read once (OB238). */
+                                        MVMP6bigintBody held_body = MVM_p6bigint_body_load((MVMP6bigintBody *)bodyc);
+                                        MVMP6bigintBody *body = &held_body;
                                         if (MVM_BIGINT_IS_BIG(body)) {
                                             mp_int *i = body->u.bigint;
                                             const int bits = mp_count_bits(i);

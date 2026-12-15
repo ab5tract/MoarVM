@@ -101,6 +101,25 @@ pub inline fn realData(data: ?*anyopaque) [*]u8 {
     return @ptrCast(body.replaced orelse data);
 }
 
+/// `MVM_p6bigint_body_load(body)` (P6bigint.h, OB238): the body of a big
+/// integer read once. The word that holds the flag and the pointer is
+/// loaded whole (`MVM_load_relaxed`: no ordering is asked) and the answer is
+/// made from it, so that a reader which races a write gets the body as it
+/// was before the write or as it is after, never the flag of one and the
+/// pointer of the other. With pointers of 64 bits the body is that word;
+/// with pointers of 32 bits the value is the word after it, which a writer
+/// stores before the flag.
+pub fn loadBigIntegerBody(body: *const c.MVMP6bigintBody) c.MVMP6bigintBody {
+    comptime std.debug.assert(@sizeOf(c.MVMP6bigintBody) == 8);
+    comptime std.debug.assert(@offsetOf(c.MVMP6bigintBody, "u") == 0);
+    const flag_and_pointer_word: usize = @atomicLoad(usize, @as(*const usize, @ptrCast(@alignCast(body))), .monotonic);
+    var held_body: c.MVMP6bigintBody = undefined;
+    const held_bytes: *[@sizeOf(c.MVMP6bigintBody)]u8 = @ptrCast(&held_body);
+    @memcpy(held_bytes[0..@sizeOf(usize)], std.mem.asBytes(&flag_and_pointer_word));
+    if (@sizeOf(usize) < @sizeOf(c.MVMP6bigintBody)) held_body.u.smallint.value = body.u.smallint.value;
+    return held_body;
+}
+
 /// `OBJECT_BODY(object)`.
 pub inline fn bodyOf(object: Obj) ?*anyopaque {
     return @as([*]u8, @ptrCast(object)) + @sizeOf(c.MVMObject);

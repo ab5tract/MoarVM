@@ -164,6 +164,19 @@ MVM_trycas_AO(volatile AO_t *addr, uintptr_t old, const uintptr_t new) {
 #define MVM_trycas(addr, old, new) AO_compare_and_swap_full((volatile AO_t *)(addr), (AO_t)(old), (AO_t)(new))
 #endif
 
+/* One store and one load of an AO_t-sized word, whole and with no ordering
+ * asked of it: for a word that a thread may read while another writes it,
+ * where all that is wanted is that the reader gets the old word or the new
+ * one and never part of each. MVM_store and MVM_load (below) also order the
+ * access; a store with them is a full barrier. */
+#ifdef MVM_USE_C11_ATOMICS
+#define MVM_store_relaxed(addr, new) atomic_store_explicit((volatile AO_t *)(addr), AO_CAST(new), memory_order_relaxed)
+#define MVM_load_relaxed(addr) atomic_load_explicit((volatile AO_t *)(addr), memory_order_relaxed)
+#else
+#define MVM_store_relaxed(addr, new) AO_store((volatile AO_t *)(addr), (AO_t)(new))
+#define MVM_load_relaxed(addr) AO_load((volatile AO_t *)(addr))
+#endif
+
 /* Hashes */
 #define HASH_DEBUG_ITER 0
 #define MVM_HASH_RANDOMIZE 1
