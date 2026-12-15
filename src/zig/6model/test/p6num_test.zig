@@ -524,11 +524,10 @@ test "compose leaves the REPR data the library's compose leaves" {
 test "the hook lowers unbox_n of a 64-bit type, and leaves the decont of a container type to the container's fetch" {
     // `decont_n` of a concrete object of a type with a container spec is
     // the spec's `fetch_n`: what the container holds, not the box's own
-    // value. The C's hook lowers it into a read of the box all the same
-    // (OB225 of traces llm/bench/cfix-open-bugs.md, registered and left
-    // open in the C); the Zig hook does not. So this is a test of the Zig
-    // hook: of the table built here, and of the library's when its P6num
-    // is the Zig one.
+    // value. The C's hook lowered it into a read of the box all the same
+    // until OB225 of traces llm/bench/cfix-open-bugs.md was fixed in it;
+    // now neither hook does. So this is a test of both: of the table built
+    // here, and of the library's, whichever P6num it has.
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
@@ -544,11 +543,10 @@ test "the hook lowers unbox_n of a 64-bit type, and leaves the decont of a conta
         .{ .bits = 32, .direct_read_op = null },
     }) |width| {
         const num_type = composedType(tc, width.bits);
-        for ([_]?support.SpeshHook{
+        for ([_]support.SpeshHook{
             test_table.spesh.?,
-            if (comptime support.libraryHasZig("P6num")) libraryOps(tc).spesh.? else null,
-        }) |hook_or_none| {
-            const hook = hook_or_none orelse continue;
+            libraryOps(tc).spesh.?,
+        }) |hook| {
             try support.expectUnboxLoweredAndContainerDecontLeft(
                 tc,
                 hook,

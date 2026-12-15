@@ -557,11 +557,11 @@ test "compose leaves the REPR data the library's compose leaves" {
 test "the hook lowers unbox_i and unbox_u at every stored width, and leaves the decont of a container type to the container's fetch" {
     // `decont_i` and `decont_u` of a concrete object of a type with a
     // container spec are the spec's `fetch_i` and `fetch_u`: what the
-    // container holds, not the box's own value. The C's hook lowers them
-    // into a read of the box all the same (OB225 of traces
-    // llm/bench/cfix-open-bugs.md, registered and left open in the C); the
-    // Zig hook does not. So this is a test of the Zig hook: of the table
-    // built here, and of the library's when its P6int is the Zig one.
+    // container holds, not the box's own value. The C's hook lowered them
+    // into a read of the box all the same until OB225 of traces
+    // llm/bench/cfix-open-bugs.md was fixed in it; now neither hook does.
+    // So this is a test of both: of the table built here, and of the
+    // library's, whichever P6int it has.
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
@@ -585,11 +585,10 @@ test "the hook lowers unbox_i and unbox_u at every stored width, and leaves the 
         // The instruction's signedness picks the read, not the type's.
         for ([_]bool{ false, true }) |type_is_unsigned| {
             const int_type = composedType(tc, width.bits, type_is_unsigned);
-            for ([_]?support.SpeshHook{
+            for ([_]support.SpeshHook{
                 test_table.spesh.?,
-                if (comptime support.libraryHasZig("P6int")) int_type.st.*.REPR.*.spesh.? else null,
-            }) |hook_or_none| {
-                const hook = hook_or_none orelse continue;
+                int_type.st.*.REPR.*.spesh.?,
+            }) |hook| {
                 for ([_]support.UnboxPair{
                     .{ .decont_op = c.MVM_OP_decont_i, .unbox_op = c.MVM_OP_unbox_i, .direct_read_op = width.signed_read_op },
                     .{ .decont_op = c.MVM_OP_decont_u, .unbox_op = c.MVM_OP_unbox_u, .direct_read_op = width.unsigned_read_op },

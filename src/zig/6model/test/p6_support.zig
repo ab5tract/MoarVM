@@ -144,8 +144,8 @@ pub fn libraryHasZig(comptime repr_name: []const u8) bool {
 ///   (`MVM_6model_container_decont_*`, containers.c): what the container
 ///   holds, not the box's own value. The hook leaves the instruction, its
 ///   operands and the facts as they were, writes no comment and keeps no
-///   guard. (The C hooks lower it all the same: OB225 of traces
-///   llm/bench/cfix-open-bugs.md, open in the C.)
+///   guard. (The C hooks are held to the same: they lowered it until
+///   OB225 of traces llm/bench/cfix-open-bugs.md was fixed in them.)
 ///
 /// With `pair.direct_read_op` null all four rows are left as they were.
 /// The type has the made-up spec only while the hook runs; the hook asks

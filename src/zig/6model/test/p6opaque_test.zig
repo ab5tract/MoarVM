@@ -30,10 +30,10 @@
 //! program can reach. No program reaches its arms for a big integer as the
 //! uint box target (compose never makes one, the reader refuses one), so
 //! those are tested here: the decision of each as a function, and the
-//! hook of each side on a made-up instruction of a made-up type. The one
-//! thing the Zig hook does not do as the C's, the decont of a container
-//! type, is tested on a made-up instruction too, and tells the table test
-//! which of the two tables the library has.
+//! hook of each side on a made-up instruction of a made-up type. The
+//! decont of a container type, which both hooks leave to the container's
+//! fetch (the C's since OB225 was fixed in it), is tested on a made-up
+//! instruction too.
 //!
 //! The dump (`reprs/p6opaque/dump.zig`, `MVM_dump_p6opaque`) is analysed
 //! with `-Ddebug-helpers` only, and so are its tests (`dump_tests`): what
@@ -4338,54 +4338,18 @@ test "twins: the hook's arms for a big integer as the uint box target leave a ma
     if (std.c.getenv("P6OPAQUE_TEST_TRANSCRIPTS") != null) std.debug.print("---- the hook's unsigned big-integer arms\n{s}", .{transcripts[0].text()});
 }
 
-/// Whether the hook of `side` rewrites the `decont_s` of a concrete object
-/// of a type that has a str box target and a container spec. The C's hook
-/// does (into `sp_p6oget_s`; OB225 of traces llm/bench/cfix-open-bugs.md,
-/// open in the C); the Zig one leaves it. The hook is called directly, on a
-/// made-up instruction: the specialiser's own passes do not run.
-fn hookRewritesTheDecontOfAContainer(side: *const Side) !bool {
-    const instance = c.MVM_vm_create_instance();
-    defer c.MVM_vm_destroy_instance(instance);
-    const tc: *c.MVMThreadContext = instance.*.main_thread;
-    side_under_test = side;
-    // Nothing made here moves or is collected before the VM goes.
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    const types = Types.make(tc);
-    const box_type = newOpaqueType(tc, "StrBox");
-    const attributes: []const Attribute = &.{.{ .name = "$!str", .kind = .str, .box_target = true }};
-    c.MVM_repr_compose(tc, box_type, composeProtocol(tc, &types, &.{.{ .key = newOpaqueType(tc, "Key"), .attributes = attributes }}));
-
-    var made_up: MadeUpInstruction = undefined;
-    made_up.setUp(tc, c.MVM_OP_decont_s, &.{1});
-    defer made_up.tearDown(tc);
-    made_up.facts[1].flags = c.MVM_SPESH_FACT_KNOWN_TYPE | c.MVM_SPESH_FACT_CONCRETE;
-    made_up.facts[1].type = box_type;
-    // The hook asks only whether the type has a container spec, and the
-    // type has this one only while the hook runs.
-    var made_up_spec = std.mem.zeroes(c.MVMContainerSpec);
-    box_type.st.*.container_spec = &made_up_spec;
-    opaqueOpsOf(tc, side).spesh.?(tc, box_type.st, &made_up.graph, &made_up.basic_block, &made_up.ins);
-    box_type.st.*.container_spec = null;
-    return switch (moar.opcodeOf(made_up.ins.info)) {
-        c.MVM_OP_decont_s => false,
-        c.MVM_OP_sp_p6oget_s => true,
-        else => error.NeitherLeftNorRead,
-    };
-}
-
-test "the Zig hook leaves the decont of a container type to the container's fetch, and lowers its unbox" {
+test "the hook leaves the decont of a container type to the container's fetch, and lowers its unbox" {
     // `decont_s` of a concrete object of a type with a container spec is
     // the container's `fetch_s`, and so for the other three: what the
-    // container holds, not the type's own box target. The C's hook rewrites
-    // it into a read of the box target all the same, so that a program reads
-    // another value once it is specialised: OB225 of traces
-    // llm/bench/cfix-open-bugs.md, registered and left open in the C. The
-    // port does not carry that, so this is a test of the Zig hook: of the
-    // Zig side, and of the library's when its P6opaque is the Zig one. (In
-    // a build whose P6opaque is C the two sides differ here, which is how
-    // the table test below tells which one is linked.)
+    // container holds, not the type's own box target. The C's hook rewrote
+    // it into a read of the box target all the same, so that a program read
+    // another value once it was specialised, until OB225 of traces
+    // llm/bench/cfix-open-bugs.md was fixed in it. Now neither hook does,
+    // so this is a test of both sides: the Zig one, and the library's,
+    // whichever P6opaque it has. (While the C's hook rewrote it, the table
+    // test below told by this which table was linked.)
     try expectContainerDecontLeftBy(&zig_side);
-    if (library_has_zig_p6opaque) try expectContainerDecontLeftBy(&library_side);
+    try expectContainerDecontLeftBy(&library_side);
 }
 
 /// The body of the test above, for the hook of `side`.
@@ -4944,33 +4908,21 @@ test "the table built from the Zig functions dumps as the recorded C table with 
         try std.testing.expectEqualStrings(expected.written(), linked.written());
     }
 
-    // The linked table is the C's or the Zig one, and which of the two is
-    // what the build selected. A control build that linked the Zig table
-    // would make every twin test a comparison of the Zig functions with
-    // themselves. The dump told the two apart while the Zig table had no
-    // hook; now they dump alike, and what tells them apart is the one
-    // thing the two hooks do differently: the C's rewrites the decont of a
-    // container (OB225, open in the C), the Zig one leaves it
-    // (`decontIsAFetch` of reprs/p6/shared.zig, which the hook asks first).
-    //
-    // When this stops telling them apart, and how it shows:
-    // - OB225 fixed inside the C's hook (P6opaque.c): the second assertion
-    //   fails in the selections whose P6opaque is C (the control and
-    //   `false`), where it expects the linked hook to rewrite.
-    // - OB225 fixed at the hook's caller instead (optimize.c
-    //   `post_inline_visit_bb`): nothing changes here and the test goes on
-    //   passing and telling, since it calls the hook itself.
-    // - the hook's call of `decontIsAFetch` taken out of the Zig hook: the
-    //   first assertion fails in every selection.
-    // Each of these failures is an assertion that fails; none is a test
-    // that passes without telling. The way that would not rest on
-    // behaviour is a table of the selected Zig REPRs' ops exported from
-    // src/zig/root.zig (`MVM_zig_repr_ops`, about ten lines and one more
-    // exported name, 3050 for 3049); the author ruled it out for now
-    // (2026-12-14) and kept this one.
-    try expect(!try hookRewritesTheDecontOfAContainer(&zig_side));
-    const linked_is_c = try hookRewritesTheDecontOfAContainer(&library_side);
-    try expectEqual(!library_has_zig_p6opaque, linked_is_c);
+    // The linked table is the C's or the Zig one, and which of the two
+    // should be what the build selected: a control build that linked the
+    // Zig table would make every twin test a comparison of the Zig
+    // functions with themselves. Nothing in this test tells the two apart
+    // any more. The dump told them apart while the Zig table had no hook.
+    // Then the one thing the two hooks did differently did: the C's
+    // rewrote the decont of a container (OB225), the Zig one leaves it
+    // (`decontIsAFetch` of reprs/p6/shared.zig). With OB225 fixed in the
+    // C's hook the two do the same there too (the test of the container's
+    // decont above holds both sides to it), and no behaviour is known that
+    // differs. The way that does not rest on behaviour is a table of the
+    // selected Zig REPRs' ops exported from src/zig/root.zig
+    // (`MVM_zig_repr_ops`, about ten lines and one more exported name, 3050
+    // for 3049); the author ruled it out on 2026-12-14, while the hooks
+    // still differed, and has not ruled since.
 }
 
 test "the four positional slots of a REPR without dimensions hold the VM's functions, and the fifth associative slot none" {

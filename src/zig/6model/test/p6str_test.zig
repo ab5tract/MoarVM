@@ -644,11 +644,11 @@ test "get_storage_spec returns the one static spec, and compose changes nothing"
 test "the hook lowers unbox_s, and leaves the decont of a container type to the container's fetch" {
     // `decont_s` of a concrete object of a type with a container spec is
     // the spec's `fetch_s`: what the container holds, not the box's own
-    // string. The C's hook lowers it into a read of the box all the same
-    // (OB225 of traces llm/bench/cfix-open-bugs.md, registered and left
-    // open in the C); the Zig hook does not. So this is a test of the Zig
-    // hook: of `str.table`'s, on a type of its own and on one of the
-    // library's, and of the library's when its P6str is the Zig one.
+    // string. The C's hook lowered it into a read of the box all the same
+    // until OB225 of traces llm/bench/cfix-open-bugs.md was fixed in it;
+    // now neither hook does. So this is a test of both: of `str.table`'s,
+    // on a type of its own and on one of the library's, and of the
+    // library's, whichever P6str it has.
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
@@ -663,8 +663,7 @@ test "the hook lowers unbox_s, and leaves the decont of a container type to the 
     const library_type = newLibraryType(tc);
     try support.expectUnboxLoweredAndContainerDecontLeft(tc, zig_type.st.*.REPR.*.spesh.?, zig_type, pair, value_offset);
     try support.expectUnboxLoweredAndContainerDecontLeft(tc, str.table.spesh.?, library_type, pair, value_offset);
-    if (comptime support.libraryHasZig("P6str"))
-        try support.expectUnboxLoweredAndContainerDecontLeft(tc, libraryOps(tc).spesh.?, library_type, pair, value_offset);
+    try support.expectUnboxLoweredAndContainerDecontLeft(tc, libraryOps(tc).spesh.?, library_type, pair, value_offset);
 }
 
 // ---- type_object_for ---------------------------------------------------------
