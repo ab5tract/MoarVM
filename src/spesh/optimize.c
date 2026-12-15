@@ -2621,8 +2621,14 @@ static MVMObject * known_box_type(MVMThreadContext *tc, MVMSpeshGraph *g, MVMSpe
  * A string box is kept, and can be made at all, by the types whose set_str
  * the interpreter's box_s reaches here: a P6str, and a P6opaque with a str
  * box target, which its storage spec says (the bit is set for that target
- * alone). The other REPRs throw from set_str. CStr has one too; it encodes
- * the string for a native call, was not looked into, and says no. */
+ * alone). The other REPRs throw from set_str.
+ *
+ * CStr has a set_str too and says no. Its get_str gives back the string
+ * that set_str was given, so a box that was made keeps its value. But its
+ * set_str also encodes the string as UTF-8, for a native call, and that
+ * throws where a set does not: for a string with a codepoint UTF-8 cannot
+ * encode (a lone surrogate, which chr makes) and for a null string. A P6str
+ * and a P6opaque's str box target store the string and take both. */
 static MVMint32 box_keeps_value(MVMThreadContext *tc, MVMObject *type, MVMuint16 kind) {
     if (!type || STABLE(type)->container_spec)
         return 0;
