@@ -7161,8 +7161,10 @@ void MVM_interp_run_nested(MVMThreadContext *tc, void (*initial_invoke)(MVMThrea
         MVMuint32 backup_mark                   = MVM_gc_root_temp_mark(tc);
         /* An exception that is caught inside the nested runloop abandons the
          * C stack down to that runloop only: entries into the serialization
-         * reader below it are still running. */
+         * reader below it are still running, and so is a serialization
+         * writer below it. */
         MVMSerializationReaderEntry *backup_reader_entries = tc->serialization_reader_entries;
+        MVMSerializationWriter *backup_serialization_writer = tc->serialization_writer;
         jmp_buf backup_interp_jump;
         memcpy(backup_interp_jump, tc->interp_jump, sizeof(jmp_buf));
         csrecord                      = MVM_callstack_allocate_nested_runloop(tc);
@@ -7171,10 +7173,12 @@ void MVM_interp_run_nested(MVMThreadContext *tc, void (*initial_invoke)(MVMThrea
         tc->cur_frame->return_address = *tc->interp_cur_op;
 
         tc->serialization_reader_entries = NULL;
+        tc->serialization_writer = NULL;
         tc->nested_interpreter++;
         MVM_interp_run(tc, initial_invoke, invoke_data, &outer_runloop);
         tc->nested_interpreter--;
         tc->serialization_reader_entries = backup_reader_entries;
+        tc->serialization_writer = backup_serialization_writer;
 
         assert(tc->stack_top == csrecord);
         MVM_callstack_unwind_nested_runloop(tc);

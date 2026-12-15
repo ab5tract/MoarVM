@@ -1070,11 +1070,13 @@ MVM_NO_RETURN void MVM_exception_throw_adhoc_free_va(MVMThreadContext *tc, char 
     run_handler(tc, lh, (MVMObject *)ex, MVM_EX_CAT_CATCH, NULL, ex->body.origin);
 
     /* Clear any C stack temporaries that code may have pushed before throwing
-     * the exception, release any needed mutex, and put back what the
-     * serialization reader changed for the calls that end here. */
+     * the exception, release any needed mutex, put back what the
+     * serialization reader changed for the calls that end here, and free the
+     * serialization writer of a call that ends here. */
     MVM_gc_root_temp_pop_all(tc);
     MVM_tc_release_ex_release_mutex(tc);
     MVM_serialization_unwind_reader_entries(tc);
+    MVM_serialization_unwind_writer(tc);
 
     /* Jump back into the interpreter. */
     longjmp(tc->interp_jump, 1);

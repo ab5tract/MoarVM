@@ -237,6 +237,46 @@ struct MVMSerializationWriter {
     MVMuint32  *cur_write_limit;
 };
 
+/* Frees a writer and the blocks it owns: the list of contexts, the list of
+ * dependencies and the tables. Both ends of a serialization call this, the
+ * one that returns (MVM_serialization_serialize) and the one that an
+ * exception abandons (MVM_serialization_unwind_writer), so that a block
+ * added to the writer is freed on both. The writer roots nothing: the
+ * collector does not know of it, and what it points to in the collector's
+ * heap (the serialization context, the list of code objects, the string
+ * heap, the hash of the strings seen, the frames of the contexts) is
+ * neither kept alive by it nor touched here. */
+MVM_STATIC_INLINE void MVM_serialization_free_writer(MVMSerializationWriter *writer) {
+    MVM_free(writer->contexts_list);
+    MVM_free(writer->root.dependent_scs);
+    MVM_free(writer->root.dependencies_table);
+    MVM_free(writer->root.stables_table);
+    MVM_free(writer->root.stables_data);
+    MVM_free(writer->root.objects_table);
+    MVM_free(writer->root.objects_data);
+    MVM_free(writer->root.closures_table);
+    MVM_free(writer->root.contexts_table);
+    MVM_free(writer->root.contexts_data);
+    MVM_free(writer->root.param_interns_data);
+    MVM_free(writer->root.repos_table);
+    MVM_free(writer);
+}
+
+/* For the exception code: frees the writer that the thread is inside of, if
+ * any. An exception does not return through the C stack, so
+ * MVM_serialization_serialize leaves its writer in the thread context for
+ * the time of the call, and an exception that abandons the call frees the
+ * writer here, whatever threw (a REPR's serialize, a demand of the reader,
+ * the writer itself). A writer below a nested runloop is not in the thread
+ * context while that runloop runs. */
+MVM_STATIC_INLINE void MVM_serialization_unwind_writer(MVMThreadContext *tc) {
+    MVMSerializationWriter *writer = tc->serialization_writer;
+    if (writer) {
+        tc->serialization_writer = NULL;
+        MVM_serialization_free_writer(writer);
+    }
+}
+
 /* Core serialize and deserialize functions. */
 void MVM_serialization_deserialize(MVMThreadContext *tc, MVMSerializationContext *sc,
     MVMObject *string_heap, MVMObject *codes_static, MVMObject *repo_conflicts,

@@ -274,6 +274,12 @@ struct MVMThreadContext {
      * MVM_serialization_unwind_reader_entries. */
     MVMSerializationReaderEntry *serialization_reader_entries;
 
+    /* The serialization writer that this thread is inside of, if any
+     * (MVM_serialization_serialize, for the time of the call). An exception
+     * that abandons the C stack frees it; see
+     * MVM_serialization_unwind_writer. */
+    MVMSerializationWriter *serialization_writer;
+
     /* Serialization context write barrier disabled depth (anything non-zero
      * means disabled). */
     MVMint32           sc_wb_disable_depth;

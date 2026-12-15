@@ -1390,8 +1390,12 @@ MVMObject * MVM_serialization_serialize(MVMThreadContext *tc, MVMSerializationCo
      * allocation. */
     MVM_gc_allocate_gen2_default_set(tc);
 
-    /* Set up writer with some initial settings. */
+    /* Set up writer with some initial settings. The thread context has the
+     * writer from here until it is freed below, so that an exception that
+     * leaves this call frees it and the blocks it owns then
+     * (MVM_serialization_unwind_writer). */
     writer                      = MVM_calloc(1, sizeof(MVMSerializationWriter));
+    tc->serialization_writer    = writer;
     writer->root.version        = CURRENT_VERSION;
     writer->root.sc             = sc;
     writer->codes_list          = sc->body->root_codes;
@@ -1435,19 +1439,8 @@ MVMObject * MVM_serialization_serialize(MVMThreadContext *tc, MVMSerializationCo
     result = concatenate_outputs(tc, writer, type);
 
     /* Clear up afterwards. */
-    MVM_free(writer->contexts_list);
-    MVM_free(writer->root.dependent_scs);
-    MVM_free(writer->root.dependencies_table);
-    MVM_free(writer->root.stables_table);
-    MVM_free(writer->root.stables_data);
-    MVM_free(writer->root.objects_table);
-    MVM_free(writer->root.objects_data);
-    MVM_free(writer->root.closures_table);
-    MVM_free(writer->root.contexts_table);
-    MVM_free(writer->root.contexts_data);
-    MVM_free(writer->root.param_interns_data);
-    MVM_free(writer->root.repos_table);
-    MVM_free(writer);
+    tc->serialization_writer = NULL;
+    MVM_serialization_free_writer(writer);
 
     /* Exit gen2 allocation. */
     MVM_gc_allocate_gen2_default_clear(tc);
