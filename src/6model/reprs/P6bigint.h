@@ -70,17 +70,21 @@ MVM_STATIC_INLINE MVMP6bigintBody MVM_p6bigint_body_load(MVMP6bigintBody *body) 
 #endif
     return held_body;
 }
-/* Stores a small integer, and a pointer to a big one, each as a whole value. */
+/* Stores a small integer, and a pointer to a big one, each as a whole value.
+ * No local body is made here: these are inlined into the interpreter's
+ * function, whose setjmp makes gcc warn of one (-Wclobbered). The flag is
+ * the low half of a 64-bit word and the value its high half in either byte
+ * order (the big-endian layout puts the value first). */
 MVM_STATIC_INLINE void MVM_p6bigint_body_store_small(MVMP6bigintBody *body, MVMint32 value) {
-    MVMP6bigintBody new_body;
-    new_body.u.smallint.flag  = MVM_BIGINT_32_FLAG;
-    new_body.u.smallint.value = value;
-    MVM_p6bigint_body_store(body, new_body);
+#if MVM_PTR_SIZE < 8
+    body->u.smallint.value = value;
+    MVM_store_relaxed(body, MVM_BIGINT_32_FLAG);
+#else
+    MVM_store_relaxed(body, ((uintptr_t)(MVMuint32)value << 32) | (uintptr_t)MVM_BIGINT_32_FLAG);
+#endif
 }
 MVM_STATIC_INLINE void MVM_p6bigint_body_store_big(MVMP6bigintBody *body, mp_int *big_integer) {
-    MVMP6bigintBody new_body;
-    new_body.u.bigint = big_integer;
-    MVM_p6bigint_body_store(body, new_body);
+    MVM_store_relaxed(body, big_integer);
 }
 
 /* Function for REPR setup. */

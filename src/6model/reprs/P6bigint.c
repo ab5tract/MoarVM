@@ -161,10 +161,13 @@ static void set_int(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *
     /* The new value is made first, in a local body, so that a store that
      * throws leaves the body as it was. */
     MVMP6bigintBody new_body;
-    if (MVM_IS_32BIT_INT(value))
-        MVM_p6bigint_body_store_small(&new_body, (MVMint32)value);
-    else
+    if (MVM_IS_32BIT_INT(value)) {
+        new_body.u.smallint.flag  = MVM_BIGINT_32_FLAG;
+        new_body.u.smallint.value = (MVMint32)value;
+    }
+    else {
         MVM_p6bigint_store_as_mp_int(tc, &new_body, value);
+    }
     write_over_body((MVMP6bigintBody *)data, new_body);
 }
 static MVMint64 get_int(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data) {
@@ -181,10 +184,13 @@ static MVMint64 get_int(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, vo
 static void set_uint(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data, MVMuint64 value) {
     /* As in set_int: made first, then stored. */
     MVMP6bigintBody new_body;
-    if (value <= 2147483647ULL)
-        MVM_p6bigint_body_store_small(&new_body, (MVMint32)value);
-    else
+    if (value <= 2147483647ULL) {
+        new_body.u.smallint.flag  = MVM_BIGINT_32_FLAG;
+        new_body.u.smallint.value = (MVMint32)value;
+    }
+    else {
         MVM_p6bigint_store_uint64_as_mp_int(tc, &new_body, value);
+    }
     write_over_body((MVMP6bigintBody *)data, new_body);
 }
 /* What get_uint answers for a body: a small integer as it is (a negative
