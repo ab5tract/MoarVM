@@ -203,7 +203,7 @@ pub fn serialize(tc: Tc, st: St, data: ?*anyopaque, writer: Writer) callconv(.c)
 /// - `unbox_s` and `decont_s` become `sp_get_s`
 ///   (`shared.lowerToDirectRead`) for every type, on an object known to be
 ///   concrete (OB183's sibling). A `decont_s` of a type with a container
-///   spec is left alone: it is the container's fetch (OB225, open in the
+///   spec is left alone: it is the container's fetch (OB225; so in the
 ///   C);
 /// - every other instruction is left as it is.
 pub fn spesh(tc: Tc, st: St, graph: shared.Graph, basic_block: shared.BasicBlock, ins: shared.Ins) callconv(.c) void {

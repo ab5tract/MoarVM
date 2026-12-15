@@ -442,13 +442,15 @@ pub fn boxSerializer(
 /// container holds and not the type's own box value; an `unbox_*` reads
 /// the box value whatever the type is.
 ///
-/// The C's hooks do not ask this (the specialiser hands them every
-/// `decont_*` of a known type, optimize.c `post_inline_visit_bb`) and
-/// rewrite the `decont_*` of a container type into a read of the box
-/// value, so a program reads another value once it is specialised: OB225
-/// of traces llm/bench/cfix-open-bugs.md, open in the C. The ports leave
-/// the instruction as it is: the three native box REPRs through
-/// `lowerToDirectRead`, P6opaque in its own hook (p6opaque/spesh.zig).
+/// The specialiser hands a REPR's hook every `decont_*` of a known type
+/// (optimize.c `post_inline_visit_bb`). The C's hooks did not ask this
+/// and rewrote the `decont_*` of a container type into a read of the box
+/// value, so a program read another value once it was specialised: OB225
+/// of traces llm/bench/cfix-open-bugs.md. They ask it now, at the same
+/// place (`MVM_6model_container_decont_is_a_fetch`, 6model/containers.h),
+/// and leave the instruction as the ports do: the three native box REPRs
+/// through `lowerToDirectRead`, P6opaque in its own hook
+/// (p6opaque/spesh.zig).
 pub inline fn decontIsAFetch(st: St, opcode: c.MVMuint16) bool {
     return switch (opcode) {
         c.MVM_OP_decont_i, c.MVM_OP_decont_u, c.MVM_OP_decont_n, c.MVM_OP_decont_s => st.*.container_spec != null,
@@ -475,8 +477,8 @@ pub inline fn decontIsAFetch(st: St, opcode: c.MVMuint16) bool {
 ///
 /// A `decont_*` of a type with a container spec is left alone too, before
 /// its facts are read (so no guard is kept for it): it is the container's
-/// fetch and not an unbox (`decontIsAFetch`). The C lowers it all the same
-/// (OB225, open in the C).
+/// fetch and not an unbox (`decontIsAFetch`). The C lowered it all the
+/// same until OB225 was fixed in its hooks; it asks at the same place now.
 pub inline fn lowerToDirectRead(
     comptime Instance: type,
     tc: Tc,

@@ -15,8 +15,8 @@
 //!   they read, when the object is a known one, or a read of the box target.
 //!   A `decont_*` on a type with a container spec is left as it is
 //!   (`shared.decontIsAFetch`, of ../p6/shared.zig): there the C's hook
-//!   rewrites it all the same, which is a defect this port does not carry
-//!   (OB225).
+//!   rewrote it all the same, a defect this port never carried and the C
+//!   no longer has (OB225).
 //!
 //! Every other instruction it is asked about is left as it is, with a
 //! comment. An arm that does not hold for the type or the operands leaves
@@ -715,11 +715,13 @@ fn unboxStr(tc: Tc, st: St, repr_data: *const ReprData, graph: Graph, ins: Ins) 
 /// op, for a composed type; a type without REPR data is left alone, and so
 /// is a `decont_*` that is a container's fetch (`shared.decontIsAFetch`,
 /// the question the hooks of the native box REPRs ask too). There the C's
-/// hook rewrites the `decont_*` of a container type with a box target into
-/// a read of that box target, so a program reads another value once it is
-/// specialised: OB225 of traces llm/bench/cfix-open-bugs.md, open in the
-/// C. The table test of test/p6opaque_test.zig tells the C's hook from
-/// this one by that.
+/// hook rewrote the `decont_*` of a container type with a box target into
+/// a read of that box target, so a program read another value once it was
+/// specialised: OB225 of traces llm/bench/cfix-open-bugs.md. The C's hook
+/// asks the same question at the same place now
+/// (`MVM_6model_container_decont_is_a_fetch`), so the two hooks no longer
+/// differ, and the table test of test/p6opaque_test.zig can no longer tell
+/// the C's hook from this one by it.
 ///
 /// An op without an arm (the specialiser asks about the positional and
 /// associative ones too, which a P6opaque type delegates) gets the comment

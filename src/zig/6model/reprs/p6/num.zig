@@ -418,7 +418,7 @@ pub fn TypeHooks(comptime Source: type) type {
 /// - `unbox_n` and `decont_n` of a type of 64 bits become `sp_get_n`
 ///   (`shared.lowerToDirectRead`) on an object known to be concrete
 ///   (OB183's sibling). A `decont_n` of a type with a container spec is
-///   left alone: it is the container's fetch (OB225, open in the C). A
+///   left alone: it is the container's fetch (OB225; so in the C). A
 ///   finalizer does not matter here. A 32-bit type is left alone. (The C
 ///   also took a width of 0 here, which a failed compose could leave; no
 ///   path stores one any more.)
