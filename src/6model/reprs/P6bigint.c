@@ -95,28 +95,12 @@ static void free_big_integer(void *big_integer) {
  * without a lock, and the specialiser's thread reads the body of a known
  * object when it folds an unbox (P6opaque's spesh hook). Neither can reach a
  * safe point between loading the pointer and its last read, so the mp_int
- * is whole for as long as either can hold it.
- *
- * What waits is freed by the next collection, and nothing here can start
- * one. So the bytes that wait are taken off the room left in the nursery,
- * as bigintops.c's adjust_nursery takes off what a new big integer holds:
- * the thread's next allocations reach a collection that much sooner, and
- * what waits stays near the size of a nursery however little the thread
- * allocates. A thread that allocates nothing on the collector's heap
- * reaches no collection, and what it gave up waits until another thread
- * starts one. */
+ * is whole for as long as either can hold it. What waits is freed by the
+ * next collection; a loop that writes and allocates nothing on the
+ * collector's heap reaches none, and what it gave up waits until one. */
 static void free_held_big_integer(MVMThreadContext *tc, MVMP6bigintBody *body) {
-    if (MVM_BIGINT_IS_BIG(body) && body->u.bigint) {
-        mp_int *held_big_integer = body->u.bigint;
-        size_t  waiting_bytes    = sizeof(mp_int) + sizeof(MVMAllocSafepointFreeListEntry)
-                                 + (size_t)held_big_integer->alloc * sizeof(mp_digit);
-        size_t  nursery_room     = (char *)tc->nursery_alloc_limit - (char *)tc->nursery_alloc;
-        MVM_free_at_safepoint_with_function(tc, held_big_integer, free_big_integer);
-        waiting_bytes = (waiting_bytes + 7) & ~(size_t)7;
-        tc->nursery_alloc_limit = waiting_bytes < nursery_room
-            ? (char *)tc->nursery_alloc_limit - waiting_bytes
-            : (char *)tc->nursery_alloc;
-    }
+    if (MVM_BIGINT_IS_BIG(body) && body->u.bigint)
+        MVM_free_at_safepoint_with_function(tc, body->u.bigint, free_big_integer);
 }
 
 /* Copies the body of one object to another. The copy is made before the big
