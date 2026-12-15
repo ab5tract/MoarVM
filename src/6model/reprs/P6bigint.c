@@ -72,35 +72,19 @@ static void initialize(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, voi
     body->u.smallint.flag = MVM_BIGINT_32_FLAG;
 }
 
-/* Frees a big integer and its digits. The digits are libtommath's (its own
- * allocator's, which need not be the VM's), so mp_clear frees them; the
- * mp_int is the VM's. */
-static void free_big_integer(void *big_integer) {
-    mp_clear((mp_int *)big_integer);
-    MVM_free(big_integer);
-}
-
-/* Gives up the big integer that a body holds, if it holds one, before the
- * body is given another value. A body that is written a second time is a
+/* Frees the big integer that a body holds, if it holds one, before the body
+ * is given another value. A body that is written a second time is a
  * flattened attribute: P6opaque's bind_attribute calls set_int, set_uint and
  * copy_to on the attribute in place, and its box functions call set_int and
  * set_uint on it. A body of all zeroes tests as big and holds nothing: that
  * is the body of an object between its allocation and its first value (the
  * destination of a clone, a flattened attribute that initialize has not
- * seen).
- *
- * The mp_int and its digits are freed at the next safe point, not now:
- * another thread may be reading them. A thread that reads the attribute
- * while this one binds it has loaded the pointer and reads through it
- * without a lock, and the specialiser's thread reads the body of a known
- * object when it folds an unbox (P6opaque's spesh hook). Neither can reach a
- * safe point between loading the pointer and its last read, so the mp_int
- * is whole for as long as either can hold it. What waits is freed by the
- * next collection; a loop that writes and allocates nothing on the
- * collector's heap reaches none, and what it gave up waits until one. */
-static void free_held_big_integer(MVMThreadContext *tc, MVMP6bigintBody *body) {
-    if (MVM_BIGINT_IS_BIG(body) && body->u.bigint)
-        MVM_free_at_safepoint_with_function(tc, body->u.bigint, free_big_integer);
+ * seen). */
+static void free_held_big_integer(MVMP6bigintBody *body) {
+    if (MVM_BIGINT_IS_BIG(body) && body->u.bigint) {
+        mp_clear(body->u.bigint);
+        MVM_free(body->u.bigint);
+    }
 }
 
 /* Copies the body of one object to another. The copy is made before the big
@@ -116,11 +100,11 @@ static void copy_to(MVMThreadContext *tc, MVMSTable *st, void *src, MVMObject *d
             MVM_free(copied_big_integer);
             MVM_exception_throw_adhoc(tc, "Error copying one big integer to another: %s", mp_error_to_string(err));
         }
-        free_held_big_integer(tc, dest_body);
+        free_held_big_integer(dest_body);
         dest_body->u.bigint = copied_big_integer;
     }
     else {
-        free_held_big_integer(tc, dest_body);
+        free_held_big_integer(dest_body);
         dest_body->u.smallint.flag = src_body->u.smallint.flag;
         dest_body->u.smallint.value = src_body->u.smallint.value;
     }
@@ -156,7 +140,7 @@ void MVM_p6bigint_store_uint64_as_mp_int(MVMThreadContext *tc, MVMP6bigintBody *
 static void set_int(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data, MVMint64 value) {
     MVMP6bigintBody *body = (MVMP6bigintBody *)data;
     if (MVM_IS_32BIT_INT(value)) {
-        free_held_big_integer(tc, body);
+        free_held_big_integer(body);
         body->u.smallint.flag = MVM_BIGINT_32_FLAG;
         body->u.smallint.value = (MVMint32)value;
     }
@@ -165,7 +149,7 @@ static void set_int(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *
          * that a store that throws leaves the body as it was. */
         MVMP6bigintBody new_body;
         MVM_p6bigint_store_as_mp_int(tc, &new_body, value);
-        free_held_big_integer(tc, body);
+        free_held_big_integer(body);
         *body = new_body;
     }
 }
@@ -183,7 +167,7 @@ static MVMint64 get_int(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, vo
 static void set_uint(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void *data, MVMuint64 value) {
     MVMP6bigintBody *body = (MVMP6bigintBody *)data;
     if (value <= 2147483647ULL) {
-        free_held_big_integer(tc, body);
+        free_held_big_integer(body);
         body->u.smallint.flag = MVM_BIGINT_32_FLAG;
         body->u.smallint.value = (MVMint32)value;
     }
@@ -191,7 +175,7 @@ static void set_uint(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void 
         /* As in set_int: made first, then the held one freed. */
         MVMP6bigintBody new_body;
         MVM_p6bigint_store_uint64_as_mp_int(tc, &new_body, value);
-        free_held_big_integer(tc, body);
+        free_held_big_integer(body);
         *body = new_body;
     }
 }

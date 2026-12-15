@@ -93,37 +93,23 @@ MVM_STATIC_INLINE void MVM_free(void *p) {
     (addr) = NULL; \
 } while (0)
 
-/* Entry in the "free at safe point" linked list. free_function is NULL for
- * a block that MVM_free takes. A block that owns memory outside itself, or
- * memory of another allocator, has the function that frees all of it
- * (P6bigint's mp_int, whose digits are libtommath's). */
+/* Entry in the "free at safe point" linked list. */
 struct MVMAllocSafepointFreeListEntry {
     void                           *to_free;
-    void                          (*free_function)(void *to_free);
     MVMAllocSafepointFreeListEntry *next;
 };
 
-/* Race to add a piece of memory to be freed at the next global safe point,
- * by free_function, or by MVM_free when free_function is NULL. A global
- * safe point is defined as one in which all threads, since we requested the
- * freeing of the memory, have reached a safe point. free_function runs on
- * the thread that frees the list, while the world is stopped. */
-MVM_STATIC_INLINE void MVM_free_at_safepoint_with_function(MVMThreadContext *tc, void *to_free,
-        void (*free_function)(void *to_free)) {
+/* Race to add a piece of memory to be freed at the next global safe point.
+ * A global safe point is defined as one in which all threads, since we
+ * requested the freeing of the memory, have reached a safe point. */
+MVM_STATIC_INLINE void MVM_free_at_safepoint(MVMThreadContext *tc, void *to_free) {
     MVMAllocSafepointFreeListEntry *orig;
     MVMAllocSafepointFreeListEntry *to_add = MVM_malloc(sizeof(MVMAllocSafepointFreeListEntry));
     to_add->to_free = to_free;
-    to_add->free_function = free_function;
     do {
         orig = tc->instance->free_at_safepoint;
         to_add->next = orig;
     } while (!MVM_trycas(&(tc->instance->free_at_safepoint), orig, to_add));
-}
-
-/* Race to add a piece of memory to be freed with MVM_free at the next global
- * safe point. */
-MVM_STATIC_INLINE void MVM_free_at_safepoint(MVMThreadContext *tc, void *to_free) {
-    MVM_free_at_safepoint_with_function(tc, to_free, NULL);
 }
 
 MVM_STATIC_INLINE void * MVM_realloc_at_safepoint(MVMThreadContext *tc, void *p, size_t old_bytes, size_t new_bytes) {
@@ -151,10 +137,7 @@ MVM_STATIC_INLINE void MVM_alloc_safepoint(MVMThreadContext *tc) {
     cur = tc->instance->free_at_safepoint;
     while (cur) {
         next = cur->next;
-        if (cur->free_function)
-            cur->free_function(cur->to_free);
-        else
-            MVM_free(cur->to_free);
+        MVM_free(cur->to_free);
         MVM_free(cur);
         cur = next;
     }
