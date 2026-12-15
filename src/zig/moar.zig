@@ -323,8 +323,9 @@ pub inline fn trycas(addr: anytype, old: anytype, new: anytype) bool {
 
 // ---- MVM_free_at_safepoint from src/core/alloc.h ------------------------
 
-/// MVM_free_at_safepoint(tc, p) (alloc.h:105-113): queues an MVM_malloc'ed
-/// block for MVM_free at the next safepoint. The C is a static inline over
+/// MVM_free_at_safepoint(tc, p) (alloc.h): queues an MVM_malloc'ed
+/// block for MVM_free at the next safepoint (an entry without a free
+/// function). The C is a static inline over
 /// MVM_trycas_AO, itself a static inline over a C11 atomic that translate-c
 /// leaves as an extern declaration nothing defines, so the translated
 /// `c.MVM_free_at_safepoint` compiles but does not link; this is its port.
@@ -333,6 +334,7 @@ pub fn freeAtSafepoint(tc: *ThreadContext, to_free: *anyopaque) void {
     // MVM_malloc panics rather than returning null.
     const to_add: *Entry = @ptrCast(@alignCast(c.MVM_malloc(@sizeOf(Entry)) orelse unreachable));
     to_add.to_free = to_free;
+    to_add.free_function = null;
     const slot: *[*c]Entry = &tc.instance.*.free_at_safepoint;
     while (true) {
         const orig = slot.*;
@@ -578,7 +580,42 @@ test "freeAtSafepoint queues the block on the instance's list" {
     const head = instance.*.free_at_safepoint;
     try std.testing.expect(head != before);
     try std.testing.expectEqual(@as(?*anyopaque, block), head.*.to_free);
+    try std.testing.expect(head.*.free_function == null);
     try std.testing.expect(head.*.next == before);
+}
+
+/// What the free function of the test below was called with, and how often.
+var safepoint_free_function_calls: usize = 0;
+var safepoint_free_function_argument: ?*anyopaque = null;
+fn countingSafepointFreeFunction(to_free: ?*anyopaque) callconv(.c) void {
+    safepoint_free_function_calls += 1;
+    safepoint_free_function_argument = to_free;
+    c.MVM_free(to_free);
+}
+
+test "MVM_alloc_safepoint frees an entry that has a free function with it, once" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance); // runs MVM_alloc_safepoint again
+    const tc: *ThreadContext = instance.*.main_thread;
+    const Entry = c.MVMAllocSafepointFreeListEntry;
+    // An entry as MVM_free_at_safepoint_with_function makes one (the C
+    // function does not link here; see freeAtSafepoint), in front of a
+    // plain one.
+    const plain_block = c.MVM_malloc(64).?;
+    freeAtSafepoint(tc, plain_block);
+    const owning_block = c.MVM_malloc(64).?;
+    const entry: *Entry = @ptrCast(@alignCast(c.MVM_malloc(@sizeOf(Entry)).?));
+    entry.to_free = owning_block;
+    entry.free_function = countingSafepointFreeFunction;
+    entry.next = instance.*.free_at_safepoint;
+    instance.*.free_at_safepoint = entry;
+
+    safepoint_free_function_calls = 0;
+    safepoint_free_function_argument = null;
+    c.MVM_alloc_safepoint(tc);
+    try std.testing.expectEqual(@as(usize, 1), safepoint_free_function_calls);
+    try std.testing.expectEqual(@as(?*anyopaque, owning_block), safepoint_free_function_argument);
+    try std.testing.expect(instance.*.free_at_safepoint == null);
 }
 
 test "mvm_allocator allocates and frees through MVM_malloc" {
