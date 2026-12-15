@@ -2581,14 +2581,14 @@ static void try_eliminate_one_box_unbox(MVMThreadContext *tc, MVMSpeshGraph *g, 
 }
 static void walk_set_looking_for_unbox(MVMThreadContext *tc, MVMSpeshGraph *g, MVMSpeshBB *bb,
                                        MVMSpeshIns *box_ins, MVMuint16 unbox_op, MVMuint16 decont_op,
-                                       MVMSpeshIns *set_ins) {
+                                       MVMint32 decont_users_removable, MVMSpeshIns *set_ins) {
     MVMSpeshUseChainEntry *user_entry = MVM_spesh_get_facts(tc, g, set_ins->operands[0])->usage.users;
     while (user_entry) {
         MVMSpeshIns *user = user_entry->user;
-        if (user->info->opcode == unbox_op || user->info->opcode == decont_op)
+        if (user->info->opcode == unbox_op || (decont_users_removable && user->info->opcode == decont_op))
             try_eliminate_one_box_unbox(tc, g, bb, box_ins, user);
         else if (user->info->opcode == MVM_OP_set)
-            walk_set_looking_for_unbox(tc, g, bb, box_ins, unbox_op, decont_op, user);
+            walk_set_looking_for_unbox(tc, g, bb, box_ins, unbox_op, decont_op, decont_users_removable, user);
         user_entry = user_entry->next;
     }
 }
@@ -2602,19 +2602,19 @@ static MVMObject * known_box_type(MVMThreadContext *tc, MVMSpeshGraph *g, MVMSpe
         return type_facts->value.o;
     return NULL;
 }
-/* Whether a box of a native of the register kind into the type that the box
- * instruction's facts know, unboxed again, gives back every value: only then
- * may the pair become a set (a box into a narrower type changes the value,
- * as the interpreter shows; OB29). A string box keeps its string, whatever
- * the type, known or not. The pair may also be a box and a decont_* of it,
+/* Whether a box of a native of the register kind into the type, unboxed
+ * again, gives back every value: only then may the pair become a set (a box
+ * into a narrower type changes the value, as the interpreter shows; OB29).
+ * The type is the one that the box instruction's facts know (known_box_type),
+ * NULL when they know none. The pair may also be a box and a decont_* of it,
  * and for a type with a container spec that decont is the spec's fetch, not
- * a read of the box: such a type is asked nothing else and never keeps the
- * pair's value (OB225). A type that is not known cannot be asked for its
- * container spec, so a yes for one (a string box) holds for the unbox_*
- * users only: try_eliminate_box_unbox_pair leaves the decont_* users then. */
-static MVMint32 box_keeps_value(MVMThreadContext *tc, MVMSpeshGraph *g, MVMSpeshIns *box_ins,
-                                MVMuint16 kind) {
-    MVMObject *type = known_box_type(tc, g, box_ins);
+ * a read of the box: such a type is asked nothing else and is never paired
+ * with its unbox or decont (OB225). A string box into any other type keeps
+ * its string, whether the type is known or not. A type that is not known
+ * cannot be asked for its container spec, so a yes for one (a string box)
+ * holds for the unbox_* users only: try_eliminate_box_unbox_pair leaves the
+ * decont_* users then. */
+static MVMint32 box_keeps_value(MVMThreadContext *tc, MVMObject *type, MVMuint16 kind) {
     if (type && STABLE(type)->container_spec)
         return 0;
     if (kind == MVM_reg_str)
@@ -2645,20 +2645,21 @@ static MVMint32 box_keeps_value(MVMThreadContext *tc, MVMSpeshGraph *g, MVMSpesh
 static void try_eliminate_box_unbox_pair(MVMThreadContext *tc, MVMSpeshGraph *g, MVMSpeshBB *bb,
                                          MVMSpeshIns *ins, MVMuint16 unbox_op, MVMuint16 decont_op,
                                          MVMuint16 kind, PostInlinePassState *pips) {
-    MVMSpeshUseChainEntry *user_entry = box_keeps_value(tc, g, ins, kind)
-        ? MVM_spesh_get_facts(tc, g, ins->operands[0])->usage.users
-        : NULL;
+    MVMObject *box_type = known_box_type(tc, g, ins);
     /* A decont_* of the box is removed only when the box's type is known:
      * box_keeps_value has then said no for a type with a container spec,
      * whose decont is a fetch. For a type that is not known only the
      * unbox_* users are removed (OB225). */
-    MVMuint16 removable_decont_op = known_box_type(tc, g, ins) ? decont_op : unbox_op;
+    MVMint32 decont_users_removable = box_type != NULL;
+    MVMSpeshUseChainEntry *user_entry = box_keeps_value(tc, box_type, kind)
+        ? MVM_spesh_get_facts(tc, g, ins->operands[0])->usage.users
+        : NULL;
     while (user_entry) {
         MVMSpeshIns *user = user_entry->user;
-        if (user->info->opcode == unbox_op || user->info->opcode == removable_decont_op)
+        if (user->info->opcode == unbox_op || (decont_users_removable && user->info->opcode == decont_op))
             try_eliminate_one_box_unbox(tc, g, bb, ins, user);
         else if (user->info->opcode == MVM_OP_set)
-            walk_set_looking_for_unbox(tc, g, bb, ins, unbox_op, removable_decont_op, user);
+            walk_set_looking_for_unbox(tc, g, bb, ins, unbox_op, decont_op, decont_users_removable, user);
         user_entry = user_entry->next;
     }
     if (MVM_spesh_usages_is_used(tc, g, ins->operands[0])) {
