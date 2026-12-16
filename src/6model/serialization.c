@@ -3769,6 +3769,27 @@ static void repossess(MVMThreadContext *tc, MVMSerializationReader *reader, MVMi
                     slot);
         }
 
+        /* The object's STable may have changed as a result of the
+         * repossession (perhaps due to mixing in to it): this is the STable
+         * it should now have. Only a REPR with a change_type function can
+         * give an object another STable, and only P6opaque has one. Nothing
+         * that runs can change the type of an object of another REPR (rebless
+         * tests the slot), so a row that asks for that was written for
+         * another object than the one found: its dependency was built again
+         * under the same handle and holds something else at the index. Such a
+         * row is refused, here, before the body is cleared, so that the
+         * object keeps what it holds. */
+        updated_st = read_object_table_entry(tc, reader, slot, NULL);
+        if (updated_st != orig_obj->st && !REPR(orig_obj)->change_type) {
+            const char *held_type_name = MVM_6model_get_debug_name(tc, orig_obj);
+            const char *row_type_name  = MVM_6model_get_stable_debug_name(tc, updated_st);
+            fail_deserialize(tc, NULL, reader,
+                "Object type conflict detected during deserialization: repossession slot %u gives an object of type %s (%s) the type %s, and that REPR cannot change type.\n"
+                "(Probable attempt to load a module that was compiled against another build of a module it depends on).",
+                slot, *held_type_name ? held_type_name : "<anon>", REPR(orig_obj)->name,
+                *row_type_name ? row_type_name : "<anon>");
+        }
+
         /* Clear it up, since we'll re-allocate all the bits inside
          * it on deserialization. */
         if (REPR(orig_obj)->gc_free) {
@@ -3777,10 +3798,7 @@ static void repossess(MVMThreadContext *tc, MVMSerializationReader *reader, MVMi
             memset(OBJECT_BODY(orig_obj), 0, orig_obj->header.size - sizeof(MVMObject));
         }
 
-        /* The object's STable may have changed as a result of the
-         * repossession (perhaps due to mixing in to it), so put the
-         * STable it should now have in place. */
-        updated_st = read_object_table_entry(tc, reader, slot, NULL);
+        /* Put the STable it should now have in place. */
         if (updated_st != orig_obj->st)
             REPR(orig_obj)->change_type(tc, orig_obj, updated_st->WHAT);
 
