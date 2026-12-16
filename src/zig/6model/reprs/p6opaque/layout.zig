@@ -107,17 +107,17 @@ pub inline fn realData(data: ?*anyopaque) [*]u8 {
 /// races a write gets the body as it was before the write or as it is
 /// after, never the flag of one and the pointer of the other. The load is
 /// an acquire (`MVM_load_acquire`) against the writer's release: the big
-/// integer a loaded pointer leads to is whole. With pointers of 64 bits the
-/// body is that word; with pointers of 32 bits the value is the word after
-/// it, which a writer stores before it releases the flag.
+/// integer a loaded pointer leads to is whole. The body is that word:
+/// pointers are 64 bits wide here, as P6bigint.h asserts (a build with
+/// pointers of 32 bits is not supported).
 pub fn loadBigIntegerBody(body: *const c.MVMP6bigintBody) c.MVMP6bigintBody {
     comptime std.debug.assert(@sizeOf(c.MVMP6bigintBody) == 8);
+    comptime std.debug.assert(@sizeOf(usize) == @sizeOf(c.MVMP6bigintBody));
     comptime std.debug.assert(@offsetOf(c.MVMP6bigintBody, "u") == 0);
     const flag_and_pointer_word: usize = @atomicLoad(usize, @as(*const usize, @ptrCast(@alignCast(body))), .acquire);
     var held_body: c.MVMP6bigintBody = undefined;
     const held_bytes: *[@sizeOf(c.MVMP6bigintBody)]u8 = @ptrCast(&held_body);
     @memcpy(held_bytes[0..@sizeOf(usize)], std.mem.asBytes(&flag_and_pointer_word));
-    if (@sizeOf(usize) < @sizeOf(c.MVMP6bigintBody)) held_body.u.smallint.value = body.u.smallint.value;
     return held_body;
 }
 
