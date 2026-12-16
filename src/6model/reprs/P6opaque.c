@@ -1231,8 +1231,7 @@ static void serialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerializ
     }
 
     MVM_serialization_write_int(tc, writer, repr_data->unbox_int_slot);
-    if (writer->root.version >= 24)
-        MVM_serialization_write_int(tc, writer, repr_data->unbox_uint_slot);
+    MVM_serialization_write_int(tc, writer, repr_data->unbox_uint_slot);
     MVM_serialization_write_int(tc, writer, repr_data->unbox_num_slot);
     MVM_serialization_write_int(tc, writer, repr_data->unbox_str_slot);
 
@@ -1367,8 +1366,7 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
             MVM_serialization_read_ref(tc, reader);
 
     read_slot_number(tc, reader, "int box", -1, row_num_attributes);
-    if (reader->root.version >= 24)
-        read_slot_number(tc, reader, "uint box", -1, row_num_attributes);
+    read_slot_number(tc, reader, "uint box", -1, row_num_attributes);
     read_slot_number(tc, reader, "num box", -1, row_num_attributes);
     read_slot_number(tc, reader, "str box", -1, row_num_attributes);
 
@@ -1458,10 +1456,7 @@ static void deserialize_repr_data(MVMThreadContext *tc, MVMSTable *st, MVMSerial
     }
 
     repr_data->unbox_int_slot = MVM_serialization_read_int(tc, reader);
-    if (reader->root.version >= 24)
-        repr_data->unbox_uint_slot = MVM_serialization_read_int(tc, reader);
-    else
-        repr_data->unbox_uint_slot = -1;
+    repr_data->unbox_uint_slot = MVM_serialization_read_int(tc, reader);
     repr_data->unbox_num_slot = MVM_serialization_read_int(tc, reader);
     repr_data->unbox_str_slot = MVM_serialization_read_int(tc, reader);
 

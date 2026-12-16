@@ -11,7 +11,7 @@
 /* Version of the serialization format that we are currently at and lowest
  * version we support. */
 #define CURRENT_VERSION 24
-#define MIN_VERSION     23
+#define MIN_VERSION     24
 
 /* Various sizes (in bytes). */
 #define HEADER_SIZE                 (4 * 18)
