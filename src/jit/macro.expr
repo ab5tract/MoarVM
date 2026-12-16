@@ -98,9 +98,6 @@
 (macro: ^is_conc_obj (,a)
     (zr (and (^getf ,a MVMObject header.flags1) (^objflag1 MVM_CF_TYPE_OBJECT))))
 
-(macro: ^bigint_is_smallint (,a)
-    (eq (^getf ,a MVMP6bigintBody u.smallint.flag) (const (&QUOTE MVM_BIGINT_32_FLAG) 4)))
-
 (macro: ^stable_cont_func (,obj ,func)
     (^getf
           (^getf (^stable ,obj) MVMSTable container_spec)
