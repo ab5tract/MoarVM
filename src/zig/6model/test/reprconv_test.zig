@@ -28,7 +28,12 @@
 //! `_3d_*` and the three bind forms, behind `atposnd_*`, `atpos2d_*`,
 //! `atpos3d_*`, `bindposnd_*`, `bindpos2d_*` and `bindpos3d_*`) refuse a
 //! type object as the one-index functions do, and so do a read and a write
-//! through a multi-dimensional reference, which call them.
+//! through a multi-dimensional reference, which call them;
+//!
+//! and for OB240 (traces llm/bench/po-evidence.md section 6.5):
+//! `MVM_repr_elems` of a continuation throws the default function's
+//! refusal. MVMContinuation.c's table had NULL for `elems`, and the call
+//! was a jump to address 0.
 //!
 //! What throws runs in a forked child (`childRun` of p6int_test.zig).
 //! reprconv.c is C in every `-Dzig-reprs` selection; the array type's REPR
@@ -494,6 +499,26 @@ test "a read or a write through a reference to an element of an array type objec
         }
     }
     try expectEqual(@as(usize, 0), failed_count);
+}
+
+/// In a child: `MVM_repr_elems` of a continuation that holds no stack yet,
+/// which is what src/core/continuation.c allocates before it fills it in.
+fn elemsOfContinuationInChild(tc: *c.MVMThreadContext) void {
+    const continuation: *Object = c.MVM_repr_alloc_init(tc, tc.instance.*.boot_types.BOOTContinuation);
+    childPrint("elems {d}\n", .{c.MVM_repr_elems(tc, continuation)});
+}
+
+test "elems of a continuation is refused with the default function's text" {
+    // OB240: before MVMContinuation.c's table had MVM_REPR_DEFAULT_ELEMS
+    // the child died of SIGSEGV here, which `expectThrew` does not take
+    // for a throw (it wants the message and exit status 1).
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const result = try childRun(elemsOfContinuationInChild, .{tc});
+    errdefer std.debug.print("signal {?}, exit {?}\n", .{ result.signal, result.exit_code });
+    try result.expectThrew("This representation (MVMContinuation) does not support elems (for type BOOTContinuation)");
 }
 
 test "box_uint shares the int cache's object for 0 to 14, tested as unsigned" {

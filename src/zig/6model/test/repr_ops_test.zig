@@ -183,8 +183,10 @@ test "declError names an unknown, a mistyped and a missing declaration" {
 }
 
 test "a slot declared null is null although it has a default" {
-    // As MVMContinuation.c writes NULL for `elems` and P6opaque.c for
-    // `ass_funcs.get_value_storage_spec`.
+    // As P6opaque.c writes NULL for `ass_funcs.get_value_storage_spec`
+    // (MVMContinuation.c wrote it for `elems` until OB240 was fixed; no
+    // core table does now, and `elems` stands here for a slot outside the
+    // nested tables).
     const WithNulls = struct {
         pub const name = "WithNulls";
         pub const ID = 99;
@@ -358,6 +360,47 @@ test "a C REPR that uses the default macros dumps every such slot as default" {
     }
     // 5 attr + 9 box + 18 pos + 5 ass + elems.
     try std.testing.expectEqual(@as(usize, 38), checked);
+}
+
+test "no core REPR leaves a slot that has a default function null, P6opaque's get_value_storage_spec apart" {
+    // What calls a REPR's `elems`, or one of its attribute, box, positional
+    // or associative functions, does not test the slot first
+    // (`MVM_repr_elems` and its siblings, P6opaque's delegation and its
+    // compose), so a NULL there is a jump to address 0. MVMContinuation.c
+    // had NULL for `elems` (OB240); it has MVM_REPR_DEFAULT_ELEMS now, as
+    // the other tables that have no elements do. The one NULL left is
+    // P6opaque's `ass_funcs.get_value_storage_spec`, in the C table and in
+    // the Zig one alike: nothing in the VM calls that slot of any REPR.
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc = instance.*.main_thread;
+    var checked: usize = 0;
+    for (0..c.MVM_REPR_CORE_COUNT) |repr_id| {
+        const ops: *const c.MVMREPROps = c.MVM_repr_get_by_id(tc, @intCast(repr_id));
+        const text = try dump(ops);
+        defer std.testing.allocator.free(text);
+        var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
+        while (lines.next()) |line| {
+            var cols = std.mem.splitScalar(u8, line, '\t');
+            const path = cols.next().?;
+            const class = cols.next().?;
+            const has_default = std.mem.startsWith(u8, path, "attr_funcs.") or std.mem.startsWith(u8, path, "pos_funcs.") or
+                std.mem.startsWith(u8, path, "ass_funcs.") or std.mem.startsWith(u8, path, "box_funcs.") or
+                std.mem.eql(u8, path, "elems");
+            if (!has_default) continue;
+            const is_the_null_left = repr_id == c.MVM_REPR_ID_P6opaque and std.mem.eql(u8, path, "ass_funcs.get_value_storage_spec");
+            if (std.mem.eql(u8, class, "null") != is_the_null_left) {
+                std.debug.print("REPR {d} ({s}) {s}: {s}\n", .{ repr_id, std.mem.span(ops.name), path, class });
+                return error.TestUnexpectedResult;
+            }
+            checked += 1;
+        }
+    }
+    // 5 attr + 9 box + 18 pos + 5 ass + elems, of every core REPR.
+    try std.testing.expectEqual(@as(usize, 38 * c.MVM_REPR_CORE_COUNT), checked);
+
+    const continuation_ops: *const c.MVMREPROps = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_MVMContinuation);
+    try std.testing.expectEqual(addr(&c.MVM_REPR_DEFAULT_ELEMS), addr(continuation_ops.elems.?));
 }
 
 test "the linked library's array table has the C table's shape" {

@@ -564,6 +564,89 @@ test "a slice of an object with a positional delegate is refused" {
     }
 }
 
+// ---- elems of another REPR's object ------------------------------------------------
+
+/// Where `continuationElemsInChild` puts its continuation: each is an
+/// object whose REPR P6opaque asks for `elems`.
+const ContinuationPlace = enum {
+    positional_delegate,
+    associative_delegate,
+    /// The value of the protocol's `attribute` key, the list of classes.
+    class_list,
+    /// The attributes of a class.
+    attribute_list,
+    /// The parents of a class.
+    parent_list,
+
+    fn isDelegate(place: ContinuationPlace) bool {
+        return place == .positional_delegate or place == .associative_delegate;
+    }
+};
+
+/// In a child: a continuation (one that holds no stack yet, as
+/// src/core/continuation.c allocates it) at `place`. For a delegate, a
+/// class `Holder` with one reference attribute that delegates, bound to the
+/// continuation, and then the REPR's elems of the object. For a list of the
+/// protocol, the compose of `Holder` with the continuation as that list;
+/// the exit report prints what the type holds.
+fn continuationElemsInChild(tc: *c.MVMThreadContext, place: ContinuationPlace) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const boot_types = &tc.instance.*.boot_types;
+    const types = Types.make(tc);
+    const key = newOpaqueType(tc, "Key");
+    const holder_type = newOpaqueType(tc, "Holder");
+    const st: *c.MVMSTable = holder_type.st;
+    const continuation: *Object = c.MVM_repr_alloc_init(tc, boot_types.BOOTContinuation);
+    if (place.isDelegate()) {
+        const delegate_attribute: Attribute = .{
+            .name = "$!delegate",
+            .positional_delegate = place == .positional_delegate,
+            .associative_delegate = place == .associative_delegate,
+        };
+        c.MVM_repr_compose(tc, holder_type, composeProtocol(tc, &types, &.{.{ .key = key, .attributes = &.{delegate_attribute} }}));
+        const holder: *Object = c.MVM_repr_alloc_init(tc, holder_type);
+        st.REPR.*.attr_funcs.bind_attribute.?(tc, st, holder, bodyOf(holder), key, vmString(tc, "$!delegate"), c.MVM_NO_HINT, .{ .o = continuation }, c.MVM_reg_obj);
+        childPrint("elems {d}\n", .{st.REPR.*.elems.?(tc, st, holder, bodyOf(holder))});
+        return;
+    }
+    const class_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    c.MVM_repr_push_o(tc, class_info, key);
+    c.MVM_repr_push_o(tc, class_info, if (place == .attribute_list) continuation else c.MVM_repr_alloc_init(tc, boot_types.BOOTArray));
+    c.MVM_repr_push_o(tc, class_info, if (place == .parent_list) continuation else c.MVM_repr_alloc_init(tc, boot_types.BOOTArray));
+    const class_list = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    c.MVM_repr_push_o(tc, class_list, class_info);
+    const info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    c.MVM_repr_bind_key_o(tc, info, tc.instance.*.str_consts.attribute, if (place == .class_list) continuation else class_list);
+    watched_st = st;
+    int_test.child_exit_report = &reportWatchedType;
+    c.MVM_repr_compose(tc, holder_type, info);
+}
+
+test "a continuation as a delegate or as a list of the protocol is refused by elems' default function" {
+    for (both_sides) |side| {
+        side_under_test = side;
+        errdefer std.debug.print("side: {s}\n", .{side.name});
+        // OB240: MVMContinuation.c's table had NULL for `elems`, the one
+        // core REPR's that did. P6opaque's elems (for its delegate) and its
+        // compose (for the three lists) call the slot of whatever object
+        // they are given, so the C jumped to address 0 and the Zig read it
+        // (`moar.nullDeref`): SIGSEGV in all five places. The table has
+        // MVM_REPR_DEFAULT_ELEMS now, and the five are its throw; compose
+        // has allocated nothing by then.
+        const instance = c.MVM_vm_create_instance();
+        defer c.MVM_vm_destroy_instance(instance);
+        const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+        for (std.enums.values(ContinuationPlace)) |place| {
+            errdefer std.debug.print("place: {s}\n", .{@tagName(place)});
+            const result = try childRun(continuationElemsInChild, .{ tc, place });
+            errdefer std.debug.print("signal {?}, exit {?}\n", .{ result.signal, result.exit_code });
+            try result.expectThrew("This representation (MVMContinuation) does not support elems (for type BOOTContinuation)");
+            if (!place.isDelegate()) try result.expectHas("state: no REPR data\n");
+        }
+    }
+}
+
 // ---- the offset of an attribute ----------------------------------------------------
 
 /// What `attributeOffsetInChild` asks for an offset.

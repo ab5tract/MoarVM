@@ -91,7 +91,7 @@ static const MVMREPROps MVMContinuation_this_repr = {
     MVM_REPR_DEFAULT_BOX_FUNCS,
     MVM_REPR_DEFAULT_POS_FUNCS,
     MVM_REPR_DEFAULT_ASS_FUNCS,
-    NULL, /* elems */
+    MVM_REPR_DEFAULT_ELEMS,
     get_storage_spec,
     NULL, /* change_type */
     NULL, /* serialize */
