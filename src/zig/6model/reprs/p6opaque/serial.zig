@@ -6,13 +6,15 @@
 //! A row of REPR data, number by number: the count of attributes; per
 //! attribute a flag and, when it is set, the flattened STable; the
 //! multiple-inheritance flag; a flag and, when it is set, one
-//! auto-vivification value per attribute; the int, uint (from version 24),
-//! num and str box slots; a flag and, when it is set, one pair (REPR id,
-//! slot) per attribute, the box targets by REPR first and pairs (0,0) as
-//! filling; the count of classes; per class its key, its count of names and
-//! per name the string and the slot; the positional and the associative
-//! delegate slot. The offsets, the collector's lists and the storage spec
-//! are not written: the reader derives them, as compose does.
+//! auto-vivification value per attribute; the int, uint, num and str box
+//! slots; a flag and, when it is set, one pair (REPR id, slot) per
+//! attribute, the box targets by REPR first and pairs (0,0) as filling; the
+//! count of classes; per class its key, its count of names and per name the
+//! string and the slot; the positional and the associative delegate slot.
+//! The offsets, the collector's lists and the storage spec are not written:
+//! the reader derives them, as compose does. The uint box slot is in every
+//! row: serialization.c reads no format older than 24, the one that added
+//! it (MIN_VERSION).
 const std = @import("std");
 const moar = @import("moar");
 const c = moar.c;
@@ -98,8 +100,7 @@ pub fn serializeReprData(tc: Tc, st: St, writer: Writer) callconv(.c) void {
     }
 
     c.MVM_serialization_write_int(tc, writer, repr_data.unbox_int_slot);
-    if (writer.*.root.version >= 24)
-        c.MVM_serialization_write_int(tc, writer, repr_data.unbox_uint_slot);
+    c.MVM_serialization_write_int(tc, writer, repr_data.unbox_uint_slot);
     c.MVM_serialization_write_int(tc, writer, repr_data.unbox_num_slot);
     c.MVM_serialization_write_int(tc, writer, repr_data.unbox_str_slot);
 
@@ -206,8 +207,7 @@ fn checkRow(tc: Tc, st: St, reader: Reader) u32 {
     }
 
     _ = readSlotNumber(tc, reader, "int box", -1, row_num_attributes);
-    if (reader.*.root.version >= 24)
-        _ = readSlotNumber(tc, reader, "uint box", -1, row_num_attributes);
+    _ = readSlotNumber(tc, reader, "uint box", -1, row_num_attributes);
     _ = readSlotNumber(tc, reader, "num box", -1, row_num_attributes);
     _ = readSlotNumber(tc, reader, "str box", -1, row_num_attributes);
 
@@ -329,7 +329,7 @@ pub fn ReprDataReader(comptime Source: type) type {
             // The first pass held each of these to the slots of the type,
             // which fit 16 bits.
             repr_data.unbox_int_slot = @truncate(c.MVM_serialization_read_int(tc, reader));
-            repr_data.unbox_uint_slot = if (reader.*.root.version >= 24) @truncate(c.MVM_serialization_read_int(tc, reader)) else -1;
+            repr_data.unbox_uint_slot = @truncate(c.MVM_serialization_read_int(tc, reader));
             repr_data.unbox_num_slot = @truncate(c.MVM_serialization_read_int(tc, reader));
             repr_data.unbox_str_slot = @truncate(c.MVM_serialization_read_int(tc, reader));
 

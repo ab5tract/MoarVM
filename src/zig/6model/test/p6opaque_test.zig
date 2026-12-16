@@ -971,8 +971,8 @@ test "compose refuses a name that holds no string" {
 // ---- rows of serialized REPR data --------------------------------------------------
 
 /// The version of the serialization format that the rows are written in
-/// (CURRENT_VERSION of serialization.c). From 24 on a row has the slot of
-/// the unsigned box.
+/// (CURRENT_VERSION of serialization.c, and its MIN_VERSION: the reader
+/// refuses any other). A row of it has the slot of the unsigned box.
 const row_version = 24;
 
 /// A serialization context, a string heap and a writer over them, set up
