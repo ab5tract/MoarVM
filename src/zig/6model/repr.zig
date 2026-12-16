@@ -22,9 +22,10 @@
 //!   has the field's own type, the optional pointer (`?*const fn ...`), is
 //!   accepted too (`fits` has the whole rule).
 //! - A function slot may also be declared `null` (`pub const elems = null;`):
-//!   it is then null although the field has a default function. Two C
-//!   tables do that: MVMContinuation.c's `elems` and P6opaque.c's
-//!   `ass_funcs.get_value_storage_spec`. A required field cannot be null.
+//!   it is then null although the field has a default function. One C
+//!   table does that: P6opaque.c's `ass_funcs.get_value_storage_spec`
+//!   (MVMContinuation.c's `elems` was the other until OB240 gave it the
+//!   default function). A required field cannot be null.
 //! - Every field `R` does not declare gets what the C macros give it: the
 //!   `MVM_REPR_DEFAULT_*` function of `default_functions` below (the C
 //!   functions are referenced, not reimplemented), or null for a field

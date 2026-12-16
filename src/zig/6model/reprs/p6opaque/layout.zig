@@ -17,15 +17,18 @@
 //! `get_storage_spec` and the box, positional and associative functions.
 //! `slot orelse moar.nullDeref(0)` is for a slot that a REPR may leave
 //! NULL: `initialize`, `copy_to`, `gc_mark`, `gc_cleanup`, `deserialize`,
-//! and `elems` (MVMContinuation's table has NULL there). The C calls
-//! through the NULL pointer at those sites, a jump to address 0, which
-//! faults. `moar.nullDeref` (src/zig/moar.zig) faults in the same way: it
-//! reads the byte at the address it is given, here 0, in the unmapped low
-//! page (SIGSEGV), and aborts if that read returns. An unwrap of a null
-//! slot would instead be illegal behaviour in a release build, which the
-//! optimiser may build on. In the walks of the three slot lists the
-//! fault cannot happen: a slot is in a list because its REPR has the
-//! function.
+//! and `elems`. (No core REPR leaves `elems` NULL: MVMContinuation's
+//! table, the one that did, has the default function since OB240, and
+//! repr_ops_test.zig holds every core table to that. A table registered
+//! with `MVM_repr_register_dynamic_repr` is not checked, so the slot can
+//! still be NULL.) The C calls through the NULL pointer at those sites, a
+//! jump to address 0, which faults. `moar.nullDeref` (src/zig/moar.zig)
+//! faults in the same way: it reads the byte at the address it is given,
+//! here 0, in the unmapped low page (SIGSEGV), and aborts if that read
+//! returns. An unwrap of a null slot would instead be illegal behaviour
+//! in a release build, which the optimiser may build on. In the walks of
+//! the three slot lists the fault cannot happen: a slot is in a list
+//! because its REPR has the function.
 const std = @import("std");
 const moar = @import("moar");
 const c = moar.c;
@@ -173,7 +176,9 @@ pub inline fn isConcrete(object: Obj) bool {
 }
 
 /// `REPR(object)->elems(tc, STABLE(object), object, OBJECT_BODY(object))`,
-/// as compose asks the lists of a protocol.
+/// as compose asks the lists of a protocol. A REPR without an elems
+/// function faults here as the C's call through NULL does; no core REPR
+/// is without one (the file comment).
 pub inline fn elemsOf(tc: Tc, object: Obj) c.MVMuint64 {
     const st: St = object.*.st;
     const elems_of_repr = st.*.REPR.*.elems orelse moar.nullDeref(0);

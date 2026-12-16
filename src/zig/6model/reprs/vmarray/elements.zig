@@ -106,8 +106,10 @@ inline fn objectOrFault(o: Obj) *c.MVMObject {
 }
 
 /// Another REPR's function `f`, which the C calls without a check: a REPR
-/// may leave a slot NULL (MVMContinuation's `elems`), and the C's call then
-/// jumps to address 0 and faults; this faults at the null page too.
+/// may leave a slot NULL (no core REPR's table does for a slot that has a
+/// default function and is called; MVMContinuation's `elems` was NULL
+/// until OB240), and the C's call then jumps to address 0 and faults; this
+/// faults at the null page too.
 inline fn reprFn(f: anytype) @typeInfo(@TypeOf(f)).optional.child {
     return f orelse moar.nullDeref(0);
 }

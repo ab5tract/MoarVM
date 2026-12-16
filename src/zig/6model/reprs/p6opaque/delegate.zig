@@ -200,7 +200,9 @@ pub fn deleteKey(tc: Tc, st: St, root: Obj, data: ?*anyopaque, key_arg: Obj) cal
 // ---- elems -------------------------------------------------------------------------
 
 /// `elems` (P6opaque.c 2046-2060): the elements of the positional
-/// delegate, else of the associative one.
+/// delegate, else of the associative one. A delegate whose REPR has no
+/// elems function faults here as the C's call through NULL does; no core
+/// REPR is without one (layout.zig's file comment).
 pub fn elems(tc: Tc, st: St, root: Obj, data_arg: ?*anyopaque) callconv(.c) c.MVMuint64 {
     const repr_data = layout.requireReprData(st, "elems");
     const data = layout.realData(data_arg);
