@@ -3451,7 +3451,7 @@ MVMObject * MVM_serialization_demand_object(MVMThreadContext *tc, MVMSerializati
      * destination of a pending object repossession. Install orig now
      * instead of stubbing. The main repossess loop will see the slot
      * already populated. It will skip the install half but still run
-     * the body clear, change_type, and worklist add. This runs before
+     * change_type, the body clear, and the worklist add. This runs before
      * the parameterization intern lookup because a repossession target
      * must resolve to the repossessed object, not to an interned
      * parameterization. The conflicts list is captured once. Finding
@@ -3790,17 +3790,28 @@ static void repossess(MVMThreadContext *tc, MVMSerializationReader *reader, MVMi
                 *row_type_name ? row_type_name : "<anon>");
         }
 
+        /* Put the STable it should now have in place, while the object still
+         * holds what it held: change_type refuses a type the object cannot
+         * take (P6opaque's: one that is not a mixin type, is not composed,
+         * or lays a class of the object's type out differently), and it
+         * throws before it changes anything. Cleared first, a refused
+         * object was left with a zeroed body, which for a flattened
+         * P6bigint is a big integer without its digits (OB242). On an
+         * object that holds something, change_type is what rebless runs;
+         * a body it replaces for the larger type is freed by the clear
+         * below, and the object's deserialize allocates it again. */
+        if (updated_st != orig_obj->st)
+            REPR(orig_obj)->change_type(tc, orig_obj, updated_st->WHAT);
+
         /* Clear it up, since we'll re-allocate all the bits inside
-         * it on deserialization. */
+         * it on deserialization. No refusal of this row comes after this;
+         * what is refused later in the load (a later row, or anything the
+         * work loop reads before this object) finds it cleared. */
         if (REPR(orig_obj)->gc_free) {
             REPR(orig_obj)->gc_free(tc, orig_obj);
             /* Ensure the object is clean in case the deserialization never happens */
             memset(OBJECT_BODY(orig_obj), 0, orig_obj->header.size - sizeof(MVMObject));
         }
-
-        /* Put the STable it should now have in place. */
-        if (updated_st != orig_obj->st)
-            REPR(orig_obj)->change_type(tc, orig_obj, updated_st->WHAT);
 
         /* Put this on the list of things we should deserialize right away. */
         worklist_add_index(tc, &(reader->wl_objects), slot);
