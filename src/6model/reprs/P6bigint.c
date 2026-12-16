@@ -196,9 +196,11 @@ static void set_uint(MVMThreadContext *tc, MVMSTable *st, MVMObject *root, void 
 /* What get_uint answers for a body: a small integer as it is (a negative
  * one to its bits as an unsigned value); of an mp_int, a negative value is
  * refused, another is read as unsigned (refused above 64 bits). For
- * get_uint and sp_p6oget_bu, whose caller found a big integer in the body:
- * the body is read once here, and a small integer that was written since
- * the caller looked is answered as one. */
+ * get_uint, which calls it without looking at the body, and for
+ * sp_p6oget_bu, which calls it once it has found a big integer there (the
+ * interpreter with the body it holds, the JIT with the object's): the body
+ * is read once here, and a small integer is answered as one, also when it
+ * was written since the JIT's code looked. */
 MVMuint64 MVM_p6bigint_get_uint64(MVMThreadContext *tc, MVMP6bigintBody *body) {
     MVMP6bigintBody held_body = MVM_p6bigint_body_load(body);
     mp_int *i;

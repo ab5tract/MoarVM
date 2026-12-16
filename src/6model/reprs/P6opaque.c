@@ -2445,6 +2445,7 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
         if (repr_data->num_attributes == 1 && repr_data->unbox_uint_slot >= 0 &&
                 !(st->mode_flags & MVM_FINALIZE_TYPE)) {
             MVMSTable *embedded_st = repr_data->flattened_stables[repr_data->unbox_uint_slot];
+            /* Unreachable through compose and the reader (R4): neither makes a P6bigint the uint box target. */
             if (embedded_st->REPR->ID == MVM_REPR_ID_P6bigint) {
                 MVMSpeshFacts *value_facts = MVM_spesh_get_facts(tc, g, ins->operands[1]);
 
@@ -2618,6 +2619,7 @@ static void spesh(MVMThreadContext *tc, MVMSTable *st, MVMSpeshGraph *g, MVMSpes
     case MVM_OP_decont_u:
         if (repr_data->unbox_uint_slot >= 0) {
             MVMSTable *embedded_st = repr_data->flattened_stables[repr_data->unbox_uint_slot];
+            /* Unreachable through compose and the reader (R4): neither makes a P6bigint the uint box target. */
             if (embedded_st->REPR->ID == MVM_REPR_ID_P6bigint) {
                 /* The facts are marked used only where the instruction is
                  * rewritten on them: a declined rewrite keeps no guard. */
