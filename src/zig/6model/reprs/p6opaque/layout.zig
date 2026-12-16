@@ -151,7 +151,8 @@ pub inline fn isConcrete(object: Obj) bool {
 /// as compose asks the lists of a protocol.
 pub inline fn elemsOf(tc: Tc, object: Obj) c.MVMuint64 {
     const st: St = object.*.st;
-    return st.*.REPR.*.elems.?(tc, st, object, bodyOf(object));
+    const elems_of_repr = st.*.REPR.*.elems orelse moar.nullDeref(0);
+    return elems_of_repr(tc, st, object, bodyOf(object));
 }
 
 // ---- the layout step ---------------------------------------------------------------

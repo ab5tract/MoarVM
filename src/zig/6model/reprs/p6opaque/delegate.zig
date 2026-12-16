@@ -206,5 +206,6 @@ pub fn elems(tc: Tc, st: St, root: Obj, data_arg: ?*anyopaque) callconv(.c) c.MV
     if (delegate_slot < 0)
         c.MVM_exception_throw_adhoc(tc, "This type (%s) does not support elems", c.MVM_6model_get_stable_debug_name(tc, st));
     const delegate = getDelegate(tc, repr_data, root, data, delegate_slot, null, 0, null);
-    return delegate.*.st.*.REPR.*.elems.?(tc, delegate.*.st, delegate, layout.bodyOf(delegate));
+    const elems_of_delegate = delegate.*.st.*.REPR.*.elems orelse moar.nullDeref(0);
+    return elems_of_delegate(tc, delegate.*.st, delegate, layout.bodyOf(delegate));
 }
