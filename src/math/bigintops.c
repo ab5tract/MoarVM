@@ -18,8 +18,9 @@
 #endif
 
 MVM_STATIC_INLINE void adjust_nursery(MVMThreadContext *tc, MVMP6bigintBody *body) {
-    if (MVM_BIGINT_IS_BIG(body)) {
-        int used = body->u.bigint->used;
+    MVMP6bigintBody held_body = MVM_p6bigint_body_load(body);
+    if (MVM_BIGINT_IS_BIG(&held_body)) {
+        int used = held_body.u.bigint->used;
         int adjustment = MIN(used, 32768) & ~0x7;
         if (adjustment && (char *)tc->nursery_alloc_limit - adjustment > (char *)tc->nursery_alloc) {
             tc->nursery_alloc_limit = (char *)(tc->nursery_alloc_limit) - adjustment;
@@ -38,6 +39,16 @@ static MVMP6bigintBody * get_bigint_body(MVMThreadContext *tc, MVMObject *obj) {
             "Can only perform big integer operations on concrete objects");
 }
 
+/* Reads the body of an operand once (OB238). An operation takes each of its
+ * operands through this and works on the copy: the flag it tests and the
+ * pointer or the value it then uses are of one load, whatever another
+ * thread writes into the object meanwhile. The copy holds nothing that the
+ * GC moves (the mp_int is malloced), so it stays good across an allocation
+ * as long as the operand is rooted, which keeps its mp_int from gc_free. */
+static MVMP6bigintBody load_bigint_body(MVMThreadContext *tc, MVMObject *obj) {
+    return MVM_p6bigint_body_load(get_bigint_body(tc, obj));
+}
+
 /* Checks if a bigint can be stored small. */
 static int can_be_smallint(const mp_int *i) {
     if (i->used != 1)
@@ -46,20 +57,23 @@ static int can_be_smallint(const mp_int *i) {
 }
 
 /* Forces a bigint, even if we only have a smallint. Takes a parameter that
- * indicates where to allocate a temporary mp_int if needed. */
-static mp_int * force_bigint(MVMThreadContext *tc, const MVMP6bigintBody *body, int idx) {
-    if (MVM_BIGINT_IS_BIG(body)) {
-        return body->u.bigint;
+ * indicates where to allocate a temporary mp_int if needed. The body is the
+ * caller's copy of an operand's (load_bigint_body, MVM_p6bigint_body_load),
+ * never the body in the object: the flag and the pointer are read apart
+ * here. */
+static mp_int * force_bigint(MVMThreadContext *tc, const MVMP6bigintBody *held_body, int idx) {
+    if (MVM_BIGINT_IS_BIG(held_body)) {
+        return held_body->u.bigint;
     }
     else {
         if (sizeof(mp_digit) > 4) {
             mp_int *i = tc->temp_bigints[idx];
-            mp_set_i64(i, body->u.smallint.value);
+            mp_set_i64(i, held_body->u.smallint.value);
             return i;
         }
         else {
             mp_int *i = tc->temp_bigints[idx];
-            mp_set_i32(i, body->u.smallint.value);
+            mp_set_i32(i, held_body->u.smallint.value);
             return i;
         }
     }
@@ -257,7 +271,8 @@ MVMObject * MVM_bigint_##opname(MVMThreadContext *tc, MVMObject *result_type, MV
         store_int64_result(tc, bb, 0); \
     } \
     else { \
-        MVMP6bigintBody *ba = get_bigint_body(tc, source); \
+        MVMP6bigintBody source_held_body = load_bigint_body(tc, source); \
+        const MVMP6bigintBody *ba = &source_held_body; \
         if (MVM_BIGINT_IS_BIG(ba)) { \
             mp_err err; \
             mp_int *ia = ba->u.bigint; \
@@ -286,15 +301,19 @@ MVMObject * MVM_bigint_##opname(MVMThreadContext *tc, MVMObject *result_type, MV
 
 #define MVM_BIGINT_BINARY_OP(opname) \
 MVMObject * MVM_bigint_##opname(MVMThreadContext *tc, MVMObject *result_type, MVMObject *a, MVMObject *b) { \
-    MVMP6bigintBody *ba, *bb, *bc; \
+    MVMP6bigintBody a_held_body, b_held_body; \
+    const MVMP6bigintBody *ba, *bb; \
+    MVMP6bigintBody *bc; \
     MVMObject *result; \
     mp_err err; \
     mp_int *ia, *ib, *ic; \
     MVMROOT2(tc, a, b) { \
         result = MVM_repr_alloc_init(tc, result_type);\
     } \
-    ba = get_bigint_body(tc, a); \
-    bb = get_bigint_body(tc, b); \
+    a_held_body = load_bigint_body(tc, a); \
+    b_held_body = load_bigint_body(tc, b); \
+    ba = &a_held_body; \
+    bb = &b_held_body; \
     bc = get_bigint_body(tc, result); \
     ia = force_bigint(tc, ba, 0); \
     ib = force_bigint(tc, bb, 1); \
@@ -316,8 +335,13 @@ MVMObject * MVM_bigint_##opname(MVMThreadContext *tc, MVMObject *result_type, MV
 #define MVM_BIGINT_BINARY_OP_SIMPLE(opname, SMALLINT_OP) \
 void MVM_bigint_fallback_##opname(MVMThreadContext *tc, MVMP6bigintBody *ba, MVMP6bigintBody *bb, \
                                   MVMP6bigintBody *bc) { \
+    /* The operands' bodies are in objects: each is read once (OB238). */ \
+    MVMP6bigintBody a_held_body = MVM_p6bigint_body_load(ba); \
+    MVMP6bigintBody b_held_body = MVM_p6bigint_body_load(bb); \
     mp_err err; \
     mp_int *ia, *ib, *ic; \
+    ba = &a_held_body; \
+    bb = &b_held_body; \
     ia = force_bigint(tc, ba, 0); \
     ib = force_bigint(tc, bb, 1); \
     ic = MVM_malloc(sizeof(mp_int)); \
@@ -334,18 +358,20 @@ void MVM_bigint_fallback_##opname(MVMThreadContext *tc, MVMP6bigintBody *ba, MVM
     adjust_nursery(tc, bc); \
 } \
 MVMObject * MVM_bigint_##opname(MVMThreadContext *tc, MVMObject *result_type, MVMObject *a, MVMObject *b) { \
-    MVMP6bigintBody *ba, *bb, *bc; \
+    /* Each operand's body is read once, here (OB238): the copies are good \
+     * across the allocation below, where a and b are rooted. */ \
+    MVMP6bigintBody a_held_body = load_bigint_body(tc, a); \
+    MVMP6bigintBody b_held_body = load_bigint_body(tc, b); \
+    const MVMP6bigintBody *ba = &a_held_body; \
+    const MVMP6bigintBody *bb = &b_held_body; \
+    MVMP6bigintBody *bc; \
     MVMObject *result; \
-    ba = get_bigint_body(tc, a); \
-    bb = get_bigint_body(tc, b); \
     if (MVM_BIGINT_IS_BIG(ba) || MVM_BIGINT_IS_BIG(bb)) { \
         mp_err err; \
         mp_int *ia, *ib, *ic; \
         MVMROOT2(tc, a, b) { \
             result = MVM_repr_alloc_init(tc, result_type);\
         } \
-        ba = get_bigint_body(tc, a); \
-        bb = get_bigint_body(tc, b); \
         bc = get_bigint_body(tc, result); \
         ia = force_bigint(tc, ba, 0); \
         ib = force_bigint(tc, bb, 1); \
@@ -384,8 +410,10 @@ MVMObject * MVM_bigint_##opname(MVMThreadContext *tc, MVMObject *result_type, MV
         result = MVM_repr_alloc_init(tc, result_type);\
     } \
     {\
-        MVMP6bigintBody *ba = get_bigint_body(tc, a); \
-        MVMP6bigintBody *bb = get_bigint_body(tc, b); \
+        MVMP6bigintBody a_held_body = load_bigint_body(tc, a); \
+        MVMP6bigintBody b_held_body = load_bigint_body(tc, b); \
+        const MVMP6bigintBody *ba = &a_held_body; \
+        const MVMP6bigintBody *bb = &b_held_body; \
         MVMP6bigintBody *bc = get_bigint_body(tc, result); \
         if (MVM_BIGINT_IS_BIG(ba) || MVM_BIGINT_IS_BIG(bb)) { \
             mp_err err; \
@@ -430,8 +458,10 @@ MVMObject *MVM_bigint_gcd(MVMThreadContext *tc, MVMObject *result_type, MVMObjec
     }
 
     {
-        MVMP6bigintBody *ba = get_bigint_body(tc, a);
-        MVMP6bigintBody *bb = get_bigint_body(tc, b);
+        MVMP6bigintBody a_held_body = load_bigint_body(tc, a);
+        MVMP6bigintBody b_held_body = load_bigint_body(tc, b);
+        const MVMP6bigintBody *ba = &a_held_body;
+        const MVMP6bigintBody *bb = &b_held_body;
         MVMP6bigintBody *bc = get_bigint_body(tc, result);
 
         if (MVM_BIGINT_IS_BIG(ba) || MVM_BIGINT_IS_BIG(bb)) {
@@ -507,8 +537,10 @@ MVM_BIGINT_BINARY_OP_2(xor, { sc = sa ^ sb; })
 MVM_BIGINT_BINARY_OP_2(and, { sc = sa & sb; })
 
 MVMint64 MVM_bigint_cmp(MVMThreadContext *tc, MVMObject *a, MVMObject *b) {
-    MVMP6bigintBody *ba = get_bigint_body(tc, a);
-    MVMP6bigintBody *bb = get_bigint_body(tc, b);
+    MVMP6bigintBody a_held_body = load_bigint_body(tc, a);
+    MVMP6bigintBody b_held_body = load_bigint_body(tc, b);
+    const MVMP6bigintBody *ba = &a_held_body;
+    const MVMP6bigintBody *bb = &b_held_body;
     if (MVM_BIGINT_IS_BIG(ba) || MVM_BIGINT_IS_BIG(bb)) {
         mp_int *ia = force_bigint(tc, ba, 0);
         mp_int *ib = force_bigint(tc, bb, 1);
@@ -531,8 +563,10 @@ MVMObject * MVM_bigint_mod(MVMThreadContext *tc, MVMObject *result_type, MVMObje
     }
 
     {
-        MVMP6bigintBody *ba = get_bigint_body(tc, a);
-        MVMP6bigintBody *bb = get_bigint_body(tc, b);
+        MVMP6bigintBody a_held_body = load_bigint_body(tc, a);
+        MVMP6bigintBody b_held_body = load_bigint_body(tc, b);
+        const MVMP6bigintBody *ba = &a_held_body;
+        const MVMP6bigintBody *bb = &b_held_body;
         MVMP6bigintBody *bc;
         bc = get_bigint_body(tc, result);
 
@@ -567,8 +601,14 @@ MVMObject * MVM_bigint_mod(MVMThreadContext *tc, MVMObject *result_type, MVMObje
 }
 
 MVMObject *MVM_bigint_div(MVMThreadContext *tc, MVMObject *result_type, MVMObject *a, MVMObject *b) {
-    MVMP6bigintBody *ba;
-    MVMP6bigintBody *bb = get_bigint_body(tc, b);
+    /* Each operand's body is read once (OB238): b's here, and the copy is
+     * good across the allocation below, where b is rooted; a's after the
+     * allocation, where it was first read (a type object as a is given back
+     * below and not refused). */
+    MVMP6bigintBody a_held_body;
+    MVMP6bigintBody b_held_body = load_bigint_body(tc, b);
+    const MVMP6bigintBody *ba;
+    const MVMP6bigintBody *bb = &b_held_body;
     MVMP6bigintBody *bc;
     mp_int *ia, *ib, *ic;
     int cmp_a;
@@ -585,8 +625,8 @@ MVMObject *MVM_bigint_div(MVMThreadContext *tc, MVMObject *result_type, MVMObjec
         result = MVM_repr_alloc_init(tc, result_type);
     }
 
-    ba = get_bigint_body(tc, a);
-    bb = get_bigint_body(tc, b);
+    a_held_body = load_bigint_body(tc, a);
+    ba = &a_held_body;
 
     bc = get_bigint_body(tc, result);
 
@@ -674,8 +714,10 @@ MVMObject *MVM_bigint_div(MVMThreadContext *tc, MVMObject *result_type, MVMObjec
 
 MVMObject * MVM_bigint_pow(MVMThreadContext *tc, MVMObject *a, MVMObject *b,
         MVMObject *num_type, MVMObject *int_type) {
-    MVMP6bigintBody *ba = get_bigint_body(tc, a);
-    MVMP6bigintBody *bb = get_bigint_body(tc, b);
+    MVMP6bigintBody a_held_body = load_bigint_body(tc, a);
+    MVMP6bigintBody b_held_body = load_bigint_body(tc, b);
+    const MVMP6bigintBody *ba = &a_held_body;
+    const MVMP6bigintBody *bb = &b_held_body;
     MVMObject       *r  = NULL;
 
     mp_int *base        = force_bigint(tc, ba, 0);
@@ -735,7 +777,8 @@ MVMObject * MVM_bigint_pow(MVMThreadContext *tc, MVMObject *a, MVMObject *b,
 }
 
 MVMObject *MVM_bigint_shl(MVMThreadContext *tc, MVMObject *result_type, MVMObject *a, MVMint64 n) {
-    MVMP6bigintBody *ba;
+    MVMP6bigintBody  a_held_body;
+    const MVMP6bigintBody *ba;
     MVMP6bigintBody *bb;
     MVMObject       *result;
 
@@ -743,7 +786,8 @@ MVMObject *MVM_bigint_shl(MVMThreadContext *tc, MVMObject *result_type, MVMObjec
         result = MVM_repr_alloc_init(tc, result_type);
     }
 
-    ba = get_bigint_body(tc, a);
+    a_held_body = load_bigint_body(tc, a);
+    ba = &a_held_body;
     bb = get_bigint_body(tc, result);
 
     if (MVM_BIGINT_IS_BIG(ba) || n >= 31) {
@@ -770,17 +814,17 @@ MVMObject *MVM_bigint_shl(MVMThreadContext *tc, MVMObject *result_type, MVMObjec
 }
 /* Checks if a MVMP6bigintBody is negative. Handles cases where it is stored as
  * a small int as well as cases when it is stored as a bigint */
-static int BIGINT_IS_NEGATIVE (MVMP6bigintBody *ba) {
-    mp_int *mp_a = ba->u.bigint;
-    if (MVM_BIGINT_IS_BIG(ba)) {
-        return mp_a->sign == MP_NEG;
+static int BIGINT_IS_NEGATIVE (const MVMP6bigintBody *held_body) {
+    if (MVM_BIGINT_IS_BIG(held_body)) {
+        return held_body->u.bigint->sign == MP_NEG;
     }
     else {
-        return ba->u.smallint.value < 0;
+        return held_body->u.smallint.value < 0;
     }
 }
 MVMObject *MVM_bigint_shr(MVMThreadContext *tc, MVMObject *result_type, MVMObject *a, MVMint64 n) {
-    MVMP6bigintBody *ba;
+    MVMP6bigintBody  a_held_body;
+    const MVMP6bigintBody *ba;
     MVMP6bigintBody *bb;
     MVMObject       *result;
 
@@ -788,7 +832,8 @@ MVMObject *MVM_bigint_shr(MVMThreadContext *tc, MVMObject *result_type, MVMObjec
         result = MVM_repr_alloc_init(tc, result_type);
     }
 
-    ba = get_bigint_body(tc, a);
+    a_held_body = load_bigint_body(tc, a);
+    ba = &a_held_body;
     bb = get_bigint_body(tc, result);
 
     if (MVM_BIGINT_IS_BIG(ba) || n < 0) {
@@ -814,7 +859,8 @@ MVMObject *MVM_bigint_shr(MVMThreadContext *tc, MVMObject *result_type, MVMObjec
 }
 
 MVMObject *MVM_bigint_not(MVMThreadContext *tc, MVMObject *result_type, MVMObject *a) {
-    MVMP6bigintBody *ba;
+    MVMP6bigintBody  a_held_body;
+    const MVMP6bigintBody *ba;
     MVMP6bigintBody *bb;
     MVMObject       *result;
 
@@ -822,7 +868,8 @@ MVMObject *MVM_bigint_not(MVMThreadContext *tc, MVMObject *result_type, MVMObjec
         result = MVM_repr_alloc_init(tc, result_type);
     }
 
-    ba = get_bigint_body(tc, a);
+    a_held_body = load_bigint_body(tc, a);
+    ba = &a_held_body;
     bb = get_bigint_body(tc, result);
 
     if (MVM_BIGINT_IS_BIG(ba)) {
@@ -856,9 +903,14 @@ MVMObject *MVM_bigint_not(MVMThreadContext *tc, MVMObject *result_type, MVMObjec
 }
 
 MVMObject *MVM_bigint_expmod(MVMThreadContext *tc, MVMObject *result_type, MVMObject *a, MVMObject *b, MVMObject *c) {
-    MVMP6bigintBody *ba = get_bigint_body(tc, a);
-    MVMP6bigintBody *bb = get_bigint_body(tc, b);
-    MVMP6bigintBody *bc = get_bigint_body(tc, c);
+    /* Each operand's body is read once, here (OB238): the copies are good
+     * across the allocation below, where a, b and c are rooted. */
+    MVMP6bigintBody a_held_body = load_bigint_body(tc, a);
+    MVMP6bigintBody b_held_body = load_bigint_body(tc, b);
+    MVMP6bigintBody c_held_body = load_bigint_body(tc, c);
+    const MVMP6bigintBody *ba = &a_held_body;
+    const MVMP6bigintBody *bb = &b_held_body;
+    const MVMP6bigintBody *bc = &c_held_body;
     MVMP6bigintBody *bd;
     MVMObject       *result;
     mp_err err;
@@ -982,7 +1034,7 @@ MVMObject * MVM_bigint_from_bigint(MVMThreadContext *tc, MVMObject *result_type,
     }
 
     /* The source is read once, and the result is stored whole (OB238). */
-    a_held_body = MVM_p6bigint_body_load(get_bigint_body(tc, a));
+    a_held_body = load_bigint_body(tc, a);
     a_body = &a_held_body;
     r_body = get_bigint_body(tc, result);
 
@@ -1076,7 +1128,8 @@ static int mp_faster_radix_size (mp_int *a, int radix, int *size)
 }
 
 MVMString * MVM_bigint_to_str(MVMThreadContext *tc, MVMObject *a, int base) {
-    MVMP6bigintBody *body = get_bigint_body(tc, a);
+    MVMP6bigintBody held_body = load_bigint_body(tc, a);
+    const MVMP6bigintBody *body = &held_body;
     if (MVM_BIGINT_IS_BIG(body)) {
         mp_err err;
         mp_int *i = body->u.bigint;
@@ -1144,7 +1197,8 @@ MVMString * MVM_bigint_to_str(MVMThreadContext *tc, MVMObject *a, int base) {
 }
 
 MVMnum64 MVM_bigint_to_num(MVMThreadContext *tc, MVMObject *a) {
-    MVMP6bigintBody *ba = get_bigint_body(tc, a);
+    MVMP6bigintBody a_held_body = load_bigint_body(tc, a);
+    const MVMP6bigintBody *ba = &a_held_body;
 
     if (MVM_BIGINT_IS_BIG(ba)) {
         return mp_get_double(ba->u.bigint);
@@ -1448,8 +1502,10 @@ static MVMnum64 bigint_div_num(MVMThreadContext *tc, const mp_int *numerator, co
 }
 
 MVMnum64 MVM_bigint_div_num(MVMThreadContext *tc, MVMObject *a, MVMObject *b) {
-    MVMP6bigintBody *ba = get_bigint_body(tc, a);
-    MVMP6bigintBody *bb = get_bigint_body(tc, b);
+    MVMP6bigintBody a_held_body = load_bigint_body(tc, a);
+    MVMP6bigintBody b_held_body = load_bigint_body(tc, b);
+    const MVMP6bigintBody *ba = &a_held_body;
+    const MVMP6bigintBody *bb = &b_held_body;
     MVMnum64 c;
 
     if (MVM_BIGINT_IS_BIG(ba) || MVM_BIGINT_IS_BIG(bb)) {
@@ -1518,7 +1574,10 @@ mp_err MVM_mp_rand(MVMThreadContext *tc, mp_int *a, int digits)
 MVMObject * MVM_bigint_rand(MVMThreadContext *tc, MVMObject *type, MVMObject *b) {
     MVMObject *result;
     MVMP6bigintBody *ba;
-    MVMP6bigintBody *bb = get_bigint_body(tc, b);
+    /* The bound's body is read once, here (OB238): the copy is good across
+     * the allocations below, where b is rooted. */
+    MVMP6bigintBody b_held_body = load_bigint_body(tc, b);
+    const MVMP6bigintBody *bb = &b_held_body;
 
     MVMint8 use_small_arithmetic = 0;
     MVMint8 have_to_negate = 0;
@@ -1622,7 +1681,8 @@ static MVMint64 is_SPRP(uint32_t n, uint32_t a) {
 }
 
 MVMint64 MVM_bigint_is_prime(MVMThreadContext *tc, MVMObject *a) {
-    MVMP6bigintBody *ba = get_bigint_body(tc, a);
+    MVMP6bigintBody a_held_body = load_bigint_body(tc, a);
+    const MVMP6bigintBody *ba = &a_held_body;
     if (MVM_BIGINT_IS_BIG(ba)) {
         mp_int *ia = ba->u.bigint;
         mp_err err;
@@ -1795,7 +1855,8 @@ MVMObject * MVM_bigint_radix(MVMThreadContext *tc, MVMint64 radix, MVMString *st
 /* returns 1 if a is too large to fit into an INTVAL without loss of
    information */
 MVMint64 MVM_bigint_is_big(MVMThreadContext *tc, MVMObject *a) {
-    MVMP6bigintBody *ba = get_bigint_body(tc, a);
+    MVMP6bigintBody a_held_body = load_bigint_body(tc, a);
+    const MVMP6bigintBody *ba = &a_held_body;
 
     if (MVM_BIGINT_IS_BIG(ba)) {
         mp_int *b = ba->u.bigint;
@@ -1811,7 +1872,8 @@ MVMint64 MVM_bigint_is_big(MVMThreadContext *tc, MVMObject *a) {
 }
 
 MVMint64 MVM_bigint_bool(MVMThreadContext *tc, MVMObject *a) {
-    MVMP6bigintBody *body = get_bigint_body(tc, a);
+    MVMP6bigintBody held_body = load_bigint_body(tc, a);
+    const MVMP6bigintBody *body = &held_body;
     if (MVM_BIGINT_IS_BIG(body))
         return !mp_iszero(body->u.bigint);
     else
