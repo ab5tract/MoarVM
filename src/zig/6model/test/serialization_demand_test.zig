@@ -492,103 +492,143 @@ test "a repossession of another size over a sized stub with objects is refused" 
 // one found: the owner was built again under the same handle and holds
 // something else at the index. The row is now refused, before the object's
 // body is cleared.
+//
+// OB243: `repossess` cleared whatever the slot held with the REPR's
+// `gc_free`, which on a type object reads past it. The writer makes no row
+// for a type object (the write barrier is hit for objects only), so a type
+// object in the slot, or a type object's row over an object, is refused.
+
+/// What the second context holds in its slot 0 when it is written.
+const WrittenAtWrite = enum { an_array, a_type_object };
 
 /// What the owner's slot holds when the repossessing context is read back.
-const HeldAtRead = enum { the_array_written, an_array_of_another_type, a_boxed_integer };
+const HeldAtRead = enum { what_was_written, an_array_of_the_type_written, an_array_of_another_type, a_boxed_integer, a_type_object };
 
 /// The object a child reports when it exits, and the context whose read may
 /// be refused.
 var repossession_target: ?*c.MVMObject = null;
-var repossession_target_kind: HeldAtRead = .the_array_written;
+var repossession_target_is_boxed_integer = false;
 var repossessing_context: ?*c.MVMSerializationContext = null;
 
 fn reportRepossessionTarget() void {
     const tc = watched_tc orelse return;
     const target = repossession_target orelse return;
     const sc = repossessing_context orelse return;
-    switch (repossession_target_kind) {
-        .the_array_written, .an_array_of_another_type => childPrint("target: {d} elements\n", .{c.MVM_repr_elems(tc, target)}),
-        .a_boxed_integer => childPrint("target: the integer {d}\n", .{c.MVM_repr_get_int(tc, target)}),
-    }
+    if (!moar.isConcrete(target))
+        childPrint("target: a type object\n", .{})
+    else if (repossession_target_is_boxed_integer)
+        childPrint("target: the integer {d}\n", .{c.MVM_repr_get_int(tc, target)})
+    else
+        childPrint("target: {d} elements\n", .{c.MVM_repr_elems(tc, target)});
     childPrint("reader {s}\n", .{if (sc.body.*.sr == null) "removed" else "kept"});
 }
 
-/// In a child: an array of the VMArray type `Original`, of two elements, is
-/// object 0 of an owner context, and a second context is written as a
-/// repossession of it (as the write barrier makes one, `MVM_sc_wb_hit_obj`).
-/// Then the owner's slot 0 is given what `held_at_read` says: the array
-/// written, with five elements; an array of the VMArray type `Other`, of
-/// three elements; or a boxed integer 7 (P6int, a REPR without `gc_free`).
-/// The second context is read back.
-fn repossessObjectInChild(tc: *c.MVMThreadContext, held_at_read: HeldAtRead) void {
-    c.MVM_gc_allocate_gen2_default_set(tc);
-    const boot_types = &tc.instance.*.boot_types;
-    const array_ops = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_VMArray);
-
-    // The writer boxes a string's heap index in the int box type of the
-    // language of the running compilation unit; no interpreter runs here,
-    // so the child gives a unit of its own.
-    const comp_unit: *c.MVMCompUnit = @ptrCast(@alignCast(c.MVM_repr_alloc_init(tc, boot_types.BOOTCompUnit)));
-    comp_unit.body.hll_config = c.MVM_hll_get_config_for(tc, vmString(tc, "ob241-test"));
+/// The writer boxes a string's heap index in the int box type of the
+/// language of the running compilation unit; no interpreter runs in a
+/// child, so the child gives a unit of its own.
+fn giveCompUnit(tc: *c.MVMThreadContext, language_name: [*:0]const u8) void {
+    const comp_unit: *c.MVMCompUnit = @ptrCast(@alignCast(c.MVM_repr_alloc_init(tc, tc.instance.*.boot_types.BOOTCompUnit)));
+    comp_unit.body.hll_config = c.MVM_hll_get_config_for(tc, vmString(tc, language_name));
     const current_comp_unit = struct {
         var unit: [*c]c.MVMCompUnit = null;
     };
     current_comp_unit.unit = comp_unit;
     tc.interp_cu = &current_comp_unit.unit;
+}
 
-    // The two array types are STables 0 and 1 of a context that is never
-    // written: a row names an object's type by context and index.
+/// A new context of `handle`, described as `description`.
+fn newContext(tc: *c.MVMThreadContext, handle: [*:0]const u8, description: [*:0]const u8) *c.MVMSerializationContext {
+    const sc: *c.MVMSerializationContext = @ptrCast(@alignCast(c.MVM_sc_create(tc, vmString(tc, handle))));
+    c.MVM_sc_set_description(tc, sc, vmString(tc, description));
+    return sc;
+}
+
+/// Makes `types` the STables 0, 1, ... of a context that is never written:
+/// a row names an object's type by context and index.
+fn ownTypes(tc: *c.MVMThreadContext, types_sc: *c.MVMSerializationContext, types: []const *c.MVMObject) void {
+    for (types, 0..) |owned_type, stable_index| {
+        c.MVM_sc_push_stable(tc, types_sc, owned_type.st);
+        c.MVM_sc_set_stable_sc(tc, owned_type.st, types_sc);
+        c.MVM_sc_set_idx_in_sc(&owned_type.st.*.header, @intCast(stable_index));
+    }
+}
+
+/// Puts `object` at index 0 of `sc` and makes `sc` its context.
+fn ownObject(tc: *c.MVMThreadContext, sc: *c.MVMSerializationContext, object: *c.MVMObject) void {
+    c.MVM_sc_set_object(tc, sc, 0, object);
+    c.MVM_sc_set_obj_sc(tc, object, sc);
+    c.MVM_sc_set_idx_in_sc(&object.header, 0);
+}
+
+/// Makes `written_sc` repossess `object`, object 0 of `owner_sc`, as its own
+/// object 0 (as the write barrier makes a repossession,
+/// `MVM_sc_wb_hit_obj`), and writes `written_sc`.
+fn writeRepossession(
+    tc: *c.MVMThreadContext,
+    owner_sc: *c.MVMSerializationContext,
+    written_sc: *c.MVMSerializationContext,
+    object: *c.MVMObject,
+    writer_heap: *c.MVMObject,
+) *c.MVMString {
+    c.MVM_sc_set_object(tc, written_sc, 0, object);
+    c.MVM_repr_push_i(tc, written_sc.body.*.rep_indexes, 0 << 1);
+    c.MVM_repr_push_o(tc, written_sc.body.*.rep_scs, @ptrCast(owner_sc));
+    c.MVM_sc_set_obj_sc(tc, object, written_sc);
+    c.MVM_sc_set_idx_in_sc(&object.header, 0);
+    return @ptrCast(c.MVM_serialization_serialize(tc, written_sc, writer_heap, null));
+}
+
+/// In a child: an array of the VMArray type `Original`, of two elements (or
+/// the type's type object, for `.a_type_object`), is object 0 of an owner
+/// context, and a second context is written as a repossession of it. Then
+/// the owner's slot 0 is given what `held_at_read` says: what was written
+/// (an array is given five elements first); another array of `Original`, of
+/// three elements; an array of the VMArray type `Other`, of three elements;
+/// a boxed integer 7 (P6int, a REPR without `gc_free`); or a type object of
+/// `Original`. The second context is read back.
+fn repossessObjectInChild(tc: *c.MVMThreadContext, written_at_write: WrittenAtWrite, held_at_read: HeldAtRead) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const boot_types = &tc.instance.*.boot_types;
+    const array_ops = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_VMArray);
+    giveCompUnit(tc, "ob241-test");
+
     const original_type: *c.MVMObject = array_ops.*.type_object_for.?(tc, null);
     c.MVM_6model_set_debug_name(tc, original_type, vmString(tc, "Original"));
     const other_type: *c.MVMObject = array_ops.*.type_object_for.?(tc, null);
     c.MVM_6model_set_debug_name(tc, other_type, vmString(tc, "Other"));
-    const types_sc: *c.MVMSerializationContext = @ptrCast(@alignCast(c.MVM_sc_create(tc, vmString(tc, "ob241-test-types"))));
-    c.MVM_sc_set_description(tc, types_sc, vmString(tc, "types"));
-    for ([_]*c.MVMObject{ original_type, other_type }, 0..) |array_type, stable_index| {
-        c.MVM_sc_push_stable(tc, types_sc, array_type.st);
-        c.MVM_sc_set_stable_sc(tc, array_type.st, types_sc);
-        c.MVM_sc_set_idx_in_sc(&array_type.st.*.header, @intCast(stable_index));
-    }
+    ownTypes(tc, newContext(tc, "ob241-test-types", "types"), &.{ original_type, other_type });
 
-    // The array written is object 0 of the owner.
-    const owner_sc: *c.MVMSerializationContext = @ptrCast(@alignCast(c.MVM_sc_create(tc, vmString(tc, "ob241-test-owner"))));
-    c.MVM_sc_set_description(tc, owner_sc, vmString(tc, "owner"));
-    const array_written: *c.MVMObject = c.MVM_repr_alloc_init(tc, original_type);
-    c.MVM_repr_pos_set_elems(tc, array_written, 2);
-    c.MVM_sc_set_object(tc, owner_sc, 0, array_written);
-    c.MVM_sc_set_obj_sc(tc, array_written, owner_sc);
-    c.MVM_sc_set_idx_in_sc(&array_written.header, 0);
-
-    // The second context repossesses it and is written.
-    const written_sc: *c.MVMSerializationContext = @ptrCast(@alignCast(c.MVM_sc_create(tc, vmString(tc, "ob241-test-written"))));
-    c.MVM_sc_set_description(tc, written_sc, vmString(tc, "written"));
-    c.MVM_sc_set_object(tc, written_sc, 0, array_written);
-    c.MVM_repr_push_i(tc, written_sc.body.*.rep_indexes, 0 << 1);
-    c.MVM_repr_push_o(tc, written_sc.body.*.rep_scs, @ptrCast(owner_sc));
-    c.MVM_sc_set_obj_sc(tc, array_written, written_sc);
-    c.MVM_sc_set_idx_in_sc(&array_written.header, 0);
+    // What is written is object 0 of the owner, and the second context
+    // repossesses it.
+    const owner_sc = newContext(tc, "ob241-test-owner", "owner");
+    const written: *c.MVMObject = switch (written_at_write) {
+        .an_array => c.MVM_repr_alloc_init(tc, original_type),
+        .a_type_object => c.MVM_gc_allocate_type_object(tc, original_type.st),
+    };
+    if (written_at_write == .an_array) c.MVM_repr_pos_set_elems(tc, written, 2);
+    ownObject(tc, owner_sc, written);
     const writer_heap = c.MVM_repr_alloc_init(tc, boot_types.BOOTStrArray);
-    const serialized: *c.MVMString = @ptrCast(c.MVM_serialization_serialize(tc, written_sc, writer_heap, null));
+    const serialized = writeRepossession(tc, owner_sc, newContext(tc, "ob241-test-written", "written"), written, writer_heap);
 
     // What the owner holds at index 0 when the second context is read.
     const held: *c.MVMObject = switch (held_at_read) {
-        .the_array_written => array_written,
+        .what_was_written => written,
+        .an_array_of_the_type_written => c.MVM_repr_alloc_init(tc, original_type),
         .an_array_of_another_type => c.MVM_repr_alloc_init(tc, other_type),
         .a_boxed_integer => c.MVM_repr_box_int(tc, boot_types.BOOTInt, 7),
+        .a_type_object => c.MVM_gc_allocate_type_object(tc, original_type.st),
     };
     switch (held_at_read) {
-        .the_array_written => c.MVM_repr_pos_set_elems(tc, held, 5),
-        .an_array_of_another_type => c.MVM_repr_pos_set_elems(tc, held, 3),
-        .a_boxed_integer => {},
+        .what_was_written => if (written_at_write == .an_array) c.MVM_repr_pos_set_elems(tc, held, 5),
+        .an_array_of_the_type_written, .an_array_of_another_type => c.MVM_repr_pos_set_elems(tc, held, 3),
+        .a_boxed_integer, .a_type_object => {},
     }
-    c.MVM_sc_set_object(tc, owner_sc, 0, held);
-    c.MVM_sc_set_obj_sc(tc, held, owner_sc);
-    c.MVM_sc_set_idx_in_sc(&held.header, 0);
+    ownObject(tc, owner_sc, held);
 
     const read_sc: *c.MVMSerializationContext = @ptrCast(@alignCast(c.MVM_sc_create(tc, vmString(tc, "ob241-test-read"))));
     watched_tc = tc;
     repossession_target = held;
-    repossession_target_kind = held_at_read;
+    repossession_target_is_boxed_integer = held_at_read == .a_boxed_integer;
     repossessing_context = read_sc;
     int_test.child_exit_report = &reportRepossessionTarget;
     c.MVM_serialization_deserialize(tc, read_sc, writer_heap, c.MVM_repr_alloc_init(tc, boot_types.BOOTArray), c.MVM_repr_alloc_init(tc, boot_types.BOOTArray), serialized);
@@ -598,16 +638,16 @@ fn repossessObjectInChild(tc: *c.MVMThreadContext, held_at_read: HeldAtRead) voi
     });
 }
 
+const conflict_hint = "\n(Probable attempt to load a module that was compiled against another build of a module it depends on).";
+
 test "an object repossession that needs another type from a REPR without change_type is refused (OB241)" {
     const instance = c.MVM_vm_create_instance();
     defer c.MVM_vm_destroy_instance(instance);
     const tc: *c.MVMThreadContext = instance.*.main_thread;
 
-    const hint = "\n(Probable attempt to load a module that was compiled against another build of a module it depends on).";
-
     // The array written is repossessed in place: it takes the row's two
     // elements.
-    const taken = try childRun(repossessObjectInChild, .{ tc, .the_array_written });
+    const taken = try childRun(repossessObjectInChild, .{ tc, .an_array, .what_was_written });
     try taken.expectHas("read: slot 0 holds the target, owned by the context read\n");
     try taken.expectReturned();
     try taken.expectHas("target: 2 elements\n");
@@ -615,13 +655,138 @@ test "an object repossession that needs another type from a REPR without change_
     // An object of another type whose REPR has no change_type: refused
     // (before: a call through the null slot). The object keeps what it
     // held; the refusal removed the reader.
-    const other_array = try childRun(repossessObjectInChild, .{ tc, .an_array_of_another_type });
-    try other_array.expectThrew("Object type conflict detected during deserialization: repossession slot 0 gives an object of type Other (VMArray) the type Original, and that REPR cannot change type." ++ hint);
+    const other_array = try childRun(repossessObjectInChild, .{ tc, .an_array, .an_array_of_another_type });
+    try other_array.expectThrew("Object type conflict detected during deserialization: repossession slot 0 gives an object of type Other (VMArray) the type Original, and that REPR cannot change type." ++ conflict_hint);
     try other_array.expectHas("target: 3 elements\n");
     try other_array.expectHas("reader removed\n");
 
-    const boxed_integer = try childRun(repossessObjectInChild, .{ tc, .a_boxed_integer });
-    try boxed_integer.expectThrew("Object type conflict detected during deserialization: repossession slot 0 gives an object of type BOOTInt (P6int) the type Original, and that REPR cannot change type." ++ hint);
+    const boxed_integer = try childRun(repossessObjectInChild, .{ tc, .an_array, .a_boxed_integer });
+    try boxed_integer.expectThrew("Object type conflict detected during deserialization: repossession slot 0 gives an object of type BOOTInt (P6int) the type Original, and that REPR cannot change type." ++ conflict_hint);
     try boxed_integer.expectHas("target: the integer 7\n");
     try boxed_integer.expectHas("reader removed\n");
+}
+
+test "an object repossession of or over a type object is refused (OB243)" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    const targets_type_object = "Object type conflict detected during deserialization: repossession slot 0 targets a type object (Original), and only an object can be repossessed." ++ conflict_hint;
+
+    // An object's row over a type object of the row's own type (before:
+    // gc_free of the type object, which reads past it).
+    const over_type_object = try childRun(repossessObjectInChild, .{ tc, .an_array, .a_type_object });
+    try over_type_object.expectThrew(targets_type_object);
+    try over_type_object.expectHas("target: a type object\n");
+    try over_type_object.expectHas("reader removed\n");
+
+    // A type object's row over an object of the row's type (before: the
+    // array was cleared and then read from the row's offset, where no data
+    // of the row is). The array keeps its elements.
+    const row_of_type_object = try childRun(repossessObjectInChild, .{ tc, .a_type_object, .an_array_of_the_type_written });
+    try row_of_type_object.expectThrew("Object type conflict detected during deserialization: repossession slot 0 is the row of a type object and targets an object of type Original." ++ conflict_hint);
+    try row_of_type_object.expectHas("target: 3 elements\n");
+    try row_of_type_object.expectHas("reader removed\n");
+
+    // A type object's row over the type object written: no type object is
+    // repossessed.
+    const type_object_written = try childRun(repossessObjectInChild, .{ tc, .a_type_object, .what_was_written });
+    try type_object_written.expectThrew(targets_type_object);
+    try type_object_written.expectHas("target: a type object\n");
+    try type_object_written.expectHas("reader removed\n");
+}
+
+// OB242: `repossess` cleared the object in its slot and then called
+// `change_type` for a row of another STable. P6opaque's `change_type`
+// refuses a type the object cannot take, and the refused object was left
+// with a zeroed body (for a flattened P6bigint, a big integer without its
+// digits). `change_type` now runs before the clear, so a refused object
+// keeps what it held.
+
+/// The object whose attribute a child reports when it exits, the class and
+/// name of the attribute, and what was bound to it.
+var held_opaque: ?*c.MVMObject = null;
+var held_opaque_type: ?*c.MVMObject = null;
+var held_attribute_value: ?*c.MVMObject = null;
+
+const opaque_attribute_name = "$!a";
+
+fn reportHeldAttribute() void {
+    const tc = watched_tc orelse return;
+    const held = held_opaque orelse return;
+    const attribute_value = c.MVM_repr_get_attr_o(tc, held, held_opaque_type.?, vmString(tc, opaque_attribute_name), c.MVM_NO_HINT);
+    childPrint("attribute {s}: {s}\n", .{ opaque_attribute_name, if (attribute_value == held_attribute_value.?) "what was bound" else "something else" });
+}
+
+/// A composed P6opaque type named `debug_name`: its own class key, one
+/// reference attribute `$!a`, no parents; not a mixin type.
+fn composedOpaqueType(tc: *c.MVMThreadContext, debug_name: [*:0]const u8) *c.MVMObject {
+    const boot_types = &tc.instance.*.boot_types;
+    const str_consts = &tc.instance.*.str_consts;
+    const opaque_type: *c.MVMObject = c.MVM_repr_get_by_id(tc, c.MVM_REPR_ID_P6opaque).*.type_object_for.?(tc, null);
+    c.MVM_6model_set_debug_name(tc, opaque_type, vmString(tc, debug_name));
+    opaque_type.st.*.HOW = tc.instance.*.KnowHOW;
+    const attribute_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    c.MVM_repr_bind_key_o(tc, attribute_info, str_consts.name, @ptrCast(vmString(tc, opaque_attribute_name)));
+    const attribute_list = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    c.MVM_repr_push_o(tc, attribute_list, attribute_info);
+    const class_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    c.MVM_repr_push_o(tc, class_info, opaque_type);
+    c.MVM_repr_push_o(tc, class_info, attribute_list);
+    c.MVM_repr_push_o(tc, class_info, c.MVM_repr_alloc_init(tc, boot_types.BOOTArray));
+    const class_list = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    c.MVM_repr_push_o(tc, class_list, class_info);
+    const compose_info = c.MVM_repr_alloc_init(tc, boot_types.BOOTHash);
+    c.MVM_repr_bind_key_o(tc, compose_info, str_consts.attribute, class_list);
+    c.MVM_repr_compose(tc, opaque_type, compose_info);
+    return opaque_type;
+}
+
+/// In a child: an object of the P6opaque type `Row` is object 0 of an owner
+/// context, and a second context is written as a repossession of it. Then
+/// the owner's slot 0 is given an object of the P6opaque type `Held` whose
+/// attribute holds an object, and the second context is read back: the row
+/// gives the object the type `Row`, which is not a mixin type, so
+/// P6opaque's `change_type` refuses it.
+fn repossessOpaqueOfAnotherTypeInChild(tc: *c.MVMThreadContext) void {
+    c.MVM_gc_allocate_gen2_default_set(tc);
+    const boot_types = &tc.instance.*.boot_types;
+    giveCompUnit(tc, "ob242-test");
+
+    const row_type = composedOpaqueType(tc, "Row");
+    const held_type = composedOpaqueType(tc, "Held");
+    ownTypes(tc, newContext(tc, "ob242-test-types", "types"), &.{ row_type, held_type });
+
+    const owner_sc = newContext(tc, "ob242-test-owner", "owner");
+    const written: *c.MVMObject = c.MVM_repr_alloc_init(tc, row_type);
+    ownObject(tc, owner_sc, written);
+    const writer_heap = c.MVM_repr_alloc_init(tc, boot_types.BOOTStrArray);
+    const serialized = writeRepossession(tc, owner_sc, newContext(tc, "ob242-test-written", "written"), written, writer_heap);
+
+    const held: *c.MVMObject = c.MVM_repr_alloc_init(tc, held_type);
+    const bound_value: *c.MVMObject = c.MVM_repr_alloc_init(tc, boot_types.BOOTArray);
+    var bound_register: c.MVMRegister = undefined;
+    bound_register.o = bound_value;
+    c.MVM_repr_bind_attr_inso(tc, held, held_type, vmString(tc, opaque_attribute_name), c.MVM_NO_HINT, bound_register, c.MVM_reg_obj);
+    ownObject(tc, owner_sc, held);
+
+    watched_tc = tc;
+    held_opaque = held;
+    held_opaque_type = held_type;
+    held_attribute_value = bound_value;
+    int_test.child_exit_report = &reportHeldAttribute;
+    const read_sc: *c.MVMSerializationContext = @ptrCast(@alignCast(c.MVM_sc_create(tc, vmString(tc, "ob242-test-read"))));
+    c.MVM_serialization_deserialize(tc, read_sc, writer_heap, c.MVM_repr_alloc_init(tc, boot_types.BOOTArray), c.MVM_repr_alloc_init(tc, boot_types.BOOTArray), serialized);
+}
+
+test "an object whose repossession change_type refuses keeps what it held (OB242)" {
+    const instance = c.MVM_vm_create_instance();
+    defer c.MVM_vm_destroy_instance(instance);
+    const tc: *c.MVMThreadContext = instance.*.main_thread;
+
+    // Before: the refusal came after the body was cleared, and the
+    // attribute read back as nothing.
+    const refused = try childRun(repossessOpaqueOfAnotherTypeInChild, .{tc});
+    try refused.expectThrew("New type Row for Held is not a mixin type");
+    try refused.expectHas("attribute $!a: what was bound\n");
 }
