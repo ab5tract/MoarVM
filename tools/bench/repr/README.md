@@ -24,7 +24,7 @@ coverage reached and the cases left out are recorded in
 | `vmarray-devirt.nqp` | Ten lines of output for one purpose: the "Index out of bounds" errors of `vmarray_at_pos_int64` and `vmarray_bind_pos_int64`, the two functions the JIT calls directly. Only this program's shape was found to reach them (see its header); do not reshape it without measuring again. |
 | `undefined-lines.txt` | The output lines (`<program> <case name>`) whose value in C is undefined, which `diff.sh` reads for exit 3. Empty (a header only) since the C array defines a splice of an array into itself (upstream b2cbdc57c, 6ee35f98a, 5febdef32): the 195 self-splice lines of the eleven kinds the C copied with an overlapping `memcpy` that it listed until then are compared like every other line. The mechanism is kept for a future undefined case. |
 | `memmove-model.py` | `memmove-model.py PROGRAM OUTPUT NAME...`: whether the lines `NAME...` of `OUTPUT` print what the fixed `asplice` gives for a splice of an array into itself (memmove semantics in the last copy, no offset-0 start adjustment: the result of splicing from a clone). A copy of the model in `traces/llm/bench/va-differential-raw/selfsplice.py` (which derived the old entries of `undefined-lines.txt`), extended to start from given slots, so that it also covers the two splices of `<kind>.selfsplice.twice`, to render a whole output line as the program's `d()` prints it, and without the old offset-0 adjustment. It covers the diff-nqp `<kind>.selfsplice.*` lines and the diff-raku self-splices (`nqp::splice($a, $a, 3, 0)` on each type's six values, and the two splices of `array.reified.splice`); a name it does not model is named as "accepted without a model check". A case name printed twice in `OUTPUT`, or a `NAME` given twice, is refused (exit 64). `diff.sh` runs it only on listed lines, so with the list empty it is a check run by hand (its header shows how). |
-| `diff.sh` | The runner: each program K times (default 3) per side and per spesh setting, repeatability of each side, base against head, and the serialization cross-read (each side deserializes what the other serialized); for the P6 family set also the spesh census of each side and the two settings of each side against each other (below). Exit 0 identical, 1 base and head differ (first differing line named; for the P6 set also a differing census line, or a program that prints different lines with the two settings), 2 a side is not repeatable (its outputs, or its censuses), 3 base and head differ only in lines listed in `undefined-lines.txt` and the head prints the memmove result on each of them (`memmove-model.py`; a listed line the model does not cover is named as accepted without a model check; every such line printed with both values and the model's verdict; a head value off the model is exit 1; the list is empty at present, so every difference is exit 1), 4 a run failed, wrote to stderr or a side did not load the libmoar under its prefix, 64 misuse (including prefixes of unequal length, and, without `P6_ALLOW_SAME_SIDE=1` in the environment, a `--base` and `--head` that are the same directory or whose `lib/libmoar.so` are the same library: the same sha256, or the same sha256 once the two prefix paths, which a build writes into its library, are blanked in both, as a head built with the base's options under another name has. A build compared with itself passes whatever it does, so the control run has to say that it means it). The caller's `MVM_*`, `RAKUDO_*`, `NQP_*`, `RAKU_*`, `PERL6*` variables and `RAKULIB` are removed from the runs. `--compare-only --out=DIR` repeats the checks on outputs already there, after deleting the `undefined-*.txt` and `model-*.txt` files an earlier pass left. `--help` prints the details. |
+| `diff.sh` | The runner: each program K times (default 3) per side and per spesh setting (`--settings`, below), repeatability of each side, base against head, and the serialization cross-read (each side deserializes what the other serialized); for the P6 family and P6opaque sets also the spesh census of each side and the settings of each side against each other (below). Exit 0 identical, 1 base and head differ (first differing line named; for the P6 and P6opaque sets also a differing census line, or a program that prints different lines with two settings), 2 a side is not repeatable (its outputs, or its censuses), 3 base and head differ only in lines listed in `undefined-lines.txt` and the head prints the memmove result on each of them (`memmove-model.py`; a listed line the model does not cover is named as accepted without a model check; every such line printed with both values and the model's verdict; a head value off the model is exit 1; the list is empty at present, so every difference is exit 1), 4 a run failed, wrote to stderr or a side did not load the libmoar under its prefix, 64 misuse (including prefixes of unequal length, and, without `P6_ALLOW_SAME_SIDE=1` in the environment, a `--base` and `--head` that are the same directory or whose `lib/libmoar.so` are the same library: the same sha256, or the same sha256 once the two prefix paths, which a build writes into its library, are blanked in both, as a head built with the base's options under another name has. A build compared with itself passes whatever it does, so the control run has to say that it means it). The caller's `MVM_*`, `RAKUDO_*`, `NQP_*`, `RAKU_*`, `PERL6*` variables and `RAKULIB` are removed from the runs. `--compare-only --out=DIR` repeats the checks on outputs already there, after deleting the `undefined-*.txt` and `model-*.txt` files an earlier pass left. `--help` prints the details. |
 
 Every output line is `<case name>: <result>`; a caught exception prints
 `<case name>: DIED <message>`. The case name says which kind and which
@@ -49,7 +49,7 @@ one REPR, or two of the three REPRs, behave differently are listed in
 | `p6str-diff.nqp` | P6str: `compose.*` (it does nothing), `spec.*`, `value.<type>.<value>` (13 strings: empty, short, combining characters, long ones in each storage form, the null string), `kind.*`, `isstr.*`, `clone.*`, `opaque.*`, `gc.*` (boxes held across collections; old objects given new strings through `bindattr_s`, which ends in `MVMP6str_set_str`, and through `bindattr` with a box, which ends in P6str's `copy_to`; the `overwritten` cases read only after the nursery has been written over, see "The collector cases" below), `loop.*`. A string prints as its length, first code points and SHA-1. |
 | `p6-diff.raku` | The Raku half: `type.*` (Rakudo's native types and NativeCall's types with C type codes: spec and `nativesizeof`), `cstruct.*` (a CStruct class with a member of every native type between guard bytes, bound and read through both the signed and the unsigned operations; members with C type codes), `ref.*` (`nqp::getattrref_i`, `_u`, `_n`, `_s` on the attributes of an ordinary class, assigned and read through), `atomic.*`, `box.*` (Rakudo's Num and Str, whose value is a P6num and a P6str inside a P6opaque object), `native.variadic.*` (a P6int object as a variadic argument of the C library's `snprintf`: the one caller of `MVMP6int_is_unsigned`; the call is made, but the function's answer does not change what arrives, see the program), `loop.*`. It needs NativeCall: `diff.sh` passes `-I<rakudo>/lib` when the `rakudo-m` it runs has a `lib/NativeCall.rakumod` beside it. |
 | `p6-serial.nqp` | The serialization record: one serialization context per case with a type and boxes of it (every P6int width and signedness, both P6num widths, a P6str type), boxes of nqp's own types, a list of boot-type boxes (written inline by the serializer), a P6opaque object with an attribute of every kind, and types a failed compose left at a width the deserializers reject or (P6num, the integer widths 1, 2, 4, 8 and 16) accept. Output and `--read=FILE` as in `vmarray-serial.nqp`; before it describes a context the reader asks for every object, collects, writes the nursery over and collects again (the deserialized objects are old and their strings young: P6str's `deserialize` and the inline boot box's `MVMP6str_set_str` need their write barriers for the description to come out). |
-| `spesh-census.py` | `spesh-census.py SPESH_LOG PROGRAM_FILE [--ops=p6opaque]`: reduces the specialiser's log of one run (`MVM_SPESH_LOG`) to the census of the program's own routines, one line per box, unbox, decont and attribute instruction that the specialiser left or produced, with the comment the REPR's hook wrote on an instruction it rewrote, and `not rewritten, type <name>` on one a hook was asked about and left alone. `diff.sh --programs=p6` runs it; "The spesh census" below. With `--ops=p6opaque` (what `diff.sh --programs=p6opaque` passes) it also keeps `const_i64`, `const_n64` and `const_s`, the constants P6opaque's hook leaves where it replaced an unbox of a known box by its value, `sp_getvc_o`/`sp_getvt_o`, the auto-vivifying reads the hook makes of an attribute read with a container or type object as its auto-viv value, and any instruction, whatever its name, that carries one of two comments of P6opaque's hook: `reprop <op> unsupported in P6Opaque <type>` (the hook was asked about an op it has no arm for, `elems`, `atpos_*`, `atkey_*`, `existskey` and the like through a delegate, and left it) or `unboxed literal string` (the unbox of a known string box, folded into `sp_getspeshslot`); without `--ops` the output is what it was. |
+| `spesh-census.py` | `spesh-census.py SPESH_LOG PROGRAM_FILE [--ops=p6opaque]`: reduces the specialiser's log of one run (`MVM_SPESH_LOG`) to the census of the program's own routines, one line per box, unbox, decont and attribute instruction that the specialiser left or produced, with the comment the REPR's hook wrote on an instruction it rewrote, and `not rewritten, type <name>` on one a hook was asked about and left alone. `diff.sh --programs=p6` and `--programs=p6opaque` run it; "The spesh census" below. With `--ops=p6opaque` (what `diff.sh --programs=p6opaque` passes) it also keeps `const_i64`, `const_n64` and `const_s`, the constants P6opaque's hook leaves where it replaced an unbox of a known box by its value, `sp_getvc_o`/`sp_getvt_o`, the auto-vivifying reads the hook makes of an attribute read with a container or type object as its auto-viv value, and any instruction, whatever its name, that carries one of two comments of P6opaque's hook: `reprop <op> unsupported in P6Opaque <type>` (the hook was asked about an op it has no arm for, `elems`, `atpos_*`, `atkey_*`, `existskey` and the like through a delegate, and left it) or `unboxed literal string` (the unbox of a known string box, folded into `sp_getspeshslot`); without `--ops` the output is what it was. |
 | `p6-box-bench.nqp` | Not a differential program: the throughput of box, unbox and attribute bind and read, one line per kind (`<kind> <seconds>`). `traces/llm/bench/p6-bench-driver.sh BASE HEAD ROUNDS` runs it on two prefixes, interleaved and pinned to one CPU; the control against itself, and how far a kind's time moves from run to run (5 to 10 percent, pinned), is in `traces/llm/bench/p6-bench-control.md`. Because of that, the comparison of the Zig REPRs with the C ones (`traces/llm/bench/p6-bench.md`; `traces/llm/bench/p6-bench-raw/bar.py CONTROL_DIR RUN_DIR` reads a run against the per-kind bar) also has the sums of kinds (`traces/llm/bench/p6-bench-raw/group-spread.py DIRECTORY`) and, per kind, the user-space instruction count of one process under `perf stat`, which repeats to a few hundredths of a percent: `traces/llm/bench/p6-bench-instructions.sh OUT_DIR BASE HEAD RUNS`. A kind is named on the command line to run it alone (`nqp-m tools/bench/repr/p6-box-bench.nqp attr_i8_read`). |
 
 In these programs a box that is read is first put into an array and taken
@@ -80,7 +80,9 @@ The programs print values. A REPR whose spesh hook rewrote an instruction
 the C leaves alone, chose another instruction, passed another int cache slot
 or dropped a rewrite can print the same values. So `diff.sh --programs=p6`
 runs every spesh-setting run of the four differential programs with
-`MVM_SPESH_LOG`, and `spesh-census.py` reduces the log to
+`MVM_SPESH_LOG`, `diff.sh --programs=p6opaque` every one of the five
+P6opaque programs but `p6opaque-serial.nqp` (reduced with
+`--ops=p6opaque`), and `spesh-census.py` reduces the log to
 `<side>-<program>-spesh-<i>.census`: for each specialisation of a routine
 of the program, in the log's order, one line per instruction of interest,
 
@@ -109,11 +111,14 @@ environment keeps the log of a failed run in `--out`.
 
 ### The two settings
 
-Each P6 program prints the same lines with the specialiser and without it,
-by construction, and `diff.sh` holds each side to that (exit 1 naming the
-first line that differs between `<side>-<program>-spesh-1.out` and
-`<side>-<program>-nospesh-1.out`, and between the two cross-read outputs).
-The VMArray set is not held to it (`*.mega.*`).
+Each P6 program, and each P6opaque program but `p6opaque-serial.nqp`,
+prints the same lines with the specialiser and without it, by
+construction, and `diff.sh` holds each side to that: the first output of
+every setting of `--settings` must equal the first output of the list's
+first setting (exit 1 naming the first line that differs; with the
+default list, `<side>-<program>-spesh-1.out` against
+`<side>-<program>-nospesh-1.out`), and likewise the cross-read outputs of
+`p6-serial.nqp`. The VMArray set is not held to it (`*.mega.*`).
 
 ### The collector cases
 
@@ -148,7 +153,25 @@ outputs in `traces/llm/bench/po-raw/base/`).
 The five programs other than `p6opaque-serial.nqp` are run with the
 specialiser's log on the `spesh` setting and reduced to a census
 (`spesh-census.py --ops=p6opaque`), and each is held to printing the same
-lines on every setting of the run.
+lines on every setting of the run. The port was compared on all four
+settings (`--settings="spesh nospesh spesh-async nojit"`); until its hook
+existed, on `nospesh` alone, since a table without a hook changes the
+census.
+
+What the census cannot show: an arm of the hook that declines without a
+comment writes nothing, and the arms for a big integer as a uint box
+target are reached by no program (compose never makes that slot and the
+reader refuses it), so those are held by the unit tests of
+`src/zig/6model/test/p6opaque_test.zig` only. Which arms each program
+reaches, counted from the specialiser's whole log, is
+`traces/llm/bench/po-base.md` section 10.5 (its `coverage.sh`).
+
+A census line that differs in one of the three blocks `run_threads` starts
+in `p6opaque-autoviv.nqp` (`<block>@300`, `<block>@306`, `<block>@317`:
+four threads specialise them, and what the specialiser saw can depend on
+which thread got where first) is run again before it is read as a
+difference of the hook. A hook's difference repeats and shows in the
+single-threaded routines too; a timing difference does not repeat.
 
 ## Running
 
@@ -160,9 +183,12 @@ P6 family set (five programs and the cross-read of `p6-serial.nqp`),
 `--programs=p6opaque` the P6opaque set (six programs and the cross-read of
 `p6opaque-serial.nqp`), `--programs=all` the VMArray and the P6 family sets,
 as before the P6opaque set was added. The exit codes are the same for every set; 3 can only
-come from the VMArray set (the P6 set has no line in `undefined-lines.txt`).
-The P6 family's comparison, the control (`-Dzig-reprs=VMArray`: the three
-box REPRs in C) against the default build (all of them in Zig), both sets:
+come from the VMArray set (the P6 and P6opaque sets have no line in
+`undefined-lines.txt`). The P6 family's comparison, the control
+(`-Dzig-reprs=VMArray`: the three box REPRs in C) against
+`-Dzig-reprs=VMArray,P6int,P6num,P6str` (all of them in Zig; that was the
+default build then, and the default has P6opaque in Zig too since its port
+was committed), both sets:
 
     P=$PWD/.superpowers/p6
     tools/bench/repr/diff.sh --programs=all --base=$P/p6-c-base --head=$P/p6-n-base --out=<fresh directory>
@@ -183,7 +209,11 @@ be on a disk, not in a memory file system.)
 A side is chosen by `LD_LIBRARY_PATH=<prefix>/lib`; the nqp programs run
 through `/tmp/claude-1000/tune-zig-prefix/bin/nqp-m` and the Raku one through
 the in-tree `rakudo-m` with `RAKUDO_NO_PRECOMPILATION=1` (`--nqp=`,
-`--rakudo=` override). `--settings="LIST"` names the settings, a blank
+`--rakudo=` override). That nqp path is a symbolic link to the runner
+`.superpowers/p6/runner` of the checkout; `systemd-tmpfiles-clean` removes
+it once it is ten days old, and every run then fails at the first probe.
+Make it again with `ln -s <MoarVM>/.superpowers/p6/runner
+/tmp/claude-1000/tune-zig-prefix` (`traces/llm/bench/p6-prefixes.md`). `--settings="LIST"` names the settings, a blank
 separated list of `spesh` (`MVM_SPESH_DISABLE` unset, `MVM_SPESH_BLOCKING=1`),
 `nospesh` (`MVM_SPESH_DISABLE=1`), `spesh-async` (neither: the specialiser
 runs beside the program, as in a normal run) and `nojit`
@@ -196,6 +226,23 @@ with the first setting's. The P6opaque control against itself:
 
     P=$PWD/.superpowers/pb/po-r-base
     P6_ALLOW_SAME_SIDE=1 tools/bench/repr/diff.sh --programs=p6opaque --settings="spesh nospesh spesh-async nojit" --base=$P --head=$P --out=<fresh directory>
+
+and P6opaque's comparison, the control (`-Dzig-reprs=VMArray,P6int,P6num,P6str`:
+P6opaque in C) against the head (`-Dzig-reprs=VMArray,P6int,P6num,P6str,P6opaque`,
+the default), each set in its own `--out`:
+
+    P=$PWD/.superpowers/pb
+    for set in p6opaque all; do
+        tools/bench/repr/diff.sh --programs=$set --settings="spesh nospesh spesh-async nojit" \
+            --base=$P/po-c-base --head=$P/po-o-base --out=<fresh directory for $set>
+    done
+
+With three runs a side and the four settings the P6opaque set took about
+six minutes as recorded and `--programs=all` about sixteen
+(`traces/llm/bench/po-evidence.md` section 5.3). The prefix names do not
+say which REPRs a library has in Zig; its marker does
+(`traces/llm/bench/po-raw/evidence/marker.py <prefix>/lib/libmoar.so`; the
+`MVM_zig_repr_ops` paragraph of `docs/zig-build.md`).
 
 `MVM_SPESH_BLOCKING=1` makes the program wait for the specializer, so that
 which code runs specialized and compiled is the same every run; the control's

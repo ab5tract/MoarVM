@@ -31,7 +31,8 @@ Options (`zig build --help` lists them):
 | `-Dnursery-size=` | `16777216` | `MVM_NURSERY_SIZE`, the maximum nursery size in bytes; small values stress the collector |
 | `-Dzig-impl=` | `true` | compile the Zig implementations from the `[zig]` section of `build/sources.list` instead of the C files they replace |
 | `-Dzig-gc=` | `true` | also compile the Zig garbage collector from the `[zig-gc]` section; `false` keeps `src/gc` in C while the other Zig implementations stay Zig (the control of every GC comparison); needs `-Dzig-impl=true`, and giving it with `-Dzig-impl=false` is a configure error (see "Garbage collector") |
-| `-Dzig-reprs=` | `true` with the Zig collector | which Zig REPRs of the `[zig-reprs]` section of `build/sources.list` to compile instead of the C files they replace. Three forms: `true`, every line of the section; `false`, none, so those REPRs stay C while the collector and the other Zig implementations stay Zig; or REPR names separated by commas (`-Dzig-reprs=VMArray,P6int`), which builds the named REPRs in Zig and leaves the others C. It defaults to `false` when `-Dzig-impl` or `-Dzig-gc` is `false`, and anything but `false` with either of them off is a configure error: the Zig REPRs call the Zig collector directly. The section holds `VMArray`, `P6int`, `P6num` and `P6str`; see "REPRs" below for the names, the errors and the controls of a comparison |
+| `-Dzig-reprs=` | `true` with the Zig collector | which Zig REPRs of the `[zig-reprs]` section of `build/sources.list` to compile instead of the C files they replace. Three forms: `true`, every line of the section; `false`, none, so those REPRs stay C while the collector and the other Zig implementations stay Zig; or REPR names separated by commas (`-Dzig-reprs=VMArray,P6int`), which builds the named REPRs in Zig and leaves the others C. It defaults to `false` when `-Dzig-impl` or `-Dzig-gc` is `false`, and anything but `false` with either of them off is a configure error: the Zig REPRs call the Zig collector directly. The section holds `VMArray`, `P6int`, `P6num`, `P6str` and `P6opaque`; see "REPRs" below for the names, the errors and the controls of a comparison |
+| `-Ddebug-helpers=` | `false` | compile the debugger helpers of the Zig implementations. There is one: libmoar exports `MVM_dump_p6opaque(tc, obj)`, which prints a P6opaque object to stderr, when `-Dzig-reprs` selects P6opaque; where P6opaque is C the option adds nothing, since the zig build defines no `DEBUG_HELPERS` for the C files. The Perl build's `--debug` passes it to the zig build (see "The dump and `-Ddebug-helpers`") |
 | `-Dasan=` | `false` | AddressSanitizer build: every C file is compiled with `-fsanitize=address -fno-omit-frame-pointer -g` and libmoar, `moar` and the test binaries link the shared runtime of `-Dasan-runtime`; turns mimalloc off (`-Dmimalloc=true` with it is a configure error), forces `-Dstrip=false`, keeps frame pointers; the Zig code is not instrumented; refused with `-Dstatic=true` (see "Memory checkers") |
 | `-Dasan-runtime=` | the system clang's `libclang_rt.asan.so` | absolute path of the shared AddressSanitizer runtime for `-Dasan`: zig ships none. The default is what `clang -print-file-name=libclang_rt.asan.so` prints (then `libclang_rt.asan-<arch>.so`); giving it without `-Dasan` is a configure error |
 | `-Dconfig-h=` | unset | path to an existing `gen/config.h` (the Perl build's `src/gen/config.h`) to build the Zig implementations against; only `zig build zig-objects` is supported with it |
@@ -109,7 +110,20 @@ compiler and runs the shim tests against a real instance. The test binaries
 linked against libmoar are compiled by LLVM in every mode: with
 `-Doptimize=debug` Zig 0.17 would pick its self-hosted x86_64 backend, which
 writes an extern thread-local of a shared library (libmoar's
-`MVM_running_threads_context`) at the wrong address.
+`MVM_running_threads_context`) at the wrong address. The object
+`moar_zig.o` is compiled by LLVM in every mode too
+(`build/zig/zigimpl.zig`, `cfix-open-bugs.md` OB232). The self-hosted
+backend's debug info refers to every function the object only declares,
+glibc's `__assert_single_arg` among them (translate-c's `assert`), so the
+Debug object left that symbol undefined in `libmoar.so` and gcc's link of a
+Perl `--debug --zig` build's `moar` refused it. A definition does not fix
+it: that backend does not make an export hidden, so libmoar would export a
+name of glibc's. In Debug the object's three modules (the translated C,
+`moar`, the root) are compiled without stack probes (`stack_check =
+false`): LLVM's Debug code calls `__zig_probe_stack`, which is in Zig's
+compiler-rt and not in gcc's link. The self-hosted backend emitted no
+probes either, so a Debug build is checked as it was; the other modes keep
+their default, and the fast object is byte for byte what it was.
 
 The translation is done by the `translate_c` package
 (`codeberg.org/ziglang/translate-c`, branch `zig-0.17.x`, pinned in
@@ -724,15 +738,20 @@ behind the same C symbols and struct layouts. The first is VMArray
 native box REPRs followed, P6int, P6num and P6str
 (`traces/llm/specs/2026-12-04-zig-p6-family-reprs-design.md`; evidence in
 `traces/llm/plans/2026-12-04-zig-p6-family-reprs.md`, "Outcome"); see "The
-P6 family" below. The pieces:
+P6 family" below. P6opaque, the REPR of every ordinary class, came fifth
+(`traces/llm/specs/2026-12-11-zig-p6opaque-repr-design.md` and its Errata;
+evidence in `traces/llm/plans/2026-12-11-zig-p6opaque-repr.md`, "Outcome");
+see "P6opaque" below. The pieces:
 
 | file | what it holds |
 |---|---|
-| `src/zig/6model/repr.zig` | `Ops(R)`, the vtable builder, and `dumpOps`; nothing REPR-specific |
+| `src/zig/6model/repr.zig` | `Ops(R)`, the vtable builder, `dumpOps`, and `ZigReprOps`, the type of the marker `MVM_zig_repr_ops` (one field per `[zig-reprs]` line); nothing else REPR-specific |
 | `src/zig/6model/reprs/VMArray.zig` | the array's declaration, its one allocator, the table and the ten exports of `VMArray.h`; no logic |
 | `src/zig/6model/reprs/vmarray/*.zig` | the array: `kinds.zig` (the slot kinds and `dispatch`), `storage.zig`, `elements.zig`, `mark.zig`, `serial.zig`, `spesh.zig`; export-free, so the tests can link them beside libmoar |
 | `src/zig/6model/reprs/P6int.zig`, `P6num.zig`, `P6str.zig` | per REPR: its allocator (P6str has none), the address of its table and the exports of its header; no logic |
 | `src/zig/6model/reprs/p6/*.zig` | the family: `int.zig`, `num.zig` and `str.zig` (each REPR's functions, declaration and table) and `shared.zig` (what two or three of them have in common); export-free |
+| `src/zig/6model/reprs/P6opaque.zig` | the allocator of the REPR data, the address of the table, `MVMP6opaque_initialize` and the six other functions `P6opaque.h` declares; in its header comment the REPR data's conventions, its owners and the table of where it is NULL; no logic |
+| `src/zig/6model/reprs/p6opaque/*.zig` | the REPR: `layout.zig`, `compose.zig`, `serial.zig`, `body.zig`, `attrs.zig`, `box.zig`, `delegate.zig`, `spesh.zig`, the declaration and table in `table.zig`, and `dump.zig` (analysed only with `-Ddebug-helpers`); export-free but for `dump.zig`'s one symbol |
 | `src/zig/6model/test/` | the `repr-test` root of `zig build unit-test` |
 
 ### The switch
@@ -745,16 +764,18 @@ P6 family" below. The pieces:
     src/zig/6model/reprs/P6int.zig: src/6model/reprs/P6int.c
     src/zig/6model/reprs/P6num.zig: src/6model/reprs/P6num.c
     src/zig/6model/reprs/P6str.zig: src/6model/reprs/P6str.c
+    src/zig/6model/reprs/P6opaque.zig: src/6model/reprs/P6opaque.c
 
 A line's **name** is the base name of its Zig file without `.zig`
-(`VMArray`, `P6int`, `P6num`, `P6str`). `-Dzig-reprs` selects lines:
+(`VMArray`, `P6int`, `P6num`, `P6str`, `P6opaque`). `-Dzig-reprs` selects
+lines:
 
 | value | selects | what is built |
 |---|---|---|
 | not given | every line when `-Dzig-impl` and `-Dzig-gc` are both on (the default), none otherwise | |
-| `true` | every line | all four REPRs in Zig |
-| `false` | no line | all four in C; the collector and the `[zig]` files stay Zig |
-| `NAME[,NAME...]` | the lines named | those REPRs in Zig, the others in C: `-Dzig-reprs=VMArray` is the Zig array beside the three C box REPRs, `-Dzig-reprs=VMArray,P6int` adds the Zig P6int |
+| `true` | every line | all five REPRs in Zig |
+| `false` | no line | all five in C; the collector and the `[zig]` files stay Zig |
+| `NAME[,NAME...]` | the lines named | those REPRs in Zig, the others in C: `-Dzig-reprs=VMArray` is the Zig array beside the four other REPRs in C, `-Dzig-reprs=VMArray,P6int` adds the Zig P6int, `-Dzig-reprs=VMArray,P6int,P6num,P6str` is every REPR but P6opaque in Zig (the control of P6opaque), `-Dzig-reprs=P6opaque` the Zig P6opaque beside the C array and box REPRs |
 
 For a selected line the C file is left out of the C sources and
 `src/zig/root.zig` imports the Zig one; for a line not selected the C file
@@ -769,6 +790,7 @@ and `root.zig` has one line per REPR:
     if (reprSelected("P6int")) _ = @import("6model/reprs/P6int.zig");
     if (reprSelected("P6num")) _ = @import("6model/reprs/P6num.zig");
     if (reprSelected("P6str")) _ = @import("6model/reprs/P6str.zig");
+    if (reprSelected("P6opaque")) _ = @import("6model/reprs/P6opaque.zig");
 ```
 
 `reprSelected` is evaluated at compile time, so the file of a REPR that is
@@ -777,8 +799,36 @@ nothing of it reaches the object. It is still parsed, as every file an
 `@import` names is, so an error Zig finds in the file alone, without
 analysing a declaration (a syntax error, or an unused local variable),
 stops the build for every value of the switch (`-Dzig-reprs=false`
-included), while a type error in it shows only in a build that selects it. The exported symbol set is the same
-for every value of the switch (3,037 names at the default options).
+included), while a type error in it shows only in a build that selects it.
+A file that an `@import` names must also exist, in a branch that is taken
+or not: a test file that imports a REPR file not yet written does not
+build, whatever the selection. The exported symbol set is the same
+for every value of the switch (3,050 names at the default options, the
+marker below among them; 3,051 with `-Ddebug-helpers=true` where P6opaque is
+Zig, 3,052 with `-Dgc-debug=1`).
+
+**The marker.** `root.zig` also exports `MVM_zig_repr_ops`, a
+`repr.ZigReprOps`: an extern struct of one optional table pointer per
+`[zig-reprs]` line, each field named as its line. An entry is the address
+of the library's Zig table of that REPR (each REPR's top file names it
+`ops_table`) where the build selected the REPR, and null where the REPR is
+C. It is exported, with default visibility (under `-Dlto` too), in every
+build with the Zig implementations, whatever the selection
+(`-Dzig-reprs=false` exports five nulls). An entry reads its REPR's file
+only under `reprSelected`, as the import lines do, and `root.zig` refuses to
+compile a selected REPR that has no field in `ZigReprOps`. Nothing in the VM
+reads the marker and no C header declares it. It is there for the tests:
+a test linked against the library compares the Zig functions with the
+library's, and has to know whether the library's table is the C's or the
+Zig one; with every REPR ported both dump alike, behave alike, and the
+library is stripped. `expectLinkedTableAsSelected(repr_name, linked_table)`
+(`src/zig/6model/test/p6_support.zig`) asserts that the linked table is
+the marker's entry where the build selected the REPR, and that the entry is
+null where it did not; the table tests of the five REPRs call it
+(`p6opaque_test.zig`, and `repr_ops_test.zig` for VMArray and the P6
+family). It also tells which REPRs a built library has in Zig:
+`traces/llm/bench/po-raw/evidence/marker.py <prefix>/lib/libmoar.so` prints
+one line, such as `VMArray Zig, P6int Zig, P6num Zig, P6str Zig, P6opaque C`.
 
 The errors, all at configure time (`zig build` stops before it compiles
 anything; the names are the Zig errors in `build/zig/options.zig` and
@@ -788,7 +838,7 @@ anything; the names are the Zig errors in `build/zig/options.zig` and
 |---|---|---|
 | `ZigReprsNeedsZigGc` | `true`, a list of names or the empty value (`-Dzig-reprs=`) with `-Dzig-impl=false` or `-Dzig-gc=false`: the collector is checked before the value is split into names (`false` is always accepted) | `-Dzig-reprs needs -Dzig-impl=true and -Dzig-gc=true (the Zig REPRs call the Zig collector)` |
 | `ZigReprsEmptyName` | with the Zig collector, an empty name in the list: `-Dzig-reprs=`, `-Dzig-reprs=VMArray,`, `-Dzig-reprs=,P6int` | `-Dzig-reprs has an empty REPR name; give true, false, or REPR names separated by commas (-Dzig-reprs=VMArray)` |
-| `ZigReprsUnknownName` | a name that matches no line; names are compared exactly, so `vmarray` and a name with a space after the comma are unknown | `-Dzig-reprs: no [zig-reprs] line of build/sources.list is named 'Nope' (known names: VMArray, P6int, P6num, P6str)` |
+| `ZigReprsUnknownName` | a name that matches no line; names are compared exactly, so `vmarray` and a name with a space after the comma are unknown | `-Dzig-reprs: no [zig-reprs] line of build/sources.list is named 'Nope' (known names: VMArray, P6int, P6num, P6str, P6opaque)` |
 | `ZigReprsDuplicateName` | `build/sources.list` itself has two `[zig-reprs]` lines with one name (the same base name in two directories), whatever the switch says | `build/sources.list: more than one [zig-reprs] line is named 'X' (<file>, <file>); -Dzig-reprs selects a line by that name, so each needs its own` |
 | (no error name) | a selected line whose import line is missing from `root.zig`, or is commented out, or has other text on it | three lines, shown below the table |
 
@@ -805,9 +855,16 @@ and selects the line once.
 **The control of a comparison** is the same commit built with the list that
 leaves out the REPR under test. `-Dzig-reprs=false` is the control for the
 array (everything in the section is C). For the P6 family the control is
-`-Dzig-reprs=VMArray`, so that a difference between head and control is
-the family's and not the array's; and `-Dzig-reprs=VMArray,P6num` and its
-like find which REPR of the family a difference belongs to.
+`-Dzig-reprs=VMArray` and the head `-Dzig-reprs=VMArray,P6int,P6num,P6str`
+(the default was that list until P6opaque's line was committed; it is not
+any more), so that a difference between head and control is the family's
+and not the array's or P6opaque's; and `-Dzig-reprs=VMArray,P6num` and its
+like find which REPR of the family a difference belongs to. For P6opaque
+the control is `-Dzig-reprs=VMArray,P6int,P6num,P6str` and the head
+`-Dzig-reprs=VMArray,P6int,P6num,P6str,P6opaque`, which is the default;
+the P6opaque campaign named its prefixes `po-c-*` and `po-o-*`
+(`traces/llm/bench/po-prefixes.md`). Check which side is which by the
+marker, not by the name of the prefix.
 
 ### Fidelity to the C array
 
@@ -972,7 +1029,10 @@ the classes are `own`, `default`, `null`). `repr-test` compares the linked
 library's array table with the dump recorded from the C table
 (`src/zig/6model/test/vmarray_vtable_c.tsv`), and the declarations P6int and
 MVMCode would make with the C tables of those REPRs
-(`traces/llm/bench/va-mechanism-check.md`).
+(`traces/llm/bench/va-mechanism-check.md`). `p6opaque_test.zig` compares
+the Zig P6opaque table with `p6opaque_vtable_c.tsv` after applying
+`p6opaque_vtable_intended.tsv`, the rows the Zig differs in by design
+(`spesh null` until the hook was ported; empty since).
 
 ### The slot kinds, and how to add one
 
@@ -1204,10 +1264,12 @@ default build still print the same lines
   between threads (`cfix-open-bugs.md` OB37).
 - P6str has a `describe_refs`: a heap snapshot names the string of a box
   ("Boxed string").
-- In P6opaque, which is C in every build, an integer attribute of 1, 2 or
-  4 bits has one byte of its own (`attribute_storage_bytes`); before, it
-  had none and its byte was the next attribute's first byte, or the first
-  byte after the object.
+- In P6opaque an integer attribute of 1, 2 or 4 bits has one byte of its
+  own (`attribute_storage_bytes` in `P6opaque.c`, `attributeStorageBytes`
+  in the Zig port's `p6opaque/layout.zig`); before, it had none and its byte
+  was the next attribute's first byte, or the first byte after the object.
+  (P6opaque was C in every build when this was fixed; it is Zig by default
+  now, and both lay the attribute out alike.)
 
 Kept by the owner's ruling of 2026-12-06 (C2, C5, C7, D2, D6, D8, D10 of
 `p6-differences.md`), for example: `integer` without `bits` resets P6int
@@ -1315,39 +1377,253 @@ cross-read; and the gates of the plan's Outcome, against the control
 `-Dzig-reprs=VMArray`. What the port cost beside the array is in
 `traces/llm/bench/p6-cost.md`.
 
+### P6opaque
+
+P6opaque (`src/6model/reprs/P6opaque.c` behind `P6opaque.h`) is the REPR
+of every nqp and Raku class without a `repr` trait, of every mixin and of
+every container type such as `Scalar`. An object is a header, the pointer
+to a replaced body (set when a mixin changes the object's type), then the
+attributes of every class of the type: a reference each, or the body of a
+native type (P6int, P6num, P6str, P6bigint) flattened into the object. The
+REPR also forwards boxing and positional and associative access to chosen
+attributes, and its specialiser hook rewrites the attribute, box and
+delegate instructions into fixed-offset `sp_p6o*` forms. The port is all of
+it: the functions, the hook and the debugger's dump. Its `[zig-reprs]` line
+is in the default selection since the commit after the gate (`555370bb3`).
+
+**The C was fixed first.** Before any Zig an interlude fixed in C every
+detected bug the port would copy or depend on, one commit per root cause,
+each with a unit row that failed first (`traces/llm/bench/po-interlude.md`;
+`cfix-open-bugs.md` OB201 to OB239). Among them: the reader of the REPR
+data refuses a name map with a null class key or a null attribute name, a
+box slot that compose would not make and a flattened type that is not
+inlined; three specialiser-only ops appended to `src/core/oplist`
+(`sp_fastbox_bu`, `sp_fastbox_bu_ic`, `sp_p6oget_bu`) box a uint into a
+big-integer box target, and read it back, as unsigned; an unbound delegate is
+auto-vivified; the value of a container and the specialiser's big-integer
+ops read through a replaced body (OB67, M10); a repossession of another
+size over a stub that has objects is refused (OB81). What the port found
+later was fixed in the C and in the Zig alike, or registered on the
+owner's ruling, and never copied: the hooks lowered the `decont_*` of a
+container type into a read of the type's own box target (OB225, fixed in
+the C hooks, the P6 family's Zig hooks and `optimize.c`); four defects of
+the C's dump (OB228 to OB231); the box/unbox elimination removed a box that
+would throw (OB233 (a)); P6bigint leaked the big integer a body held and
+could tear a read of a body (OB234, OB237, OB238); the serializer leaked
+its writer on a throw (OB235). The C at which the port was compared, which
+passed the KB rows, the suites and the spectest against the campaign's
+base, is the C reference `817a08d33`.
+
+**The files** (`src/zig/6model/reprs/p6opaque/`):
+
+| file | holds |
+|---|---|
+| `layout.zig` | the three structs of `P6opaque.h` as translate-c gives them, with comptime asserts of their layouts and of 64-bit pointers; `Cursor`, the one layout step (align, then advance by `attributeStorageBytes`) of compose's two passes, `deserialize_stable_size` and the reader, each site keeping its own checks; the walkers of the name map and of the `-1`-terminated slot lists; `tryGetSlot`, the name lookup of the attribute functions and the hook; `freeBlock` |
+| `compose.zig` | `compose` and its refusals |
+| `serial.zig` | `deserialize_stable_size`, the reader and the writer of the REPR data, `serialize`, `deserialize` |
+| `body.zig` | `type_object_for`, `allocate`, `initialize`, `copy_to`, the collector's four hooks, the replaced body, `change_type` |
+| `attrs.zig` | the attribute functions, and the offset functions of `P6opaque.h` |
+| `box.zig` | the box functions, the storage spec, `MVM_p6opaque_box_keeps_value`, `MVM_p6opaque_get_bigint_offset` |
+| `delegate.zig` | the positional and associative delegate functions, `MVM_P6opaque_at_pos` |
+| `spesh.zig` | the specialiser hook |
+| `table.zig` | the declaration and the table (`Repr(Source)`); not in the top file, so that the tests build the table that ships |
+| `dump.zig` | `MVM_dump_p6opaque`, below |
+
+**The REPR data** is the C's struct with the C's conventions, which its
+other readers go by (the header's inline readers, the specialiser,
+deoptimisation, serialization.c, the interpreter's `sp_p6o*` ops): the
+name map ends with a NULL class key, the slot lists with -1, -1 is "no
+slot", `unbox_slots` has `MVM_REPR_MAX_COUNT` entries with 0xFFFF for
+none. Compose and the reader do not agree on which fields are NULL and
+which are allocated and empty; the Zig keeps NULL exactly where the C has
+it on each path, from the table "Where the REPR data is NULL" in the header
+of `P6opaque.zig`, written from the C before the code. `gc_free_repr_data`
+frees and does not clear `st->REPR_data`, as the C. Where the C checks for
+missing REPR data the Zig checks too, with the C's answer; where the C
+dereferences it unchecked the Zig unwraps it with the panic `P6opaque
+<function>: no REPR data`.
+
+**Allocation.** `P6opaque.zig` names one allocator, `moar.mvm_allocator`;
+the zeroed blocks the C makes with `MVM_calloc` (the REPR data, compose's
+tables, a replaced body) come from `moar.allocZeroed`, and a replaced body
+that is replaced again is freed with `moar.freeAtSafepoint`. That is
+correct only because both are the VM's allocator: an allocator of another
+kind behind `P6opaque.zig`'s line would free blocks it did not allocate.
+Before one is tried, the zeroed allocations have to go through it too, and
+the exchange in serialization.c and `MVM_free_at_safepoint` have to free
+with it (`traces/llm/bench/po-port.md`, section 7).
+
+**The hook** (`spesh.zig`) is the C's, arm by arm, with one body where the
+C repeats an arm per kind. Every comment it writes is the C's text byte for
+byte, format and argument (the census compares them line by line), so an
+unsigned value is printed with the C's `%ld` (2**63 reads
+-9223372036854775808) and the default arm says "P6Opaque". It leaves the
+`decont_*` of a type with a container spec to the container's fetch
+(`decontIsAFetch`, as the C hooks do since OB225's fix through
+`MVM_6model_container_decont_is_a_fetch`). The arms for a big integer as a
+uint box target cannot be reached by a program (compose never makes the
+slot and the reader refuses it); unit rows hold their decisions, and a
+twin test on made-up instructions compares the Zig hook with the linked
+C one.
+
+**The tests** (`src/zig/6model/test/p6opaque_test.zig`). Every older test
+runs twice: on the Zig table the test binary builds from `table.zig` and on
+the table the linked library has. The twin tests compose one protocol of
+types (every attribute kind, single and multiple inheritance, every box
+target, the delegates, narrow natives between wider ones) on both sides and
+compare the REPR data field by field, NULL-ness included; each side's
+serialized row byte for byte, and what each side reads from its own row;
+and, as text transcripts per side, the attribute, box and delegate
+functions, `copy_to`, `serialize`, `deserialize`, `change_type` and a
+collection that moves an object (`P6OPAQUE_TEST_TRANSCRIPTS=1` prints the
+transcripts). Throwing paths run in a forked child. In the control
+selection the linked table is the C's, so the Zig functions were compared
+with the C before the Zig P6opaque first booted; the table test holds the
+linked table to the selection through the marker. Beside them: the table
+test against the recorded C dump, the four default `pos_funcs` slots by
+address, and the layout test: every field of the three structs against
+the probes of `layout_probe.c`, with a count of the fields of
+`MVMP6opaqueREPRData`, so that a field added to the header without a probe
+fails it.
+
+#### The dump and `-Ddebug-helpers`
+
+`dump.zig` is the port of the C's `DEBUG_HELPERS` dump:
+`MVM_dump_p6opaque(tc, obj)` prints an object to stderr in the shape of a
+constructor call (``Type.new(#`(from Class) $!a=..., ...)``), a nested
+P6opaque object the same way and one met before as `<already seen>`. It is
+for a debugger: nothing in the VM calls it and no header declares it.
+
+- `-Ddebug-helpers=true` (default `false`) is a field of the `zig_options`
+  module of the object and of the test roots. `root.zig` imports the file
+  with
+  `if (zig_options.debug_helpers and reprSelected("P6opaque")) _ = @import("6model/reprs/p6opaque/dump.zig");`.
+  The selection is in it because `P6opaque.c` defines the same symbol
+  under `DEBUG_HELPERS`, which a Perl `--debug` build defines for the C
+  files: where P6opaque is C the C's dump is the one, and the Zig object
+  must not export a second. So the option adds exactly one exported symbol
+  where P6opaque is Zig and none where it is C; the zig build defines no
+  `DEBUG_HELPERS`.
+- `perl Configure.pl --debug --zig=<zig>` adds `-Ddebug-helpers=true` to
+  the Makefile's `ZIG_BUILD_FLAGS`, so a Perl debug build has a dump in
+  either language.
+- In gdb, on a build with debug info (a Perl `--debug` build, a zig build
+  with `-Doptimize=debug` or `-Dstrip=false`): `call MVM_dump_p6opaque(tc,
+  obj)`, as for the C's dump. On a build without it (a zig build strips the
+  object by default) gdb does not know what the function returns and refuses
+  the plain call ("has unknown return type; cast the call to its declared
+  return type"): `call (void)MVM_dump_p6opaque(tc, obj)`. The plain call
+  failed on the Perl `--debug --zig` build too while the Debug object was
+  made by Zig's own backend, whose debug info describes `void` as an
+  unspecified type; it is made by LLVM since OB232's fix (see "Zig
+  implementations").
+- It prints through the C library's `fprintf` with the C's format strings.
+  The four tests of `dump_tests` in `p6opaque_test.zig`, compiled only with
+  the option, hold the text byte for byte to what the C prints, as checked
+  under gdb on a Perl `--debug` build (`traces/llm/bench/po-dump.md`); run
+  them with `zig build unit-test -Ddebug-helpers=true`. The list of objects
+  already seen is one for the process, as in the C, and private to the
+  file.
+
+**The evidence** (`traces/llm/bench/po-evidence.md`, section 5, the gate's
+second pass, at the C reference's library), against the control
+`-Dzig-reprs=VMArray,P6int,P6num,P6str` on the same tree: `diff.sh
+--programs=all` and `--programs=p6opaque` on the four settings exit 0 with
+the spesh census equal line for line; the same 3,050 exported names; the
+unit tests in four selections and on `-Doptimize=safe`; the collector
+oracle; nqp's and Rakudo's `make test` with the control's verdicts; six
+spectest runs whose failing-file lists are byte-identical; the
+full-cleanup runs; a Perl `--zig` build; AddressSanitizer on the control
+without a report; valgrind on the safe head without an invalid access. The
+cost, with no bar: user-space instructions per kind 0.98 to 1.04 of the
+control's (object attributes equal, native reads 0.5 to 2 % fewer,
+auto-vivification up to 3.8 % more with the specialiser); over eight
+layouts a side no kind's time interval excludes 1 (the means 0.966 to
+1.032), and the largest resident set is within 0.4 % in every kind but
+one, where the head's is 1.5 % smaller.
+
 ### Adding the next REPR
 
 In order:
 
-1. Record what the C REPR does before any Zig exists: differential programs
-   under `tools/bench/repr/` whose output is repeatable on the C build, and
+1. Fix the C first. Read the C file end to end and probe every suspect on
+   the C build. A detected bug is fixed in the C (and in the same commit in
+   any Zig REPR that has the same code), or registered when the owner rules
+   so; it is never copied into the port on purpose. A defect found later,
+   while porting, is handled the same way: recorded, ruled on, fixed in the
+   C and the Zig alike, never reproduced in the Zig meanwhile.
+2. Name the C reference, and name it again after every change to the
+   library's C. The C reference is the commit the port is compared with:
+   its KB rows, nqp's and Rakudo's `make test` and the spectest at the
+   latest roast show no new failure against the campaign's base. Every
+   later commit that changes the library's C (a fix found by a review, a
+   ruling, the gate's ASan row) is followed by that run again before the
+   port is compared again, since both sides of the gate compile the shared
+   C. P6opaque's ran five times (`po-interlude.md`, section 4).
+3. Record what the C REPR does before any Zig exists: differential programs
+   under `tools/bench/repr/` whose output is repeatable on the C build, the
+   spesh census of each program that a hook rewrites, layout probes, and
    the C table as `dumpOps` prints it
    (`src/zig/6model/test/<name>_vtable_c.tsv`), taken from a build in which
    the REPR is still C. Once the `[zig-reprs]` line exists that is a build
    whose selection leaves the REPR out.
-2. Write `src/zig/6model/reprs/<Name>.zig` with the allocator (if the REPR
-   owns memory outside the collector's heap), the address of the table, its
+4. Write the conventions the C keeps on its data into the header of the
+   REPR's top file before the code: the sentinels, the owners of each
+   block, and per field and per path (compose, the reader, the exchange)
+   whether it is NULL. Then follow the table, and have the tests compare
+   the NULL-ness of every pointer field with the C's. P6opaque's table is in
+   `P6opaque.zig`.
+5. Write the tests before the code, as twin tests: each case runs through
+   the Zig functions (the table the test binary builds) and through the
+   table the linked library has, in one process, and the two answers are
+   compared; a case that throws runs in a forked child (`childRun`). In the
+   control selection the linked table is the C's, so the Zig is compared
+   with the C before it boots. The table test calls
+   `expectLinkedTableAsSelected` (see "The marker"): without it a twin test
+   in a selection that has the REPR in Zig compares the Zig with itself and
+   passes.
+6. Write `src/zig/6model/reprs/<Name>.zig` with the allocator (if the REPR
+   owns memory outside the collector's heap), `pub const ops_table`, its
    `*_initialize` and its exports (`shared.exportSymbols`, or the loop of
-   `VMArray.zig`); put the functions, the declaration struct and the
-   `repr.Ops` table in an export-free directory or file beside it, so that
-   `repr-test` can test them against the linked library and assert that the
-   Zig table dumps as the recorded C table.
-3. Add the line to the `[zig-reprs]` section of `build/sources.list`:
-
-       src/zig/6model/reprs/<Name>.zig: src/6model/reprs/<Name>.c
-
-   and the import to the block in `src/zig/root.zig`, exactly in this form
+   `VMArray.zig`). Put the functions, the declaration struct and the
+   `repr.Ops` table in an export-free directory or file beside it
+   (`p6opaque/table.zig`, `p6/int.zig`), never in the top file: a test
+   cannot import the top file, whose exported symbols the linked library
+   defines too, and the table test and the twin tests need the table that
+   ships, not a copy of its declaration.
+7. A hook writes its comments in the C's text byte for byte, format,
+   argument and order (the census compares the instructions and the
+   comments line by line); what the C prints oddly is printed the same
+   (`%ld` of an unsigned value, "P6Opaque"). An arm no program reaches gets
+   unit rows on its decision.
+8. Add the import to the block in `src/zig/root.zig`, exactly in this form
    on a line of its own (the build compares the trimmed line):
 
    ```zig
        if (reprSelected("<Name>")) _ = @import("6model/reprs/<Name>.zig");
    ```
 
-   `<Name>` is the Zig file's base name and is what `-Dzig-reprs` knows the
-   REPR by, so it must differ from every other line's. Without the root
-   line, a build that selects the REPR stops at configure time with the
+   a field `<Name>` in `repr.ZigReprOps` (`src/zig/6model/repr.zig`), and
+   the entry in `root.zig`'s `zig_repr_ops`, in the form of the others
+   (`.<Name> = if (reprSelected("<Name>")) @import("6model/reprs/<Name>.zig").ops_table else null`);
+   `root.zig` does not compile a selected REPR without its field. Commit
+   these. The line in the `[zig-reprs]` section of `build/sources.list`,
+
+       src/zig/6model/reprs/<Name>.zig: src/6model/reprs/<Name>.c
+
+   is held back: it stays in the working tree, in no commit, until the
+   gate has passed, and is then committed alone. With the root lines
+   committed and no `[zig-reprs]` line, a default build and a Perl `--zig`
+   build of every commit before the gate keep the REPR in C, and the commit
+   that adds the line has exactly the tree the gate measured. Commit every
+   other change by naming its paths, check before each commit and each
+   measured build that `git diff --stat` shows that one line and nothing
+   else, and name every build "`<commit>` + the held-back line" in its
+   record. `<Name>` is the Zig file's base name and is what `-Dzig-reprs`
+   knows the REPR by, so it must differ from every other line's. Without the
+   root line, a build that selects the REPR stops at configure time with the
    message above.
-4. The layouts stay in the C headers. Pin what the Zig relies on: member
+9. The layouts stay in the C headers. Pin what the Zig relies on: member
    types at compile time, as `vmarray/kinds.zig` checks that each `slots`
    union member points at its row's element type and `p6/int.zig` checks
    its width table against the union of `P6int.h`; sizes and offsets
@@ -1355,11 +1631,38 @@ In order:
    `@sizeOf`/`@offsetOf` with the probe functions of
    `src/zig/test/layout_probe.c`, compiled by the C compiler. A probe
    measures alignment with `offsetof`, not with `moar.h`'s `ALIGNOF`
-   (`cfix-open-bugs.md` OB35).
-5. Compare: the control is the list without the new REPR
-   (`-Dzig-reprs=VMArray,P6int,P6num,P6str` against the default once a
-   fifth REPR exists), same commit, `tools/bench/repr/diff.sh`, the unit
-   tests in both selections and under `-Doptimize=safe -Dstrip=false`.
+   (`cfix-open-bugs.md` OB35), and an offset the JIT hard-codes is probed
+   as the JIT reads it (`offsetof(MVMP6opaque, body.replaced)`, not the
+   offset within the body).
+10. Compare: the control is the list without the new REPR
+    (`-Dzig-reprs=VMArray,P6int,P6num,P6str,P6opaque` against the default
+    once a sixth REPR exists), same commit, `tools/bench/repr/diff.sh` on
+    every setting, the unit tests in every selection and under
+    `-Doptimize=safe -Dstrip=false`, and the rows of the P6opaque gate
+    (`traces/llm/specs/2026-12-11-zig-p6opaque-repr-design.md`, 4.1).
+
+What else the P6opaque port met:
+
+- **Zig loads every file an `@import` names, in a branch that is taken or
+  not.** A test commit that imports a file the next commit adds does not
+  build, whatever the selection (`781b57a8d` of P6opaque is red as a
+  commit). The other way round, a file that nothing imports yet is not
+  analysed at all: a commit that adds it builds without having checked it.
+  Order the commits so that each one builds and has run its tests, or say
+  in the record which one does not.
+- **Keep the object's build shape** (`build/zig/zigimpl.zig`, OB232):
+  `use_llvm = true` in every mode, for the object as for the test roots,
+  and `stack_check = false` for the object's modules in Debug. Without them
+  a Perl `--debug --zig` build's `moar` does not link (see "Zig
+  implementations").
+- **Two project rulings (2026-12-16).** The hand-enabled expression JIT
+  (`MVM_JIT_EXPR_ENABLE`, `src/jit/*.expr`) needs no attention: no check is
+  run under it, and a finding only under it is out of scope
+  (`cfix-open-bugs.md` OB239). 32-bit support is dropped: new and touched
+  code is for 64-bit pointers only and says so at compile time
+  (`p6opaque/layout.zig`, the `_Static_assert` in `P6bigint.h`), and where
+  dropping 32-bit changes a bytecode shape, matching the C's shape is
+  waived.
 
 ## Memory checkers
 
@@ -1412,8 +1715,10 @@ directory's `libmoar.so` in ahead of the build's.
   collector, the Zig REPRs, the shims) is compiled by zig without instrumentation, and its
   `memcpy`, `memmove`, `memset` and `strlen` are the copies zig links into libmoar (local symbols
   there), not the runtime's. With the default REPRs an overrun inside `VMArray`, `P6int`,
-  `P6num` or `P6str` is seen only if it ends in a segmentation fault or if C later touches the
-  damage; `-Dzig-reprs=false` puts those REPRs back in C, where they are watched. `strlen`
+  `P6num`, `P6str` or `P6opaque` is seen only if it ends in a segmentation fault or if C later
+  touches the damage; `-Dzig-reprs=false` puts those REPRs back in C, where they are watched
+  (the P6opaque gate ran AddressSanitizer on its control, where P6opaque is C, and valgrind on
+  its head). `strlen`
   called from C is zig's copy too, so an overread by `strlen` itself is not reported. The same
   holds for C's `memcmp`: the compiler turns it into `bcmp`, zig's `bcmp` is a local symbol of
   libmoar too, and libmoar has no `memcmp` symbol at all, so an overread by a `memcmp` in the C
@@ -1532,7 +1837,7 @@ zig (one static executable and its library directory) mounted read-only. The scr
 `traces/llm/bench/kb-valgrind-raw/`, each with its manual in its header:
 
     kbv-build.sh kbv-zz <commit>                       # export the commit, build the prefix in the container
-    kbv-build.sh kbv-c4 <commit> -Dzig-reprs=false     # the same with the four REPRs in C
+    kbv-build.sh kbv-c4 <commit> -Dzig-reprs=false     # the same with the REPRs in C
     kbv-nqp.sh kbv-zz                                  # nqp built in the container against the prefix
     KBV_RAKUDO=HEAD kbv-nqp.sh kbv-zz                  # nqp, then Rakudo
     KBV_ENV="MVM_SPESH_BLOCKING=1" KBV_MOUNTS=/dir kbv-run.sh kbv-zz nqp-m /dir/program.nqp
@@ -1564,3 +1869,8 @@ reproduction, the suite) are for planning a run.
 Any OS other than linux, any CPU other than x86_64, system libuv/libtommath/libffi, MSVC, coverage
 builds, sanitizers other than AddressSanitizer (`-Dasan`), an AddressSanitizer build of the static
 library, `--relocatable`.
+
+Not planned (project rulings of 2026-12-16): a 32-bit target (the Zig P6opaque and P6bigint's body
+helpers assert 64-bit pointers at compile time), and work on the hand-enabled expression JIT
+(`MVM_JIT_EXPR_ENABLE`): `zig build test` still runs its one loop with it, but a defect seen only
+under it is out of scope (`cfix-open-bugs.md` OB239).
