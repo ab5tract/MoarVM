@@ -6643,8 +6643,12 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                 MVMP6bigintBody *bb = bigint_operand_body(tc, GET_REG(cur_op, 8).o, offset);
                 MVMP6bigintBody *bc;
                 MVMObject *result_obj = NULL;
-                if (ba->u.smallint.flag == MVM_BIGINT_32_FLAG && bb->u.smallint.flag == MVM_BIGINT_32_FLAG) {
-                    MVMint64 result = (MVMint64)ba->u.smallint.value + (MVMint64)bb->u.smallint.value;
+                /* Each operand's body is read once (OB238): the value that is
+                 * computed with is the one whose flag was tested. */
+                MVMP6bigintBody a_held_body = MVM_p6bigint_body_load(ba);
+                MVMP6bigintBody b_held_body = MVM_p6bigint_body_load(bb);
+                if (a_held_body.u.smallint.flag == MVM_BIGINT_32_FLAG && b_held_body.u.smallint.flag == MVM_BIGINT_32_FLAG) {
+                    MVMint64 result = (MVMint64)a_held_body.u.smallint.value + (MVMint64)b_held_body.u.smallint.value;
                     if (MVM_IS_32BIT_INT(result)) {
                         if (result < -1 || result >= 15) {
                             result_obj = fastcreate(tc, cur_op);
@@ -6673,8 +6677,12 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                 MVMP6bigintBody *bb = bigint_operand_body(tc, GET_REG(cur_op, 8).o, offset);
                 MVMP6bigintBody *bc;
                 MVMObject *result_obj = NULL;
-                if (ba->u.smallint.flag == MVM_BIGINT_32_FLAG && bb->u.smallint.flag == MVM_BIGINT_32_FLAG) {
-                    MVMint64 result = (MVMint64)ba->u.smallint.value - (MVMint64)bb->u.smallint.value;
+                /* Each operand's body is read once (OB238): the value that is
+                 * computed with is the one whose flag was tested. */
+                MVMP6bigintBody a_held_body = MVM_p6bigint_body_load(ba);
+                MVMP6bigintBody b_held_body = MVM_p6bigint_body_load(bb);
+                if (a_held_body.u.smallint.flag == MVM_BIGINT_32_FLAG && b_held_body.u.smallint.flag == MVM_BIGINT_32_FLAG) {
+                    MVMint64 result = (MVMint64)a_held_body.u.smallint.value - (MVMint64)b_held_body.u.smallint.value;
                     if (MVM_IS_32BIT_INT(result)) {
                         if (result < -1 || result >= 15) {
                             result_obj = fastcreate(tc, cur_op);
@@ -6703,8 +6711,12 @@ void MVM_interp_run(MVMThreadContext *tc, void (*initial_invoke)(MVMThreadContex
                 MVMP6bigintBody *bb = bigint_operand_body(tc, GET_REG(cur_op, 8).o, offset);
                 MVMP6bigintBody *bc;
                 MVMObject *result_obj = NULL;
-                if (ba->u.smallint.flag == MVM_BIGINT_32_FLAG && bb->u.smallint.flag == MVM_BIGINT_32_FLAG) {
-                    MVMint64 result = (MVMint64)ba->u.smallint.value * (MVMint64)bb->u.smallint.value;
+                /* Each operand's body is read once (OB238): the value that is
+                 * computed with is the one whose flag was tested. */
+                MVMP6bigintBody a_held_body = MVM_p6bigint_body_load(ba);
+                MVMP6bigintBody b_held_body = MVM_p6bigint_body_load(bb);
+                if (a_held_body.u.smallint.flag == MVM_BIGINT_32_FLAG && b_held_body.u.smallint.flag == MVM_BIGINT_32_FLAG) {
+                    MVMint64 result = (MVMint64)a_held_body.u.smallint.value * (MVMint64)b_held_body.u.smallint.value;
                     if (MVM_IS_32BIT_INT(result)) {
                         if (result < -1 || result >= 15) {
                             result_obj = fastcreate(tc, cur_op);

@@ -2554,7 +2554,10 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
 
         /* See if they're both smallint. An operand whose body was replaced
          * (its type changed to a mixin type) is read from the new body: the
-         * register is moved to where an object with that body would start. */
+         * register is moved to where an object with that body would start.
+         * Each operand's body is read once (OB238), as one word: the flag
+         * is its low half and the value its high half, so the value that
+         * is computed with is the one whose flag was tested. */
         | mov TMP1, WORK[a];
         | mov TMP5, P6OPAQUE:TMP1->body.replaced;
         | test TMP5, TMP5;
@@ -2565,25 +2568,28 @@ void MVM_jit_emit_primitive(MVMThreadContext *tc, MVMJitCompiler *compiler, MVMJ
         | test TMP5, TMP5;
         | lea TMP5, [TMP5 - offsetof(MVMP6opaque, body)];
         | cmovnz TMP2, TMP5;
-        | mov TMP4d, dword [TMP1 + offset];
+        | mov TMP4, qword [TMP1 + offset];
         | cmp TMP4d, MVM_BIGINT_32_FLAG;
         | jne >1;
-        | mov TMP4d, dword [TMP2 + offset];
-        | cmp TMP4d, MVM_BIGINT_32_FLAG;
+        | mov TMP3, qword [TMP2 + offset];
+        | cmp TMP3d, MVM_BIGINT_32_FLAG;
         | jne >1;
 
         /* Both smallint, so try to do the addition. If it overflows, fall
-         * back to the slow path. */
-        | mov TMP4d, dword [TMP1 + val_offset]
+         * back to the slow path. The values are the high halves of the two
+         * words; the operation is on 32 bits, and its overflow flag is the
+         * one the operation on the values in the bodies gave. */
+        | shr TMP4, 32;
+        | shr TMP3, 32;
         switch (op) {
             case MVM_OP_sp_add_I:
-                | add TMP4d, dword [TMP2 + val_offset]
+                | add TMP4d, TMP3d
                 break;
             case MVM_OP_sp_sub_I:
-                | sub TMP4d, dword [TMP2 + val_offset]
+                | sub TMP4d, TMP3d
                 break;
             case MVM_OP_sp_mul_I:
-                | imul TMP4d, dword [TMP2 + val_offset]
+                | imul TMP4d, TMP3d
                 break;
         }
         | jo >1
