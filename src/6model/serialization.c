@@ -3752,6 +3752,7 @@ static void repossess(MVMThreadContext *tc, MVMSerializationReader *reader, MVMi
     if (repo_type == 0) {
         MVMSTable *updated_st;
         MVMObject *orig_obj;
+        MVMint32   row_is_concrete;
 
         slot = read_int32(table_row, 4);
         if (slot >= reader->root.sc->body->num_objects)
@@ -3769,6 +3770,21 @@ static void repossess(MVMThreadContext *tc, MVMSerializationReader *reader, MVMi
                     slot);
         }
 
+        /* Only an object is repossessed: every place that hits the write
+         * barrier has tested that what it wrote to is concrete, so the
+         * writer makes no row for a type object. A type object found in the
+         * slot is there because the row was written for another object than
+         * the one found (as below). It has no body: the clear further down
+         * ran the REPR's gc_free on it, which read past it and freed what it
+         * read (OB243). The row is refused. */
+        if (!IS_CONCRETE(orig_obj)) {
+            const char *held_type_name = MVM_6model_get_debug_name(tc, orig_obj);
+            fail_deserialize(tc, NULL, reader,
+                "Object type conflict detected during deserialization: repossession slot %u targets a type object (%s), and only an object can be repossessed.\n"
+                "(Probable attempt to load a module that was compiled against another build of a module it depends on).",
+                slot, *held_type_name ? held_type_name : "<anon>");
+        }
+
         /* The object's STable may have changed as a result of the
          * repossession (perhaps due to mixing in to it): this is the STable
          * it should now have. Only a REPR with a change_type function can
@@ -3779,7 +3795,19 @@ static void repossess(MVMThreadContext *tc, MVMSerializationReader *reader, MVMi
          * under the same handle and holds something else at the index. Such a
          * row is refused, here, before the body is cleared, so that the
          * object keeps what it holds. */
-        updated_st = read_object_table_entry(tc, reader, slot, NULL);
+        updated_st = read_object_table_entry(tc, reader, slot, &row_is_concrete);
+
+        /* Nor is the row of a type object a repossession of an object: such
+         * a row has no data, and its offset is where the next row's data
+         * begins, which the object's deserialize would read as its own. */
+        if (!row_is_concrete) {
+            const char *held_type_name = MVM_6model_get_debug_name(tc, orig_obj);
+            fail_deserialize(tc, NULL, reader,
+                "Object type conflict detected during deserialization: repossession slot %u is the row of a type object and targets an object of type %s.\n"
+                "(Probable attempt to load a module that was compiled against another build of a module it depends on).",
+                slot, *held_type_name ? held_type_name : "<anon>");
+        }
+
         if (updated_st != orig_obj->st && !REPR(orig_obj)->change_type) {
             const char *held_type_name = MVM_6model_get_debug_name(tc, orig_obj);
             const char *row_type_name  = MVM_6model_get_stable_debug_name(tc, updated_st);
