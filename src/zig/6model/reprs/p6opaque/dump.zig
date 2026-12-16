@@ -2,7 +2,7 @@
 //! type and every attribute with its value, in the shape of a constructor
 //! call. It is called from a debugger and by nothing in the VM, and no
 //! header declares it. The port of `dump_p6opaque` and `MVM_dump_p6opaque`
-//! of src/6model/reprs/P6opaque.c (2971-3131), which the C compiles under
+//! of src/6model/reprs/P6opaque.c (2978-3140), which the C compiles under
 //! `DEBUG_HELPERS`.
 //!
 //! In gdb the call is `call (void)MVM_dump_p6opaque(tc, obj)`. The cast is
@@ -275,10 +275,13 @@ pub fn dumpP6opaque(tc: Tc, object: Obj) callconv(.c) void {
 }
 
 // Generates the export of `dumpP6opaque` as the C symbol
-// `MVM_dump_p6opaque`, protected under -Dlto as the other Zig exports
-// (gc/worklist.zig has why). Not in a test binary: the unit test imports
-// this file for the function and calls the linked library's symbol beside
-// it, which a symbol of its own with the name would hide.
+// `MVM_dump_p6opaque`, protected under -Dlto as the other Zig exports: a
+// protected symbol stays in libmoar's dynamic table for a debugger or
+// another outside caller, while a call from inside libmoar binds to this
+// definition, which is what lets the LTO link inline it into a C caller.
+// Not in a test binary: the unit test imports this file for the function
+// and calls the linked library's symbol beside it, which a symbol of its
+// own with the name would hide.
 comptime {
     if (!builtin.is_test) @export(&dumpP6opaque, .{
         .name = "MVM_dump_p6opaque",

@@ -1,7 +1,7 @@
 //! P6opaque's box functions and storage spec (P6opaque.c 566-745): the
 //! slots of the vtable's `box_funcs`, `get_storage_spec`, and the two
 //! functions of P6opaque.h about a type's box targets (P6opaque.c
-//! 2904-2959), which the root exports.
+//! 2910-2966), which the root exports.
 //!
 //! A P6opaque type boxes a native value by handing it to the flattened
 //! attribute that is its box target for that primitive (`unbox_int_slot`
@@ -12,7 +12,6 @@
 //! None of the box functions tests the REPR data in the C: a type that is
 //! not composed has no object to box into. Each unwraps it here
 //! (`layout.requireReprData`, the ruling R7).
-const std = @import("std");
 const moar = @import("moar");
 const c = moar.c;
 const layout = @import("layout.zig");
@@ -167,19 +166,19 @@ pub fn getStorageSpec(tc: Tc, st: St) callconv(.c) [*c]const c.MVMStorageSpec {
 /// from its box targets. `can_box` is a set of bits: an int and a uint box
 /// target both say "boxes an int", once. The other three fields are left
 /// as they are (zero, in a block that compose or the reader zeroed).
-pub fn makeStorageSpec(repr_data: *const ReprData, spec: *c.MVMStorageSpec) void {
-    spec.inlineable = c.MVM_STORAGE_SPEC_REFERENCE;
-    spec.boxed_primitive = c.MVM_STORAGE_SPEC_BP_NONE;
-    spec.can_box = 0;
-    if (repr_data.unbox_int_slot >= 0) spec.can_box |= c.MVM_STORAGE_SPEC_CAN_BOX_INT;
-    if (repr_data.unbox_uint_slot >= 0) spec.can_box |= c.MVM_STORAGE_SPEC_CAN_BOX_INT;
-    if (repr_data.unbox_num_slot >= 0) spec.can_box |= c.MVM_STORAGE_SPEC_CAN_BOX_NUM;
-    if (repr_data.unbox_str_slot >= 0) spec.can_box |= c.MVM_STORAGE_SPEC_CAN_BOX_STR;
+pub fn makeStorageSpec(repr_data: *const ReprData, storage_spec: *c.MVMStorageSpec) void {
+    storage_spec.inlineable = c.MVM_STORAGE_SPEC_REFERENCE;
+    storage_spec.boxed_primitive = c.MVM_STORAGE_SPEC_BP_NONE;
+    storage_spec.can_box = 0;
+    if (repr_data.unbox_int_slot >= 0) storage_spec.can_box |= c.MVM_STORAGE_SPEC_CAN_BOX_INT;
+    if (repr_data.unbox_uint_slot >= 0) storage_spec.can_box |= c.MVM_STORAGE_SPEC_CAN_BOX_INT;
+    if (repr_data.unbox_num_slot >= 0) storage_spec.can_box |= c.MVM_STORAGE_SPEC_CAN_BOX_NUM;
+    if (repr_data.unbox_str_slot >= 0) storage_spec.can_box |= c.MVM_STORAGE_SPEC_CAN_BOX_STR;
 }
 
 // ---- a type's box targets (P6opaque.h) ---------------------------------------------
 
-/// `MVM_p6opaque_box_keeps_value` (P6opaque.c 2904-2945): whether boxing a
+/// `MVM_p6opaque_box_keeps_value` (P6opaque.c 2910-2952): whether boxing a
 /// native of the register kind into an object of this type and unboxing it
 /// again gives back every value: the attribute the box goes into is a big
 /// integer (for an int or a uint) or a native of 64 bits. The specialiser
@@ -211,7 +210,7 @@ pub fn boxKeepsValue(tc: Tc, st: St, kind: c.MVMuint16) callconv(.c) c.MVMint32 
     }
 }
 
-/// `MVM_p6opaque_get_bigint_offset` (P6opaque.c 2947-2959): the offset
+/// `MVM_p6opaque_get_bigint_offset` (P6opaque.c 2954-2966): the offset
 /// into the object of its big-integer box target, or 0 when the type has
 /// none or is not composed.
 pub fn getBigintOffset(tc: Tc, st: St) callconv(.c) c.MVMuint16 {

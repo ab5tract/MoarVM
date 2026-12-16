@@ -4001,7 +4001,8 @@ const BigValue = struct {
 /// Two texts are printed by the C library's `snprintf` and compared: the
 /// C's format with the argument the C passes, `c_argument`, and the hook's
 /// format constant with the value the decision folds. The C's format is a
-/// copy by hand of the literal at P6opaque.c 2594 and 2663 (a test cannot
+/// copy by hand of the literal in `spesh`'s `unbox_i` and `unbox_u` arms
+/// (P6opaque.c 2598 and 2670; a test cannot
 /// reach the string in the C file), so what this holds is the hook's
 /// constant and the folded value against that copy and the C's argument,
 /// printed as the C prints it (`%ld` of an int64, for the unsigned arm too).
@@ -4085,7 +4086,7 @@ test "the hook's decision on unbox_u of a known big integer: wrap a small one, f
 }
 
 /// The argument the C's `unbox_i` arm prints for a big body it folds,
-/// from the C's two expressions (P6opaque.c 2576 and 2582) and not from the
+/// from the C's two expressions (P6opaque.c 2580 and 2586) and not from the
 /// hook: `MP_NEG == i->sign ? -res : res` of the magnitude for at most 63
 /// bits, and `-9223372036854775807ULL - 1` for -2**63.
 fn signedFoldArgumentOfTheC(number: *const c.mp_int) c_long {
@@ -4225,14 +4226,17 @@ fn newUnsignedBigIntegerBox(tc: *c.MVMThreadContext, types: *const Types, debug_
     return box_type;
 }
 
-/// How the big integer of `boxed` is stored, for a transcript's row.
+/// How the big integer of `boxed` is stored, for a transcript's row. The
+/// body is read once, as every reader of a live body reads it
+/// (`layout.loadBigIntegerBody`, OB238).
 fn printBigIntegerOf(transcript: *Transcript, boxed: *Object) void {
     const repr_data = reprDataOf(boxed.st).?;
     const slot: usize = @intCast(repr_data.unbox_uint_slot);
-    const body: *const c.MVMP6bigintBody = @ptrCast(@alignCast(@as([*]u8, @ptrCast(bodyOf(boxed))) + repr_data.attribute_offsets[slot]));
-    if (body.u.smallint.flag == c.MVM_BIGINT_32_FLAG) {
-        transcript.print("stored small ({d})", .{body.u.smallint.value});
-    } else transcript.print("stored big ({s}, {d} bits)", .{ if (body.u.bigint.*.sign == c.MP_NEG) "negative" else "not negative", c.mp_count_bits(body.u.bigint) });
+    const body_in_object: *const c.MVMP6bigintBody = @ptrCast(@alignCast(@as([*]u8, @ptrCast(bodyOf(boxed))) + repr_data.attribute_offsets[slot]));
+    const held_body = layout.loadBigIntegerBody(body_in_object);
+    if (held_body.u.smallint.flag == c.MVM_BIGINT_32_FLAG) {
+        transcript.print("stored small ({d})", .{held_body.u.smallint.value});
+    } else transcript.print("stored big ({s}, {d} bits)", .{ if (held_body.u.bigint.*.sign == c.MP_NEG) "negative" else "not negative", c.mp_count_bits(held_body.u.bigint) });
 }
 
 /// The hook of `side` on made-up `unbox_u`, `decont_u` and `box_u`
@@ -4438,7 +4442,7 @@ fn expectContainerDecontLeftBy(side: *const Side) !void {
 /// tests.
 ///
 /// What the dump prints is held to the C's `dump_p6opaque` (P6opaque.c
-/// 2971-3131, compiled under DEBUG_HELPERS only, which no zig build
+/// 2982-3133, compiled under DEBUG_HELPERS only, which no zig build
 /// defines): the expected text is written here from the C's format
 /// strings, and was compared, byte for byte, with what
 /// `call MVM_dump_p6opaque(tc, obj)` printed under gdb for the same
@@ -4541,9 +4545,9 @@ const dump_tests = if (zig_options.debug_helpers) struct {
     };
 
     /// What the C prints for the object `makeDumped` makes, format string
-    /// by format string (P6opaque.c 2975-3124). `<list>`, `<code>` and
-    /// `<anonymous>` stand for the `%p` of those three objects and
-    /// `<256 x>` for 256 times the letter x.
+    /// by format string (`dump_p6opaque`, P6opaque.c 2982-3133). `<list>`,
+    /// `<code>` and `<anonymous>` stand for the `%p` of those three objects
+    /// and `<256 x>` for 256 times the letter x.
     ///
     /// - `%s.new(`, the debug name of the object's type; `)\n` at the end.
     /// - "#`(from %s) " before the attributes of a class that has any: the

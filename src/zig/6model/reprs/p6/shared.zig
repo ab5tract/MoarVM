@@ -451,11 +451,11 @@ pub fn boxSerializer(
 /// and leave the instruction as the ports do: the three native box REPRs
 /// through `lowerToDirectRead`, P6opaque in its own hook
 /// (p6opaque/spesh.zig).
+///
+/// This is that C function itself, a static inline one of containers.h
+/// that translate-c hands over, so the C hooks and these ask one question.
 pub inline fn decontIsAFetch(st: St, opcode: c.MVMuint16) bool {
-    return switch (opcode) {
-        c.MVM_OP_decont_i, c.MVM_OP_decont_u, c.MVM_OP_decont_n, c.MVM_OP_decont_s => st.*.container_spec != null,
-        else => false,
-    };
+    return c.MVM_6model_container_decont_is_a_fetch(st, opcode) != 0;
 }
 
 /// The unbox rewrite of all three REPRs (P6int.c 348-371 and 373-396,

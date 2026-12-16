@@ -1,10 +1,9 @@
 //! The P6opaque REPR's declaration and the vtable built from it: which
 //! function of this directory fills which slot of `MVMREPROps`
-//! (P6opaque.c 2757-2827). It is here, and not in ../P6opaque.zig, so that
-//! the unit tests can build the table in their own binary: a test cannot
-//! import the root file, whose exported symbols the linked library defines
-//! too.
-const std = @import("std");
+//! (`P6opaque_this_repr`, P6opaque.c 2765-2834). It is here, and not in
+//! ../P6opaque.zig, so that the unit tests can build the table in their own
+//! binary: a test cannot import the root file, whose exported symbols the
+//! linked library defines too.
 const moar = @import("moar");
 const c = moar.c;
 const repr = @import("../../repr.zig");
@@ -21,7 +20,13 @@ const spesh_file = @import("spesh.zig");
 /// std.mem.Allocator`, the allocator of the REPR data's blocks and of a
 /// replaced body's free, which must be the VM's (`layout.Blocks` has why):
 /// ../P6opaque.zig passes one that returns `moar.mvm_allocator`, and so do
-/// the unit tests. `Repr(Source)` is the namespace
+/// the unit tests. The REPR is generic over `Source` although every caller
+/// passes the same allocator: the allocator is named once, in the root
+/// file, and the functions that allocate or free reach it through this
+/// parameter, as in the P6 family (../p6/int.zig). That is the place where
+/// another allocator would be tried; none is correct until the zeroed
+/// blocks and the free at a safepoint go through `Source` too.
+/// `Repr(Source)` is the namespace
 ///
 /// ```zig
 /// struct {
@@ -41,15 +46,34 @@ pub fn Repr(comptime Source: type) type {
         const Frees = body.Frees(Source);
 
         /// The REPR as `repr.Ops` reads it: each public declaration fills
-        /// the vtable slot of its name, in the C table's order. That is
-        /// P6opaque.c's table, slot for slot (test/p6opaque_vtable_c.tsv;
-        /// test/p6opaque_vtable_intended.tsv, the list of slots meant to
-        /// differ, is empty):
+        /// the vtable slot of its name, in the C table's order.
+        /// `repr.Ops` (../../repr.zig) goes by these rules. A public
+        /// declaration whose name is no slot (a misspelling) or whose type
+        /// is not the slot's is a compile error, and so is a missing
+        /// `name`, `ID`, `type_object_for`, `allocate`, `get_storage_spec`
+        /// or `compose`. A slot that is not declared gets the VM's
+        /// `MVM_REPR_DEFAULT_*` function where reprs.h has one for it (the
+        /// attribute, box, positional and associative functions and
+        /// `elems`) and null where it has none (the other hooks). A slot
+        /// declared `null` is null whatever its default (the six required
+        /// ones cannot be). A slot is written as a bare function where the
+        /// function is one of this directory, in Zig, and as `&c.MVM_...`
+        /// where it is a C function of the VM; `repr.Ops` takes both.
         ///
-        /// - the four `pos_funcs` slots of a REPR without dimensions hold
-        ///   the VM's `MVM_REPR_DEFAULT_*_NO_MULTIDIM` functions, named
-        ///   here because `repr.Ops` would fill in the plain defaults, and
-        ///   the five after them are not declared and get those defaults;
+        /// The result is P6opaque.c's table, slot for slot
+        /// (test/p6opaque_vtable_c.tsv; test/p6opaque_vtable_intended.tsv,
+        /// the list of slots meant to differ, is empty):
+        ///
+        /// - the four `pos_funcs` slots of a REPR without dimensions
+        ///   (`at_pos_multidim`, `bind_pos_multidim`, `dimensions`,
+        ///   `set_dimensions`) hold the VM's
+        ///   `MVM_REPR_DEFAULT_*_NO_MULTIDIM` functions, named here because
+        ///   `repr.Ops` would fill in the plain defaults;
+        /// - the five `pos_funcs` slots after them
+        ///   (`get_elem_storage_spec`, `pos_as_atomic`,
+        ///   `pos_as_atomic_multidim`, `write_buf`, `read_buf`) are not
+        ///   declared and get `repr.Ops`'s plain defaults, as the C table
+        ///   names them;
         /// - `ass_funcs.get_value_storage_spec` is declared null: the C
         ///   table has NULL there, and `repr.Ops` would fill in a default;
         /// - `gc_cleanup`, `unmanaged_size` and `describe_refs` are not

@@ -1,5 +1,5 @@
 //! The life of a P6opaque object and of a type's REPR data (P6opaque.c
-//! 77-249, 1649-1691 and 1740-1861): `type_object_for`, `allocate`,
+//! 77-249, 1644-1686 and 1735-1856): `type_object_for`, `allocate`,
 //! `initialize`, `copy_to`, the collector's hooks (`gc_mark`, `gc_free`,
 //! `gc_mark_repr_data`, `gc_free_repr_data`), the replaced body and
 //! `change_type`.
@@ -9,7 +9,6 @@
 //! resize the object, so it allocates the new body outside the collector's
 //! heap and stores its address in `replaced`; every function here and in
 //! the other files reads the attributes through `layout.realData`.
-const std = @import("std");
 const moar = @import("moar");
 const c = moar.c;
 const layout = @import("layout.zig");
@@ -65,20 +64,20 @@ pub fn initialize(tc: Tc, st: St, root: Obj, data_arg: ?*anyopaque) callconv(.c)
 /// which has its body in place: each flattened attribute by its REPR's
 /// `copy_to`, each reference that is set with the write barrier of the
 /// destination. The C reads the REPR data without a test.
-pub fn copyTo(tc: Tc, st: St, src_arg: ?*anyopaque, dest_root: Obj, dest_arg: ?*anyopaque) callconv(.c) void {
+pub fn copyTo(tc: Tc, st: St, source_arg: ?*anyopaque, destination_root: Obj, destination_arg: ?*anyopaque) callconv(.c) void {
     const repr_data = layout.requireReprData(st, "copy_to");
-    const src = layout.realData(src_arg);
-    const dest: [*]u8 = @ptrCast(dest_arg);
+    const source_body = layout.realData(source_arg);
+    const destination_body: [*]u8 = @ptrCast(destination_arg);
     for (0..repr_data.num_attributes) |slot| {
         const flattened_st: St = repr_data.flattened_stables[slot];
         const offset = repr_data.attribute_offsets[slot];
         if (flattened_st != null) {
             // Flattened in REPRs need a chance to copy themselves.
             const copy_attribute = flattened_st.*.REPR.*.copy_to orelse moar.nullDeref(0);
-            copy_attribute(tc, flattened_st, src + offset, dest_root, dest + offset);
+            copy_attribute(tc, flattened_st, source_body + offset, destination_root, destination_body + offset);
         } else {
-            const referenced = layout.objectAt(src, offset);
-            if (referenced != null) layout.setObjectAt(tc, dest_root, dest, offset, referenced);
+            const referenced = layout.objectAt(source_body, offset);
+            if (referenced != null) layout.setObjectAt(tc, destination_root, destination_body, offset, referenced);
         }
     }
 }
@@ -175,7 +174,7 @@ pub fn Frees(comptime Source: type) type {
 
 // ---- the replaced body -------------------------------------------------------------
 
-/// `allocate_replaced_body` (P6opaque.c 1649-1691): gives the object a
+/// `allocate_replaced_body` (P6opaque.c 1644-1686): gives the object a
 /// body of the size of `new_type`, outside the collector's heap, with what
 /// the object holds copied into it.
 ///
@@ -207,28 +206,28 @@ pub fn Frees(comptime Source: type) type {
 pub fn allocateReplacedBody(tc: Tc, object: Obj, new_type: St) void {
     // Get current object body.
     const body: *Body = @ptrCast(@alignCast(layout.bodyOf(object)));
-    const old: [*]const u8 = @ptrCast(body.replaced orelse @as(*anyopaque, body));
+    const old_body_bytes: [*]const u8 = @ptrCast(body.replaced orelse @as(*anyopaque, body));
 
     // Allocate new memory.
     // The subtractions wrap, as the C's `size_t` ones do: a type without a
     // size asks for a block no allocator has, which is the VM's panic.
     const new_size: usize = @as(usize, new_type.*.size) -% @sizeOf(c.MVMObject);
     const old_size: usize = @as(usize, if (body.replaced != null) object.*.st.*.size else object.*.header.size) -% @sizeOf(c.MVMObject);
-    const new = moar.allocZeroed(new_size);
+    const new_body = moar.allocZeroed(new_size);
 
     // Copy existing to new.
     const copied_size = @min(old_size, new_size);
-    @memcpy(new[0..copied_size], old[0..copied_size]);
+    @memcpy(new_body[0..copied_size], old_body_bytes[0..copied_size]);
 
     // Pointer switch, taking care of existing body issues.
     const replaced_before = body.replaced;
-    body.replaced = new;
+    body.replaced = new_body;
     if (replaced_before) |old_replaced| moar.freeAtSafepoint(tc, old_replaced);
 }
 
 // ---- change_type -------------------------------------------------------------------
 
-/// `check_shared_class_layout` (P6opaque.c 1740-1779): throws unless a
+/// `check_shared_class_layout` (P6opaque.c 1735-1774): throws unless a
 /// class that the type of an object and the type it is to change to both
 /// have is laid out in the new type as it is in the object's: as many
 /// attributes, and each with the same slot, name, offset in the body and
@@ -250,15 +249,17 @@ fn checkSharedClassLayout(tc: Tc, object: Obj, new_type: Obj, cur_repr_data: *co
             cur_repr_data.attribute_offsets[cur_slot] != new_repr_data.attribute_offsets[new_slot] or
             cur_repr_data.flattened_stables[cur_slot] != new_repr_data.flattened_stables[new_slot])
         {
-            const c_cur_name = c.MVM_string_utf8_encode_C_string(tc, cur_name);
-            const c_new_name = c.MVM_string_utf8_encode_C_string(tc, new_name);
-            var waste = [_][*c]u8{ c_cur_name, c_new_name, null };
-            c.MVM_exception_throw_adhoc_free(tc, &waste, "Incompatible attribute layouts in P6opaque rebless for types %s and %s (class %s, attribute %d: %s and %s)", c.MVM_6model_get_debug_name(tc, object), c.MVM_6model_get_debug_name(tc, new_type), c.MVM_6model_get_debug_name(tc, cur_map_entry.class_key), @as(c_int, @intCast(attr_index)), c_cur_name, c_new_name);
+            const encoded_cur_name = c.MVM_string_utf8_encode_C_string(tc, cur_name);
+            const encoded_new_name = c.MVM_string_utf8_encode_C_string(tc, new_name);
+            // The NULL-ended list of C strings that the throw frees once
+            // it has formatted the message.
+            var strings_to_free = [_][*c]u8{ encoded_cur_name, encoded_new_name, null };
+            c.MVM_exception_throw_adhoc_free(tc, &strings_to_free, "Incompatible attribute layouts in P6opaque rebless for types %s and %s (class %s, attribute %d: %s and %s)", c.MVM_6model_get_debug_name(tc, object), c.MVM_6model_get_debug_name(tc, new_type), c.MVM_6model_get_debug_name(tc, cur_map_entry.class_key), @as(c_int, @intCast(attr_index)), encoded_cur_name, encoded_new_name);
         }
     }
 }
 
-/// `change_type` (P6opaque.c 1781-1861): gives a concrete object the type
+/// `change_type` (P6opaque.c 1776-1856): gives a concrete object the type
 /// `new_type`, a composed mixin type of this REPR whose classes start with
 /// the object's classes, each laid out as the object has it.
 pub fn changeType(tc: Tc, object: Obj, new_type: Obj) callconv(.c) void {

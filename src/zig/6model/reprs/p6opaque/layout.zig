@@ -10,6 +10,22 @@
 //! an entry whose class key is NULL; the three slot lists end with -1; -1
 //! says "no slot" for a box target or a delegate; `unbox_slots`, when a type
 //! has it, has `MVM_REPR_MAX_COUNT` entries with 0xFFFF for "none".
+//!
+//! Two spellings stand where these files call another REPR's function
+//! through its vtable. `slot.?(...)` is for a slot that every REPR's table
+//! fills, with its own function or with the VM's default one: `allocate`,
+//! `get_storage_spec` and the box, positional and associative functions.
+//! `slot orelse moar.nullDeref(0)` is for a slot that a REPR may leave
+//! NULL: `initialize`, `copy_to`, `gc_mark`, `gc_cleanup`, `deserialize`,
+//! and `elems` (MVMContinuation's table has NULL there). The C calls
+//! through the NULL pointer at those sites, a jump to address 0, which
+//! faults. `moar.nullDeref` (src/zig/moar.zig) faults in the same way: it
+//! reads the byte at the address it is given, here 0, in the unmapped low
+//! page (SIGSEGV), and aborts if that read returns. An unwrap of a null
+//! slot would instead be illegal behaviour in a release build, which the
+//! optimiser may build on. In the walks of the three slot lists the
+//! fault cannot happen: a slot is in a list because its REPR has the
+//! function.
 const std = @import("std");
 const moar = @import("moar");
 const c = moar.c;
@@ -57,18 +73,27 @@ pub const pointer_alignment: u32 = @alignOf(?*anyopaque);
 /// The bits of a reference attribute (`sizeof(MVMObject *) * 8`).
 pub const pointer_bits: u32 = @bitSizeOf(usize);
 
-// Generates nothing: the layouts the port's arithmetic relies on. The body
-// is one pointer and directly follows the object header (the specialiser
-// and the JIT read `replaced` at that offset); the three slot lists and the
-// slot fields are 16 bits; the storage spec is handed out by its address
-// inside the REPR data.
+// Generates nothing: the layouts the port's arithmetic relies on, one
+// assertion each. The body is one pointer, `replaced`, at its start, and
+// directly follows the object header (the specialiser and the JIT read
+// `replaced` at that offset), so an object without attributes is the header
+// and that pointer. The offsets (`attribute_offsets`), the box targets by
+// REPR (`unbox_slots`) and a class's `slots` are lists of unsigned 16-bit
+// values. The three slot lists, the four box slots and the two delegate
+// slots are signed 16 bits (-1 ends a list and says "no slot"). The storage
+// spec is a struct inside the REPR data, so it can be handed out by its
+// address. Pointers are 8 bytes, aligned to 8: a 32-bit build does not
+// compile.
 comptime {
     std.debug.assert(@sizeOf(Body) == @sizeOf(?*anyopaque));
     std.debug.assert(@offsetOf(Body, "replaced") == 0);
     std.debug.assert(@offsetOf(Instance, "body") == @sizeOf(c.MVMObject));
     std.debug.assert(@sizeOf(Instance) == @sizeOf(c.MVMObject) + @sizeOf(Body));
     std.debug.assert(@FieldType(ReprData, "attribute_offsets") == [*c]c.MVMuint16);
-    std.debug.assert(@FieldType(ReprData, "initialize_slots") == [*c]c.MVMint16);
+    for (.{ "initialize_slots", "gc_mark_slots", "gc_cleanup_slots" }) |slot_list|
+        std.debug.assert(@FieldType(ReprData, slot_list) == [*c]c.MVMint16);
+    for (.{ "unbox_int_slot", "unbox_uint_slot", "unbox_num_slot", "unbox_str_slot", "pos_del_slot", "ass_del_slot" }) |slot_field|
+        std.debug.assert(@FieldType(ReprData, slot_field) == c.MVMint16);
     std.debug.assert(@FieldType(ReprData, "unbox_slots") == [*c]c.MVMuint16);
     std.debug.assert(@FieldType(ReprData, "storage_spec") == c.MVMStorageSpec);
     std.debug.assert(@FieldType(NameMap, "slots") == [*c]c.MVMuint16);
@@ -94,7 +119,7 @@ pub inline fn requireReprData(st: St, comptime function: []const u8) *ReprData {
 
 // ---- an object's body --------------------------------------------------------------
 
-/// `MVM_p6opaque_real_data` (P6opaque.h 113-116): the body the attributes
+/// `MVM_p6opaque_real_data` (P6opaque.h 109-112): the body the attributes
 /// are in, which is the replaced one when the object was mixed into.
 pub inline fn realData(data: ?*anyopaque) [*]u8 {
     const body: *const Body = @ptrCast(@alignCast(data));
@@ -186,8 +211,8 @@ pub const Cursor = struct {
     /// `align_to` (P6opaque.c 25-29). The caller has refused an alignment
     /// of 0.
     pub inline fn alignTo(cursor: *Cursor, alignment: u32) void {
-        const past = cursor.next % alignment;
-        if (past != 0) cursor.next += alignment - past;
+        const bytes_past_alignment = cursor.next % alignment;
+        if (bytes_past_alignment != 0) cursor.next += alignment - bytes_past_alignment;
     }
 
     /// Places an attribute of `bits` bits aligned to `alignment`: aligns,
@@ -218,11 +243,11 @@ pub const Cursor = struct {
 /// primitive of the storage spec that compose makes the target from. The
 /// loops over it are unrolled (`inline for`), so that each iteration reads
 /// its own field and has its own message.
-pub const box_slot_kinds = [_]struct { field: []const u8, native: []const u8, primitive: c.MVMuint16 }{
-    .{ .field = "unbox_int_slot", .native = "int", .primitive = c.MVM_STORAGE_SPEC_BP_INT },
-    .{ .field = "unbox_uint_slot", .native = "uint", .primitive = c.MVM_STORAGE_SPEC_BP_UINT64 },
-    .{ .field = "unbox_num_slot", .native = "num", .primitive = c.MVM_STORAGE_SPEC_BP_NUM },
-    .{ .field = "unbox_str_slot", .native = "str", .primitive = c.MVM_STORAGE_SPEC_BP_STR },
+pub const box_slot_kinds = [_]struct { field: []const u8, native_name: []const u8, primitive: c.MVMuint16 }{
+    .{ .field = "unbox_int_slot", .native_name = "int", .primitive = c.MVM_STORAGE_SPEC_BP_INT },
+    .{ .field = "unbox_uint_slot", .native_name = "uint", .primitive = c.MVM_STORAGE_SPEC_BP_UINT64 },
+    .{ .field = "unbox_num_slot", .native_name = "num", .primitive = c.MVM_STORAGE_SPEC_BP_NUM },
+    .{ .field = "unbox_str_slot", .native_name = "str", .primitive = c.MVM_STORAGE_SPEC_BP_STR },
 };
 
 // ---- the sentinel walkers ----------------------------------------------------------
@@ -286,13 +311,17 @@ pub inline fn allocZeroed(comptime T: type, count: usize) [*]T {
 
 /// `MVM_free(block)`: gives `block` back to `allocator`, which must be the
 /// one it came from; nothing for NULL. For a C pointer or an optional
-/// pointer of any type. The length is not known here and the allocator
-/// ignores it (`rawFree`, as vmarray/storage.zig). The one free of the
+/// pointer of any type. The one immediate free of a raw block in the
 /// P6opaque files: `Blocks(Source).free` for the REPR's own blocks, and
 /// with `moar.mvm_allocator` for a block the VM made (the C string of
-/// `MVM_string_utf8_encode_C_string`, in spesh.zig and dump.zig).
-/// Generates, at each call, the cast of that pointer type to bytes and the
-/// call of the allocator.
+/// `MVM_string_utf8_encode_C_string`, in spesh.zig and dump.zig). The
+/// other frees are not immediate or not of a raw block: a replaced body
+/// that another thread may still read goes to `moar.freeAtSafepoint`
+/// (body.zig), and dump.zig's list of seen objects frees its own storage.
+/// The length (0) and the alignment (1) passed to `rawFree` are not the
+/// block's: neither is known here, and the VM's allocator ignores both (as
+/// vmarray/storage.zig). Generates, at each call, the cast of that pointer
+/// type to bytes and the call of the allocator.
 pub inline fn freeBlock(allocator: std.mem.Allocator, block: anytype) void {
     const pointer: ?*anyopaque = @ptrCast(block);
     const bytes: [*]u8 = @ptrCast(pointer orelse return);

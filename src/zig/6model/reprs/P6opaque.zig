@@ -37,6 +37,24 @@
 //! it beside this file when the build has -Ddebug-helpers, and it exports
 //! its one symbol itself.
 //!
+//! The comments of these files name records of the port by short names:
+//!
+//! - "the ruling R7" (R4, R8, R14, R20): a decision of the port's author,
+//!   in the table at the top of
+//!   traces/llm/specs/2026-12-11-zig-p6opaque-repr-design.md;
+//! - OB116, OB203 and the like: a defect found in the C, a row of
+//!   traces/llm/bench/cfix-open-bugs.md, which says whether it is fixed;
+//!   X7 and the like are that spec's names for the candidates it started
+//!   from;
+//! - "the twin tests": the tests of src/zig/6model/test/p6opaque_test.zig
+//!   that make the same types with this port's table and with the table of
+//!   the library the test links (the C REPR's, in a build that leaves
+//!   P6opaque in C), in one process, and compare what the two leave: the
+//!   REPR data field by field, the serialized rows, the results;
+//! - "the census": tools/bench/repr/spesh-census.py, which lists from a
+//!   specialiser log the instructions and comments the hook left, so that
+//!   two builds can be compared line for line.
+//!
 //! # The REPR data's conventions and its owners
 //!
 //! The REPR data is the C's struct with the C's conventions, which every
@@ -97,11 +115,12 @@
 //! gc_cleanup_slots                                         table checks run (*)
 //! ```
 //!
-//! (*) The reader allocates these five tables last (P6opaque.c 1586-1590),
-//! after the checks that need the tables it has read (1539-1583: the unbox
-//! list, the box slots, the delegate slots). A row one of those checks
-//! refuses has its block freed with the five still NULL, which
-//! `free_repr_data` takes; nothing else sees the block in that state.
+//! (*) The reader allocates these five tables last (`deserialize_repr_data`,
+//! P6opaque.c 1582-1586), after the checks that need the tables it has read
+//! (1534-1578: the unbox list, the box slots, the delegate slots). A row
+//! one of those checks refuses has its block freed with the five still
+//! NULL, which `free_repr_data` takes; nothing else sees the block in that
+//! state.
 //!
 //! The exchange changes no field: it swaps the `REPR_data` pointers of the
 //! STable and of the read-aside STable the row was read into. The type's
@@ -116,8 +135,9 @@
 //!
 //! What goes by the table: `gc_mark_repr_data` tests `flattened_stables`,
 //! `auto_viv_values` and the name map; the name lookup tests the name map;
-//! `get_attribute` and the delegates test `auto_viv_values`; the writer
-//! writes its flag from `auto_viv_values` and from `unbox_slots`;
+//! `get_attribute`, the delegates and the specialiser hook's `getattr_o`
+//! arm test `auto_viv_values`; the writer writes its flag from
+//! `auto_viv_values` and from `unbox_slots`;
 //! `get_boxed_ref` and `MVM_p6opaque_get_bigint_offset` test
 //! `unbox_slots`; freeing takes NULL for any table. Nothing tests the
 //! offsets or the slot lists, and the writer and `change_type` read the
@@ -149,6 +169,9 @@ const shared = @import("p6/shared.zig");
 const allocator: std.mem.Allocator = moar.mvm_allocator;
 
 /// The allocator source `opaque_table.Repr` takes: it hands out `allocator`.
+/// The REPR's functions are generic over it so that the allocator is named
+/// in this file's one line (`Repr` of p6opaque/table.zig has the reason and
+/// what another allocator would still need).
 const Source = struct {
     pub fn get() std.mem.Allocator {
         return allocator;
@@ -171,10 +194,11 @@ fn initialize(tc: [*c]c.MVMThreadContext) callconv(.c) [*c]const c.MVMREPROps {
 }
 
 /// The exports: the seven symbols P6opaque.h declares (its lines 102 and
-/// 137-144). `MVM_P6opaque_at_pos` is the function in the table's `at_pos`
-/// slot, which the interpreter calls directly; the other five answer
-/// questions about a type for the specialiser, the dispatcher and the
-/// container configurers.
+/// 137-144). `MVMP6opaque_initialize` hands the VM the table.
+/// `MVM_P6opaque_at_pos` is the function in the table's `at_pos` slot,
+/// which `MVM_repr_at_pos_o` (reprconv.c) calls directly. The other five
+/// answer questions about a type for the specialiser, the dispatcher and
+/// the container configurers.
 const exports = .{
     .{ "MVMP6opaque_initialize", &initialize },
     .{ "MVM_p6opaque_attr_offset", &attrs.attrOffset },
@@ -185,8 +209,15 @@ const exports = .{
     .{ "MVM_P6opaque_at_pos", &delegate.atPos },
 };
 
-// Generates one `@export` per entry of `exports`, each checked against the
-// header's declaration of its name (`shared.exportSymbols`).
+// Generates, per entry of `exports`, `@export(function, .{ .name = symbol,
+// .visibility = ... })`, after a compile-time check that the function's
+// type is the type translate-c gives the header's declaration of that
+// symbol: a mismatch is a compile error that names this file (the first
+// argument) and the symbol (`shared.exportSymbols`, ../p6/shared.zig). The
+// visibility is protected under -Dlto (the third argument) and default
+// otherwise: a protected symbol stays in libmoar's dynamic table for
+// outside callers, while a call from inside libmoar binds to this
+// definition, which is what lets the LTO link inline it into its C callers.
 comptime {
     shared.exportSymbols("P6opaque.zig", exports, @import("zig_options").lto);
 }

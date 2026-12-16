@@ -41,10 +41,12 @@
 //! the array as it was (row 18c, since upstream 27ebea0b8), and so do a
 //! rejected `push` and `bind_pos` (rows 17a, 15a described the old order,
 //! which grew the array first; OB7 of traces/llm/bench/cfix-open-bugs.md).
-//! The C's
-//! bugs on defined paths are kept and cited, not fixed, except where the
-//! C itself has been fixed (traces/llm/bench/cfix-mirror.md): then the
-//! Zig follows the fixed C. The C's unsigned
+//! A defect of the C is not reproduced here on purpose: one that is found
+//! is recorded in traces/llm/bench/cfix-open-bugs.md and, once it is ruled
+//! a bug, fixed in the C and here alike (traces/llm/bench/cfix-mirror.md
+//! has the mirrored fixes); until that ruling both behave as the C does.
+//! What is kept and cited by its row is behaviour of the C that is no
+//! defect (the slot a `shift` leaves uncleared, row 20). The C's unsigned
 //! arithmetic wraps; it is written with the wrapping operators here.
 const std = @import("std");
 const builtin = @import("builtin");

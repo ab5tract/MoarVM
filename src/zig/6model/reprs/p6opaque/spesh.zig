@@ -1,4 +1,4 @@
-//! P6opaque's specialiser hook (P6opaque.c 2067-2751): the REPR's `spesh`
+//! P6opaque's specialiser hook (P6opaque.c 2062-2758): the REPR's `spesh`
 //! function. The specialiser calls it with an instruction that works on an
 //! object or a type whose type it knows to be of this REPR, and the hook
 //! rewrites the instruction into one that goes straight to where the type's
@@ -129,7 +129,7 @@ const Access = enum {
     }
 };
 
-/// `spesh_attr_name` (P6opaque.c 2088-2099): the attribute's name, from the
+/// `spesh_attr_name` (P6opaque.c 2083-2094): the attribute's name, from the
 /// compilation unit's strings or, for a name in a register, from the
 /// register's facts when its value is known (the facts are then relied on);
 /// null for a name that is not known.
@@ -139,21 +139,21 @@ fn attributeName(tc: Tc, graph: Graph, name_operand: c.MVMSpeshOperand, name_in_
     return if (has(name_facts, c.MVM_SPESH_FACT_KNOWN_VALUE)) name_facts.*.value.s else null;
 }
 
-/// `add_slot_name_comment` (P6opaque.c 2068-2087): "<op> of '<name>' in
+/// `add_slot_name_comment` (P6opaque.c 2062-2082): "<op> of '<name>' in
 /// <class>", and " of a <type>" after it when the class the attribute is
 /// looked up in is not the object's own type. Written before the
 /// instruction is changed, so the op is the one the program had. The name
 /// is encoded only when the specialiser logs.
 fn addSlotNameComment(tc: Tc, graph: Graph, ins: Ins, name: [*c]c.MVMString, handle_facts: Facts, st: St) void {
     if (c.MVM_spesh_debug_enabled(tc) == 0) return;
-    const name_cstr = c.MVM_string_utf8_encode_C_string(tc, name);
+    const encoded_name = c.MVM_string_utf8_encode_C_string(tc, name);
     // A block of the VM's allocator, whatever allocator the REPR's own
     // blocks have (the C calls `MVM_free`).
-    defer layout.freeBlock(moar.mvm_allocator, name_cstr);
+    defer layout.freeBlock(moar.mvm_allocator, encoded_name);
     if (handle_facts.*.type != st.*.WHAT) {
-        c.MVM_spesh_graph_add_comment(tc, graph, ins, "%s of '%s' in %s of a %s", moar.opNameOf(ins.*.info), name_cstr, c.MVM_6model_get_debug_name(tc, handle_facts.*.type), c.MVM_6model_get_stable_debug_name(tc, st));
+        c.MVM_spesh_graph_add_comment(tc, graph, ins, "%s of '%s' in %s of a %s", moar.opNameOf(ins.*.info), encoded_name, c.MVM_6model_get_debug_name(tc, handle_facts.*.type), c.MVM_6model_get_stable_debug_name(tc, st));
     } else {
-        c.MVM_spesh_graph_add_comment(tc, graph, ins, "%s of '%s' in %s", moar.opNameOf(ins.*.info), name_cstr, c.MVM_6model_get_debug_name(tc, handle_facts.*.type));
+        c.MVM_spesh_graph_add_comment(tc, graph, ins, "%s of '%s' in %s", moar.opNameOf(ins.*.info), encoded_name, c.MVM_6model_get_debug_name(tc, handle_facts.*.type));
     }
 }
 
@@ -192,10 +192,10 @@ inline fn dropNameAndHandle(comptime access: Access, tc: Tc, graph: Graph, ins: 
     c.MVM_spesh_usages_delete_by_reg(tc, graph, ins.*.operands[access.handleOperand()], ins);
 }
 
-/// `getattr_o`, `getattrs_o` (P6opaque.c 2129-2178) and `bindattr_o`,
-/// `bindattrs_o` (2278-2304) of a reference attribute; a flattened one is
-/// left to the instruction, which boxes or copies. Generates the arm of
-/// `access`.
+/// `getattr_o`, `getattrs_o` (`spesh`'s arm, P6opaque.c 2130-2179) and
+/// `bindattr_o`, `bindattrs_o` (2279-2305) of a reference attribute; a
+/// flattened one is left to the instruction, which boxes or copies.
+/// Generates the arm of `access`.
 ///
 /// An object of a mixin type may have a replaced body, so its attribute is
 /// reached through the body (`sp_p6oget_o`, `sp_p6obind_o`, with the offset
@@ -260,8 +260,10 @@ const NativeArm = struct {
     comments_before_deciding: bool,
 };
 
-/// The arm of `access` and `native` (P6opaque.c 2179-2277 and 2305-2407,
-/// ten arms that differ in what this returns):
+/// The arm of `access` and `native` (`spesh`'s arms `getattr_i` to
+/// `getattr_s` and `bindattr_i` to `bindattr_s`, P6opaque.c 2180-2278 and
+/// 2306-2408: eight arms, one per row below, that differ in what this
+/// returns):
 ///
 /// ```text
 ///             REPR    64 bits          32 bits            comment before deciding
@@ -336,12 +338,12 @@ fn nativeAttribute(comptime access: Access, comptime native: Native, tc: Tc, st:
 
 // ---- create ------------------------------------------------------------------------
 
-/// `create` (P6opaque.c 2106-2128): a type without attributes to initialize
-/// and without a finalizer needs nothing but zeroed memory, so the
-/// instruction becomes `sp_fastcreate target, <size>, <spesh slot of the
-/// STable>`, with the comment "sp_fastcreate of a <type>" (the op's name is
-/// read after the change). The type register is no longer read, and the
-/// target is known to be a concrete object of the type.
+/// `create` (`spesh`'s arm, P6opaque.c 2107-2129): a type without attributes
+/// to initialize and without a finalizer needs nothing but zeroed memory,
+/// so the instruction becomes `sp_fastcreate target, <size>, <spesh slot of
+/// the STable>`, with the comment "sp_fastcreate of a <type>" (the op's
+/// name is read after the change). The type register is no longer read,
+/// and the target is known to be a concrete object of the type.
 fn create(tc: Tc, st: St, repr_data: *const ReprData, graph: Graph, ins: Ins) void {
     if (repr_data.initialize_slots[0] >= 0 or st.*.mode_flags & c.MVM_FINALIZE_TYPE != 0) return;
     const target = ins.*.operands[0];
@@ -399,10 +401,11 @@ pub fn bigIntegerBoxOp(comptime signedness: Signedness, int_cache_type_index: c.
         @field(c, "MVM_OP_sp_fastbox_b" ++ letter ++ "_ic");
 }
 
-/// `box_i` (P6opaque.c 2408-2442, `.signed`) and `box_u` (2443-2478,
-/// `.unsigned`), the same text but for the box target, the letter and the
-/// instruction. Generates the arm of `signedness`. Into a type whose sole
-/// attribute is that box target, a big integer, the instruction becomes
+/// `box_i` (`spesh`'s arm, P6opaque.c 2409-2443, `.signed`) and `box_u`
+/// (2444-2480, `.unsigned`), the same text but for the box target, the
+/// letter and the instruction. Generates the arm of `signedness`. Into a
+/// type whose sole attribute is that box target, a big integer, the
+/// instruction becomes
 ///
 ///     sp_fastbox_bi target, <size>, <spesh slot of the STable>,
 ///                   <offset of the box target in the object>, value,
@@ -415,8 +418,8 @@ pub fn bigIntegerBoxOp(comptime signedness: Signedness, int_cache_type_index: c.
 /// does not read). The type register is no longer read.
 ///
 /// Compose makes a big integer the int box target only, and the reader
-/// refuses one in the uint slot, so no program reaches the `.unsigned` arm;
-/// it is the C's all the same.
+/// refuses one in the uint slot (the ruling R4), so the `.unsigned` arm is
+/// unreachable through compose and the reader; it is the C's all the same.
 fn boxBigInteger(comptime signedness: Signedness, tc: Tc, st: St, repr_data: *const ReprData, graph: Graph, ins: Ins) void {
     const slot_field, const comment = switch (signedness) {
         .signed => .{ "unbox_int_slot", "box_i into a %s" },
@@ -429,16 +432,16 @@ fn boxBigInteger(comptime signedness: Signedness, tc: Tc, st: St, repr_data: *co
 
     const int_cache_type_index = c.MVM_intcache_type_index(tc, st.*.WHAT);
     const target_facts = c.MVM_spesh_get_facts(tc, graph, ins.*.operands[0]);
-    const orig_operands = ins.*.operands;
+    const original_operands = ins.*.operands;
     setOp(ins, bigIntegerBoxOp(signedness, int_cache_type_index));
     ins.*.operands = newOperands(tc, graph, 6);
-    ins.*.operands[0] = orig_operands[0];
+    ins.*.operands[0] = original_operands[0];
     ins.*.operands[1].lit_i16 = sizeLiteral(st);
     ins.*.operands[2].lit_i16 = c.MVM_spesh_add_spesh_slot(tc, graph, @ptrCast(st));
     ins.*.operands[3].lit_i16 = offsetInObject(repr_data, slot);
-    ins.*.operands[4] = orig_operands[1];
+    ins.*.operands[4] = original_operands[1];
     ins.*.operands[5].lit_i16 = @truncate(int_cache_type_index);
-    c.MVM_spesh_usages_delete_by_reg(tc, graph, orig_operands[2], ins);
+    c.MVM_spesh_usages_delete_by_reg(tc, graph, original_operands[2], ins);
     noteBoxed(target_facts, st);
 
     c.MVM_spesh_graph_add_comment(tc, graph, ins, comment, c.MVM_6model_get_stable_debug_name(tc, st));
@@ -449,7 +452,8 @@ fn boxBigInteger(comptime signedness: Signedness, tc: Tc, st: St, repr_data: *co
 /// The two natives a box is lowered to an allocation and a store for.
 const StoredNative = enum { num, str };
 
-/// `box_n` (P6opaque.c 2479-2512, `.num`) and `box_s` (2513-2550, `.str`),
+/// `box_n` (`spesh`'s arm, P6opaque.c 2481-2514, `.num`) and `box_s`
+/// (2515-2552, `.str`),
 /// the same text but for the box target, its type and the store. Generates
 /// the arm of `native`. Into a type whose sole attribute is that box
 /// target, a P6num of 64 bits or a P6str, the instruction becomes two:
@@ -526,12 +530,12 @@ inline fn knownConcreteObject(facts: Facts) ?Obj {
 /// instructions follow the pointer to a replaced body), with the comment
 /// "<op> a <type>", the op being the one the program had.
 fn lowerToRead(tc: Tc, st: St, repr_data: *const ReprData, graph: Graph, ins: Ins, slot: usize, read_op: c.MVMuint16) void {
-    const orig_operands = ins.*.operands;
+    const original_operands = ins.*.operands;
     c.MVM_spesh_graph_add_comment(tc, graph, ins, "%s a %s", moar.opNameOf(ins.*.info), c.MVM_6model_get_stable_debug_name(tc, st));
     setOp(ins, read_op);
     ins.*.operands = newOperands(tc, graph, 3);
-    ins.*.operands[0] = orig_operands[0];
-    ins.*.operands[1] = orig_operands[1];
+    ins.*.operands[0] = original_operands[0];
+    ins.*.operands[1] = original_operands[1];
     ins.*.operands[2].lit_i16 = offsetInBody(repr_data, slot);
 }
 
@@ -546,9 +550,10 @@ pub const UnboxDecision = union(enum) {
     emit,
 };
 
-/// The comment of an integer unbox folded into a constant (P6opaque.c 2594
-/// and 2663). The value is printed as a signed integer for `unbox_u` too:
-/// 2**63 reads "-9223372036854775808" and 2**64 - 1 reads "-1".
+/// The comment of an integer unbox folded into a constant (`spesh`'s
+/// `unbox_i` and `unbox_u` arms, P6opaque.c 2598 and 2670). The value is
+/// printed as a signed integer for `unbox_u` too: 2**63 reads
+/// "-9223372036854775808" and 2**64 - 1 reads "-1".
 pub const unboxed_integer_comment = "unboxed literal to value %ld";
 
 /// `MVM_BIGINT_IS_BIG(body)` (P6bigint.h).
@@ -556,8 +561,8 @@ inline fn isBig(body: *const c.MVMP6bigintBody) bool {
     return body.u.smallint.flag != c.MVM_BIGINT_32_FLAG;
 }
 
-/// What `unbox_i` / `decont_i` (`.signed`, P6opaque.c 2556-2611) and
-/// `unbox_u` / `decont_u` (`.unsigned`, 2621-2681) do, from the big-integer
+/// What `unbox_i` / `decont_i` (`.signed`, P6opaque.c 2558-2614) and
+/// `unbox_u` / `decont_u` (`.unsigned`, 2624-2687) do, from the big-integer
 /// body of the object when it is a known concrete one (`known_body`, else
 /// null) and from whether the object is known to be concrete. Generates one
 /// function per `signedness`:
@@ -581,30 +586,30 @@ pub fn bigIntegerUnboxDecision(comptime signedness: Signedness, known_body: ?*co
         const held_body = layout.loadBigIntegerBody(body_of_object);
         const body = &held_body;
         if (!isBig(body)) return .{ .fold = body.u.smallint.value };
-        const big: [*c]const c.mp_int = body.u.bigint;
-        const bit_count = c.mp_count_bits(big);
-        const negative = big.*.sign == c.MP_NEG;
+        const big_integer: [*c]const c.mp_int = body.u.bigint;
+        const bit_count = c.mp_count_bits(big_integer);
+        const negative = big_integer.*.sign == c.MP_NEG;
         switch (signedness) {
             .signed => {
                 if (bit_count <= 63) {
-                    const magnitude = c.mp_get_mag_u64(big);
+                    const magnitude = c.mp_get_mag_u64(big_integer);
                     return .{ .fold = @bitCast(if (negative) 0 -% magnitude else magnitude) };
                 }
-                if (bit_count == 64 and negative and c.mp_get_mag_u64(big) == 1 << 63) return .{ .fold = std.math.minInt(c.MVMint64) };
+                if (bit_count == 64 and negative and c.mp_get_mag_u64(big_integer) == 1 << 63) return .{ .fold = std.math.minInt(c.MVMint64) };
             },
             .unsigned => {
                 if (negative) return .decline;
-                if (bit_count <= 64) return .{ .fold = @bitCast(c.mp_get_mag_u64(big)) };
+                if (bit_count <= 64) return .{ .fold = @bitCast(c.mp_get_mag_u64(big_integer)) };
             },
         }
     }
     return if (known_concrete) .emit else .decline;
 }
 
-/// `unbox_i`, `decont_i` (P6opaque.c 2551-2613, `.signed`) and `unbox_u`,
-/// `decont_u` (2614-2683, `.unsigned`) from a type whose box target of that
-/// signedness is a big integer. Generates the arm of `signedness`, which
-/// does what `bigIntegerUnboxDecision` says:
+/// `unbox_i`, `decont_i` (`spesh`'s arm, P6opaque.c 2553-2617, `.signed`)
+/// and `unbox_u`, `decont_u` (2618-2690, `.unsigned`) from a type whose box
+/// target of that signedness is a big integer. Generates the arm of
+/// `signedness`, which does what `bigIntegerUnboxDecision` says:
 ///
 /// - `fold`: `const_i64 target, <value>`, with `unboxed_integer_comment`;
 ///   the object's register is no longer read and the target's value is
@@ -617,8 +622,8 @@ pub fn bigIntegerUnboxDecision(comptime signedness: Signedness, known_body: ?*co
 /// instruction keeps no guard.
 ///
 /// Compose makes a big integer the int box target only, and the reader
-/// refuses one in the uint slot, so no program reaches the `.unsigned` arm;
-/// it is the C's all the same.
+/// refuses one in the uint slot (the ruling R4), so the `.unsigned` arm is
+/// unreachable through compose and the reader; it is the C's all the same.
 fn unboxBigInteger(comptime signedness: Signedness, tc: Tc, st: St, repr_data: *const ReprData, graph: Graph, ins: Ins) void {
     const slot_field, const read_op = switch (signedness) {
         .signed => .{ "unbox_int_slot", c.MVM_OP_sp_p6oget_bi },
@@ -660,10 +665,11 @@ fn unboxBigInteger(comptime signedness: Signedness, tc: Tc, st: St, repr_data: *
     }
 }
 
-/// `unbox_n`, `decont_n` (P6opaque.c 2684-2716) from a type whose num box
-/// target is a P6num. A known concrete object's value becomes `const_n64
-/// target, <value>`, with the comment "unboxed literal to value <value>"
-/// (`%f`); it is read through `MVM_repr_get_num`, at the target's width.
+/// `unbox_n`, `decont_n` (`spesh`'s arm, P6opaque.c 2691-2723) from a type
+/// whose num box target is a P6num. A known concrete object's value becomes
+/// `const_n64 target, <value>`, with the comment "unboxed literal to value
+/// <value>" (`%f`); it is read through `MVM_repr_get_num`, at the target's
+/// width.
 /// Else an object known to be concrete is read with `sp_p6oget_n`, when the
 /// box target has 64 bits: that instruction reads 64, so a num32 box target
 /// is left to the unbox (X7).
@@ -687,11 +693,11 @@ fn unboxNum(tc: Tc, st: St, repr_data: *const ReprData, graph: Graph, ins: Ins) 
     }
 }
 
-/// `unbox_s`, `decont_s` (P6opaque.c 2717-2745) from a type whose str box
-/// target is a P6str. A known concrete object's string becomes
-/// `sp_getspeshslot target, <spesh slot of the string>` (a slot that holds
-/// the string already is used again), with the comment "unboxed literal
-/// string". Else an object known to be concrete is read with
+/// `unbox_s`, `decont_s` (`spesh`'s arm, P6opaque.c 2724-2752) from a type
+/// whose str box target is a P6str. A known concrete object's string
+/// becomes `sp_getspeshslot target, <spesh slot of the string>` (a slot
+/// that holds the string already is used again), with the comment "unboxed
+/// literal string". Else an object known to be concrete is read with
 /// `sp_p6oget_s`.
 fn unboxStr(tc: Tc, st: St, repr_data: *const ReprData, graph: Graph, ins: Ins) void {
     if (repr_data.unbox_str_slot < 0) return;
@@ -715,7 +721,7 @@ fn unboxStr(tc: Tc, st: St, repr_data: *const ReprData, graph: Graph, ins: Ins) 
 
 // ---- the hook ----------------------------------------------------------------------
 
-/// The REPR's `spesh` (P6opaque.c 2100-2751): the arm of the instruction's
+/// The REPR's `spesh` (P6opaque.c 2095-2758): the arm of the instruction's
 /// op, for a composed type; a type without REPR data is left alone, and so
 /// is a `decont_*` that is a container's fetch (`shared.decontIsAFetch`,
 /// the question the hooks of the native box REPRs ask too). There the C's

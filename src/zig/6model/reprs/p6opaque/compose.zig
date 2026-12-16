@@ -1,4 +1,4 @@
-//! P6opaque's `compose` (P6opaque.c 747-1160): the attribute protocol of a
+//! P6opaque's `compose` (P6opaque.c 755-1160): the attribute protocol of a
 //! type, `{ attribute => [ [class key, [attribute hashes], [parents]], ... ] }`
 //! with the most derived class first, made into the type's REPR data and
 //! object size. Two passes: the first makes every call into the protocol's
@@ -40,8 +40,15 @@ fn protocolChanged(tc: Tc, st: St) noreturn {
 }
 
 /// `compose` over an allocator: `Compose(Source).compose` is the function
-/// of the vtable's `compose` slot, whose tables are blocks of
-/// `layout.Blocks(Source)`. Generates that one function per `Source`.
+/// of the vtable's `compose` slot. The tables it allocates unzeroed
+/// (`attribute_offsets`, `gc_obj_mark_offsets`, the three slot lists, a
+/// class's names and slots, `unbox_slots`) are blocks of
+/// `layout.Blocks(Source)`. The REPR data block and the tables the C
+/// allocates zeroed (`flattened_stables`, `auto_viv_values`, the name map)
+/// come from `layout.allocZeroed`, which is the VM's allocator whatever
+/// `Source` is. All of them are freed through `Source`
+/// (`Blocks.freeReprData`), which is why `Source` must hand out the VM's
+/// allocator. Generates that one function per `Source`.
 pub fn Compose(comptime Source: type) type {
     return struct {
         const Blocks = layout.Blocks(Source);
@@ -49,11 +56,11 @@ pub fn Compose(comptime Source: type) type {
         /// `compose` (P6opaque.c 755-1160).
         pub fn compose(tc: Tc, st: St, info_hash: Obj) callconv(.c) void {
             const str_consts = &tc.*.instance.*.str_consts;
-            const str_avc = str_consts.auto_viv_container;
+            const str_auto_viv_container = str_consts.auto_viv_container;
             const str_name = str_consts.name;
             const str_type = str_consts.type;
-            const str_ass_del = str_consts.associative_delegate;
-            const str_pos_del = str_consts.positional_delegate;
+            const str_associative_delegate = str_consts.associative_delegate;
+            const str_positional_delegate = str_consts.positional_delegate;
             const str_attribute = str_consts.attribute;
             const str_box_target = str_consts.box_target;
 
@@ -62,8 +69,8 @@ pub fn Compose(comptime Source: type) type {
                 c.MVM_exception_throw_adhoc(tc, "Type %s is already composed", c.MVM_6model_get_stable_debug_name(tc, st));
 
             // Find attribute information.
-            const info: Obj = c.MVM_repr_at_key_o(tc, info_hash, str_attribute);
-            if (c.MVM_is_null(tc, info) != 0)
+            const attribute_protocol: Obj = c.MVM_repr_at_key_o(tc, info_hash, str_attribute);
+            if (c.MVM_is_null(tc, attribute_protocol) != 0)
                 c.MVM_exception_throw_adhoc(tc, "P6opaque: missing attribute protocol in compose of %s", c.MVM_6model_get_stable_debug_name(tc, st));
 
             // The first pass checks, and allocates nothing: it makes every
@@ -78,10 +85,10 @@ pub fn Compose(comptime Source: type) type {
             // looks for multiple inheritance, counts the attributes and
             // finds the slots to box and to delegate to; -1 says that a
             // type has none. It also lays the object out, for its size.
-            const mro_count: c.MVMint64 = @bitCast(layout.elemsOf(tc, info));
+            const mro_count: c.MVMint64 = @bitCast(layout.elemsOf(tc, attribute_protocol));
             if (mro_count > layout.max_classes)
                 c.MVM_exception_throw_adhoc(tc, "While composing %s: Too many classes (%" ++ c.PRId64 ++ "); a type can have %d at most", c.MVM_6model_get_stable_debug_name(tc, st), mro_count, @as(c_int, layout.max_classes));
-            var mi: c.MVMuint16 = 0;
+            var multiple_inheritance: c.MVMuint16 = 0;
             var cur_slot: c.MVMint64 = 0;
             var cursor: Cursor = .at_body_start;
             // The box target of each primitive, in the order of
@@ -93,7 +100,7 @@ pub fn Compose(comptime Source: type) type {
             while (mro_pos != 0) {
                 mro_pos -= 1;
                 // Get info for the class at the current position.
-                const class_info: Obj = c.MVM_repr_at_pos_o(tc, info, mro_pos);
+                const class_info: Obj = c.MVM_repr_at_pos_o(tc, attribute_protocol, mro_pos);
 
                 // Get its list of attributes and parents.
                 const attr_list: Obj = c.MVM_repr_at_pos_o(tc, class_info, 1);
@@ -102,11 +109,13 @@ pub fn Compose(comptime Source: type) type {
                 // If there's more than one parent, set the multiple
                 // inheritance flag (this means we have non-linear layout).
                 const num_parents: c.MVMint64 = @bitCast(layout.elemsOf(tc, parent_list));
-                if (num_parents > 1) mi = 1;
+                if (num_parents > 1) multiple_inheritance = 1;
 
                 const num_attrs: c.MVMint64 = @bitCast(layout.elemsOf(tc, attr_list));
 
-                // The class key is read in the second pass.
+                // The class key is stored by the second pass. It is read
+                // here too, so that a throw from the read comes in this
+                // pass, before anything is allocated.
                 _ = c.MVM_repr_at_pos_o(tc, class_info, 0);
 
                 // Go over the attributes.
@@ -138,10 +147,10 @@ pub fn Compose(comptime Source: type) type {
 
                     // Consider the type.
                     if (c.MVM_is_null(tc, attribute_type) == 0) {
-                        const spec = storageSpecOf(tc, attribute_type);
-                        if (spec.inlineable == c.MVM_STORAGE_SPEC_INLINED) {
-                            bits = spec.bits;
-                            alignment = spec.@"align";
+                        const storage_spec = storageSpecOf(tc, attribute_type);
+                        if (storage_spec.inlineable == c.MVM_STORAGE_SPEC_INLINED) {
+                            bits = storage_spec.bits;
+                            alignment = storage_spec.@"align";
                             inlined = true;
 
                             // Both passes align by it, as the readers do,
@@ -157,9 +166,9 @@ pub fn Compose(comptime Source: type) type {
                             // of these.
                             if (is_box_target) {
                                 inline for (layout.box_slot_kinds, 0..) |box_slot_kind, kind_index| {
-                                    if (spec.boxed_primitive == box_slot_kind.primitive) {
+                                    if (storage_spec.boxed_primitive == box_slot_kind.primitive) {
                                         if (unbox_slots[kind_index] >= 0)
-                                            c.MVM_exception_throw_adhoc(tc, "While composing %s: Duplicate box_target for native " ++ box_slot_kind.native ++ ": attributes %" ++ c.PRId64 ++ " and %" ++ c.PRId64, c.MVM_6model_get_stable_debug_name(tc, st), unbox_slots[kind_index], cur_slot);
+                                            c.MVM_exception_throw_adhoc(tc, "While composing %s: Duplicate box_target for native " ++ box_slot_kind.native_name ++ ": attributes %" ++ c.PRId64 ++ " and %" ++ c.PRId64, c.MVM_6model_get_stable_debug_name(tc, st), unbox_slots[kind_index], cur_slot);
                                         unbox_slots[kind_index] = cur_slot;
                                     }
                                 }
@@ -172,21 +181,21 @@ pub fn Compose(comptime Source: type) type {
                     _ = cursor.place(alignment, bits);
 
                     // An object attribute may have a value to auto-viv it with.
-                    if (!inlined and c.MVM_repr_exists_key(tc, attr_info, str_avc) != 0)
-                        _ = c.MVM_repr_at_key_o(tc, attr_info, str_avc);
+                    if (!inlined and c.MVM_repr_exists_key(tc, attr_info, str_auto_viv_container) != 0)
+                        _ = c.MVM_repr_at_key_o(tc, attr_info, str_auto_viv_container);
 
                     // Is it a positional or associative delegate? A
                     // delegate is an object the attribute refers to. An
                     // attribute that is flattened has none, whether or not
                     // its type boxes a primitive.
-                    if (c.MVM_repr_exists_key(tc, attr_info, str_pos_del) != 0) {
+                    if (c.MVM_repr_exists_key(tc, attr_info, str_positional_delegate) != 0) {
                         if (pos_del_slot != -1)
-                            c.MVM_exception_throw_adhoc(tc, "While composing %s: Duplicate positional delegate attributes: %" ++ c.PRId64 ++ " and %" ++ c.PRId64 ++ "", c.MVM_6model_get_stable_debug_name(tc, st), pos_del_slot, cur_slot);
+                            c.MVM_exception_throw_adhoc(tc, "While composing %s: Duplicate positional delegate attributes: %" ++ c.PRId64 ++ " and %" ++ c.PRId64, c.MVM_6model_get_stable_debug_name(tc, st), pos_del_slot, cur_slot);
                         if (inlined)
                             c.MVM_exception_throw_adhoc(tc, "While composing %s: Positional delegate attribute must be a reference type", c.MVM_6model_get_stable_debug_name(tc, st));
                         pos_del_slot = cur_slot;
                     }
-                    if (c.MVM_repr_exists_key(tc, attr_info, str_ass_del) != 0) {
+                    if (c.MVM_repr_exists_key(tc, attr_info, str_associative_delegate) != 0) {
                         if (ass_del_slot != -1)
                             c.MVM_exception_throw_adhoc(tc, "While composing %s: Duplicate associative delegate attributes: %" ++ c.PRId64 ++ " and %" ++ c.PRId64, c.MVM_6model_get_stable_debug_name(tc, st), ass_del_slot, cur_slot);
                         if (inlined)
@@ -216,7 +225,7 @@ pub fn Compose(comptime Source: type) type {
             const class_count: usize = @intCast(mro_count);
             const repr_data: *ReprData = &layout.allocZeroed(ReprData, 1)[0];
             repr_data.num_attributes = @intCast(attribute_count);
-            repr_data.mi = mi;
+            repr_data.mi = multiple_inheritance;
             if (attribute_count != 0) {
                 repr_data.attribute_offsets = Blocks.alloc(c.MVMuint16, attribute_count);
                 repr_data.flattened_stables = layout.allocZeroed([*c]c.MVMSTable, attribute_count);
@@ -271,22 +280,22 @@ pub fn Compose(comptime Source: type) type {
             mro_pos = mro_count;
             cur_slot = 0;
             cursor = .at_body_start;
-            var cur_type: usize = 0;
-            var cur_obj_attr: usize = 0;
-            var cur_init_slot: usize = 0;
-            var cur_mark_slot: usize = 0;
-            var cur_cleanup_slot: usize = 0;
+            var class_index: usize = 0;
+            var num_object_attributes: usize = 0;
+            var cur_initialize_slot: usize = 0;
+            var cur_gc_mark_slot: usize = 0;
+            var cur_gc_cleanup_slot: usize = 0;
             while (mro_pos != 0) {
                 mro_pos -= 1;
                 // Get info for the class at the current position.
-                const class_info: Obj = c.MVM_repr_at_pos_o(tc, info, mro_pos);
-                const type_obj: Obj = c.MVM_repr_at_pos_o(tc, class_info, 0);
+                const class_info: Obj = c.MVM_repr_at_pos_o(tc, attribute_protocol, mro_pos);
+                const class_key: Obj = c.MVM_repr_at_pos_o(tc, class_info, 0);
                 const attr_list: Obj = c.MVM_repr_at_pos_o(tc, class_info, 1);
 
                 // Set up name map entry.
-                const name_map: *NameMap = @ptrCast(&repr_data.name_to_index_mapping[cur_type]);
+                const name_map: *NameMap = @ptrCast(&repr_data.name_to_index_mapping[class_index]);
                 const num_attrs: c.MVMint64 = @bitCast(layout.elemsOf(tc, attr_list));
-                moar.assignRef(tc, &st.*.header, &name_map.class_key, type_obj);
+                moar.assignRef(tc, &st.*.header, &name_map.class_key, class_key);
                 name_map.num_attrs = @truncate(@as(c.MVMuint64, @bitCast(num_attrs)));
                 if (num_attrs != 0) {
                     name_map.names = Blocks.alloc([*c]c.MVMString, @intCast(num_attrs));
@@ -319,33 +328,41 @@ pub fn Compose(comptime Source: type) type {
                     var alignment: u32 = layout.pointer_alignment;
                     if (c.MVM_is_null(tc, attribute_type) == 0) {
                         // Get the storage spec of the type and see what it wants.
-                        const spec = storageSpecOf(tc, attribute_type);
-                        if (spec.inlineable == c.MVM_STORAGE_SPEC_INLINED) {
+                        const storage_spec = storageSpecOf(tc, attribute_type);
+                        if (storage_spec.inlineable == c.MVM_STORAGE_SPEC_INLINED) {
                             // Yes, it's something we'll flatten. The first
                             // pass refused an alignment of 0.
                             const flattened_st: St = attribute_type.*.st;
                             const flattened_repr = flattened_st.*.REPR;
-                            bits = spec.bits;
-                            alignment = spec.@"align";
+                            bits = storage_spec.bits;
+                            alignment = storage_spec.@"align";
                             moar.assignRef(tc, &st.*.header, &repr_data.flattened_stables[slot], flattened_st);
-                            // The slot is laid out from what the type is now.
+                            // The slot is laid out from what the type is
+                            // now, so the type is marked used
+                            // (`type_has_been_used` of its STable). The
+                            // mark is read by `compose` of P6int and of
+                            // P6num, which from then on refuse to give the
+                            // type another width or signedness, and by the
+                            // specialiser, which takes a used type's
+                            // storage spec as final (`shared.noteTypeUsed`
+                            // lists who else sets it).
                             shared.noteTypeUsed(flattened_st);
                             inlined = true;
 
                             // Does it need special initialization?
                             if (flattened_repr.*.initialize != null) {
-                                repr_data.initialize_slots[cur_init_slot] = @intCast(slot);
-                                cur_init_slot += 1;
+                                repr_data.initialize_slots[cur_initialize_slot] = @intCast(slot);
+                                cur_initialize_slot += 1;
                             }
 
                             // Does it have special GC needs?
                             if (flattened_repr.*.gc_mark != null) {
-                                repr_data.gc_mark_slots[cur_mark_slot] = @intCast(slot);
-                                cur_mark_slot += 1;
+                                repr_data.gc_mark_slots[cur_gc_mark_slot] = @intCast(slot);
+                                cur_gc_mark_slot += 1;
                             }
                             if (flattened_repr.*.gc_cleanup != null) {
-                                repr_data.gc_cleanup_slots[cur_cleanup_slot] = @intCast(slot);
-                                cur_cleanup_slot += 1;
+                                repr_data.gc_cleanup_slots[cur_gc_cleanup_slot] = @intCast(slot);
+                                cur_gc_cleanup_slot += 1;
                             }
 
                             // A target for box/unbox operations is also
@@ -369,10 +386,10 @@ pub fn Compose(comptime Source: type) type {
                     // Handle object attributes, which need marking and may
                     // have auto-viv needs.
                     if (!inlined) {
-                        repr_data.gc_obj_mark_offsets[cur_obj_attr] = offset;
-                        if (c.MVM_repr_exists_key(tc, attr_info, str_avc) != 0)
-                            moar.assignRef(tc, &st.*.header, &repr_data.auto_viv_values[slot], c.MVM_repr_at_key_o(tc, attr_info, str_avc));
-                        cur_obj_attr += 1;
+                        repr_data.gc_obj_mark_offsets[num_object_attributes] = offset;
+                        if (c.MVM_repr_exists_key(tc, attr_info, str_auto_viv_container) != 0)
+                            moar.assignRef(tc, &st.*.header, &repr_data.auto_viv_values[slot], c.MVM_repr_at_key_o(tc, attr_info, str_auto_viv_container));
+                        num_object_attributes += 1;
                     }
 
                     // Increment slot count.
@@ -380,7 +397,7 @@ pub fn Compose(comptime Source: type) type {
                 }
 
                 // Increment name map type index.
-                cur_type += 1;
+                class_index += 1;
             }
 
             const final_size = cursor.objectSize();
@@ -391,10 +408,10 @@ pub fn Compose(comptime Source: type) type {
             std.debug.assert(st.*.size % layout.pointer_alignment == 0);
 
             // Add sentinels/counts.
-            repr_data.gc_obj_mark_offsets_count = @intCast(cur_obj_attr);
-            repr_data.initialize_slots[cur_init_slot] = -1;
-            repr_data.gc_mark_slots[cur_mark_slot] = -1;
-            repr_data.gc_cleanup_slots[cur_cleanup_slot] = -1;
+            repr_data.gc_obj_mark_offsets_count = @intCast(num_object_attributes);
+            repr_data.initialize_slots[cur_initialize_slot] = -1;
+            repr_data.gc_mark_slots[cur_gc_mark_slot] = -1;
+            repr_data.gc_cleanup_slots[cur_gc_cleanup_slot] = -1;
 
             // Add storage spec.
             box.makeStorageSpec(repr_data, &repr_data.storage_spec);

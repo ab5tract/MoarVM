@@ -1,4 +1,4 @@
-//! P6opaque's serialization (P6opaque.c 1162-1647 and 1693-1738): the size
+//! P6opaque's serialization (P6opaque.c 1162-1642 and 1688-1733): the size
 //! of a stubbed STable (`deserialize_stable_size`), the row of a type's
 //! REPR data (`serialize_repr_data`, `deserialize_repr_data`) and the row of
 //! an object (`serialize`, `deserialize`).
@@ -52,13 +52,13 @@ pub fn deserializeStableSize(tc: Tc, st: St, reader: Reader) callconv(.c) void {
     while (attribute_index < num_attributes) : (attribute_index += 1) {
         if (c.MVM_serialization_read_int(tc, reader) != 0) {
             const flattened_st: St = c.MVM_serialization_read_stable_ref(tc, reader);
-            const spec = storageSpecOf(tc, flattened_st);
-            if (spec.inlineable != 0) {
-                if (spec.@"align" == 0)
+            const storage_spec = storageSpecOf(tc, flattened_st);
+            if (storage_spec.inlineable != 0) {
+                if (storage_spec.@"align" == 0)
                     c.MVM_exception_throw_adhoc(tc, "Serialization error: Storage Spec of P6opaque must not have align set to 0.");
                 // A width below a byte takes one byte, here as in compose
                 // and in the REPR-data reader.
-                _ = cursor.place(spec.@"align", spec.bits);
+                _ = cursor.place(storage_spec.@"align", storage_spec.bits);
                 continue;
             }
         }
@@ -74,9 +74,13 @@ pub fn deserializeStableSize(tc: Tc, st: St, reader: Reader) callconv(.c) void {
 
 // ---- the writer of the REPR data ---------------------------------------------------
 
-/// `serialize_repr_data` (P6opaque.c 1203-1276).
+/// `serialize_repr_data` (P6opaque.c 1203-1275).
 pub fn serializeReprData(tc: Tc, st: St, writer: Writer) callconv(.c) void {
     const repr_data = layout.reprDataOf(st) orelse {
+        // The serializer allocates in the old generation while it writes
+        // (`MVM_gc_allocate_gen2_default_set`). A throw from here must
+        // lower that first, as the C does: the code that catches it would
+        // otherwise go on allocating there.
         c.MVM_gc_allocate_gen2_default_clear(tc);
         c.MVM_exception_throw_adhoc(tc, "Representation for %s must be composed before it can be serialized", c.MVM_6model_get_stable_debug_name(tc, st));
     };
@@ -144,7 +148,7 @@ pub fn serializeReprData(tc: Tc, st: St, writer: Writer) callconv(.c) void {
 
 // ---- the reader of the REPR data ---------------------------------------------------
 
-/// `read_slot_number` (P6opaque.c 1278-1289): reads a slot number of a row
+/// `read_slot_number` (P6opaque.c 1277-1288): reads a slot number of a row
 /// and refuses one that is not a slot of the type: `lowest` is -1 where the
 /// row may say "none" and 0 where it may not. For the reader's first pass,
 /// which has nothing allocated.
@@ -155,7 +159,8 @@ fn readSlotNumber(tc: Tc, reader: Reader, slot_kind: [*:0]const u8, lowest: c.MV
     return slot;
 }
 
-/// The first pass of the REPR-data reader (P6opaque.c 1315-1419): reads the
+/// The first pass of the REPR-data reader (`deserialize_repr_data`,
+/// P6opaque.c 1314-1417): reads the
 /// row to its end with nothing allocated, and gives the size of an object
 /// of the row's layout. It makes every call that can throw (the reads,
 /// which may run past the row's end or meet a reference that cannot be
@@ -171,17 +176,17 @@ fn checkRow(tc: Tc, st: St, reader: Reader) u32 {
     while (row_index < row_num_attributes) : (row_index += 1) {
         if (c.MVM_serialization_read_int(tc, reader) != 0) {
             const flattened_st: St = c.MVM_serialization_read_stable_ref(tc, reader);
-            const spec = storageSpecOf(tc, flattened_st);
+            const storage_spec = storageSpecOf(tc, flattened_st);
             // compose flattens only a type that is inlined. The layout
             // below would give one that is not its bits (0 for a P6opaque),
             // where deserialize_stable_size gives it a pointer, and an
             // STable without a size (a repossession's read-aside STable)
             // would take that layout.
-            if (spec.inlineable != c.MVM_STORAGE_SPEC_INLINED)
+            if (storage_spec.inlineable != c.MVM_STORAGE_SPEC_INLINED)
                 c.MVM_exception_throw_adhoc(tc, "Serialization error: P6opaque's attribute %" ++ c.PRId64 ++ " is flattened as a type that is not inlineable (%s).", row_index, flattened_st.*.REPR.*.name);
-            if (spec.@"align" == 0)
+            if (storage_spec.@"align" == 0)
                 c.MVM_exception_throw_adhoc(tc, "Serialization error: Storage Spec of P6opaque must not have align set to 0.");
-            _ = cursor.place(spec.@"align", spec.bits);
+            _ = cursor.place(storage_spec.@"align", storage_spec.bits);
         } else {
             _ = cursor.place(layout.pointer_alignment, layout.pointer_bits);
         }
@@ -255,7 +260,9 @@ fn checkRow(tc: Tc, st: St, reader: Reader) u32 {
     return @intCast(object_size);
 }
 
-/// The two delegate slots, each with its name in a refusal.
+/// The two delegate slots, each with its name in a refusal. The reader's
+/// loop over it is unrolled (`inline for`), so that each iteration reads
+/// its own field of the REPR data.
 const delegate_slot_kinds = [_]struct { field: []const u8, name: [*:0]const u8 }{
     .{ .field = "pos_del_slot", .name = "positional delegate" },
     .{ .field = "ass_del_slot", .name = "associative delegate" },
@@ -263,13 +270,18 @@ const delegate_slot_kinds = [_]struct { field: []const u8, name: [*:0]const u8 }
 
 /// The REPR-data reader over an allocator: `ReprDataReader(Source)
 /// .deserializeReprData` is the function of the vtable's
-/// `deserialize_repr_data` slot, whose tables are blocks of
-/// `layout.Blocks(Source)`. Generates that one function per `Source`.
+/// `deserialize_repr_data` slot. Its tables are blocks of
+/// `layout.Blocks(Source)`. The REPR data block itself comes from
+/// `layout.allocZeroed`, which is the VM's allocator whatever `Source` is.
+/// The block and the tables are freed through `Source`
+/// (`Blocks.freeReprData`, here on a refusal and later by
+/// `gc_free_repr_data`), which is why `Source` must hand out the VM's
+/// allocator. Generates that one function per `Source`.
 pub fn ReprDataReader(comptime Source: type) type {
     return struct {
         const Blocks = layout.Blocks(Source);
 
-        /// `deserialize_repr_data` (P6opaque.c 1291-1647).
+        /// `deserialize_repr_data` (P6opaque.c 1290-1642).
         ///
         /// The row is read twice. The first pass (`checkRow`) allocates
         /// nothing. The second pass allocates the REPR data and reads the
@@ -409,7 +421,7 @@ pub fn ReprDataReader(comptime Source: type) type {
             // iteration reads its own field of the REPR data and names its
             // kind in a refusal ("int box", ...).
             inline for (layout.box_slot_kinds) |box_slot_kind| {
-                const box_slot_name: [*:0]const u8 = box_slot_kind.native ++ " box";
+                const box_slot_name: [*:0]const u8 = box_slot_kind.native_name ++ " box";
                 const box_slot: c.MVMint16 = @field(repr_data, box_slot_kind.field);
                 if (box_slot >= 0) {
                     const box_st: St = repr_data.flattened_stables[@intCast(box_slot)];
@@ -456,7 +468,7 @@ pub fn ReprDataReader(comptime Source: type) type {
                     repr_data.gc_obj_mark_offsets[repr_data.gc_obj_mark_offsets_count] = offset;
                     repr_data.gc_obj_mark_offsets_count += 1;
                 } else {
-                    const spec = storageSpecOf(tc, cur_st);
+                    const storage_spec = storageSpecOf(tc, cur_st);
                     // Set up flags for initialization and GC.
                     if (cur_st.*.REPR.*.initialize != null) {
                         repr_data.initialize_slots[cur_initialize_slot] = @intCast(slot);
@@ -472,7 +484,7 @@ pub fn ReprDataReader(comptime Source: type) type {
                     }
                     // The first pass refused an alignment of 0. The offset
                     // is behind what the first pass laid out and bounded.
-                    repr_data.attribute_offsets[slot] = @truncate(cursor.place(spec.@"align", spec.bits));
+                    repr_data.attribute_offsets[slot] = @truncate(cursor.place(storage_spec.@"align", storage_spec.bits));
                 }
             }
             repr_data.initialize_slots[cur_initialize_slot] = -1;
@@ -482,8 +494,11 @@ pub fn ReprDataReader(comptime Source: type) type {
             box.makeStorageSpec(repr_data, &repr_data.storage_spec);
 
             // A slot of a flattened type was laid out from what that type
-            // was. The marks come after the last refusal, as in the struct
-            // readers, so that a refused row leaves no type marked.
+            // was, so each flattened type is marked used, as compose marks
+            // it (`type_has_been_used`: `compose` of P6int and of P6num then
+            // refuses the type another width or signedness). The marks come
+            // after the last refusal, as in the struct readers, so that a
+            // refused row leaves no type marked.
             for (0..attribute_count) |slot| {
                 if (repr_data.flattened_stables[slot] != null) shared.noteTypeUsed(repr_data.flattened_stables[slot]);
             }
@@ -496,7 +511,7 @@ pub fn ReprDataReader(comptime Source: type) type {
 
 // ---- the row of an object ----------------------------------------------------------
 
-/// `deserialize` (P6opaque.c 1693-1710): the attributes of an object, each
+/// `deserialize` (P6opaque.c 1688-1705): the attributes of an object, each
 /// read by its flattened type's REPR or as a reference. An object that was
 /// stubbed with another size than its type has now gets a replaced body of
 /// the type's size first. The C reads the REPR data without a test.
@@ -518,8 +533,11 @@ pub fn deserialize(tc: Tc, st: St, root: Obj, data_arg: ?*anyopaque, reader: Rea
     }
 }
 
-/// `serialize` (P6opaque.c 1712-1738): the attributes of an object, each
-/// written by its flattened type's REPR or as a reference.
+/// `serialize` (P6opaque.c 1707-1733): the attributes of an object, each
+/// written by its flattened type's REPR or as a reference. The two throws
+/// leave the serializer's allocation in the old generation raised, as the
+/// C's do: OB209 of traces llm/bench/cfix-open-bugs.md, open (no route
+/// reaches either throw).
 pub fn serialize(tc: Tc, st: St, data_arg: ?*anyopaque, writer: Writer) callconv(.c) void {
     const repr_data = layout.reprDataOf(st) orelse
         c.MVM_exception_throw_adhoc(tc, "Representation of %s must be composed before it can be serialized", c.MVM_6model_get_stable_debug_name(tc, st));
