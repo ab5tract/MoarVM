@@ -1012,8 +1012,8 @@ required slots gets the table C would write as
 Inside a nested table only the declared slots change; the others keep
 their defaults (P6int declares four of the nine box slots and gets
 `MVM_REPR_DEFAULT_SET_NUM` and the rest for the other five). Declaring
-`null` empties a slot that has a default, as MVMContinuation.c's `elems`
-and P6opaque.c's `ass_funcs.get_value_storage_spec` are NULL in C.
+`null` empties a slot that has a default, as P6opaque.c's
+`ass_funcs.get_value_storage_spec` is NULL in C.
 
 `declError(R)` stops the build when `R` is not a struct type, when a public
 declaration names no field (`"<R>: unknown REPR function
@@ -1410,9 +1410,22 @@ the C hooks, the P6 family's Zig hooks and `optimize.c`); four defects of
 the C's dump (OB228 to OB231); the box/unbox elimination removed a box that
 would throw (OB233 (a)); P6bigint leaked the big integer a body held and
 could tear a read of a body (OB234, OB237, OB238); the serializer leaked
-its writer on a throw (OB235). The C at which the port was compared, which
-passed the KB rows, the suites and the spectest against the campaign's
-base, is the C reference `817a08d33`.
+its writer on a throw (OB235). The final review's fix waves found four
+more, all fixed in the C (`cfix-open-bugs.md`; `po-evidence.md` 6.5 to
+6.7): MVMContinuation's table had NULL in its `elems` slot, so `elems` of
+a continuation called through a null pointer (OB240, `d66b807a7`); a
+repossession called `change_type` without testing the slot, which 46 of
+the 47 tables leave NULL (OB241, `ea0aff227`); it cleared the object
+before `change_type` could refuse the row, leaving a zeroed body (OB242,
+`335804518`; the remainder, an object cleared by its row and found
+cleared when the load stops before its turn, is registered as open); and
+it cleared a type object in the slot as if it were an object (OB243,
+`e35468d15`). The same waves raised the oldest serialization format read
+to the one this MoarVM writes, `MIN_VERSION` 24, on the author's ruling
+(`52b1f16cd`), and removed the version tests it made dead. The C at which
+the port was compared, which passed the KB rows, the suites and the
+spectest against the campaign's base, is the C reference `e35468d15`
+(the seventh run, `po-interlude.md` section 4).
 
 **The files** (`src/zig/6model/reprs/p6opaque/`):
 
@@ -1526,7 +1539,7 @@ for a debugger: nothing in the VM calls it and no header declares it.
   file.
 
 **The evidence** (`traces/llm/bench/po-evidence.md`, section 5, the gate's
-second pass, at the C reference's library), against the control
+second pass, at `817a08d33`, the C reference then), against the control
 `-Dzig-reprs=VMArray,P6int,P6num,P6str` on the same tree: `diff.sh
 --programs=all` and `--programs=p6opaque` on the four settings exit 0 with
 the spesh census equal line for line; the same 3,050 exported names; the
@@ -1540,7 +1553,12 @@ control's (object attributes equal, native reads 0.5 to 2 % fewer,
 auto-vivification up to 3.8 % more with the specialiser); over eight
 layouts a side no kind's time interval excludes 1 (the means 0.966 to
 1.032), and the largest resident set is within 0.4 % in every kind but
-one, where the head's is 1.5 % smaller.
+one, where the head's is 1.5 % smaller. Section 7 runs the gate's rows
+again at the final tree `d248b4d82` (library C `e35468d15`), after the fix
+waves: the prefixes, the collector oracle, nqp's and Rakudo's `make test`,
+four spectest runs, the full-cleanup runs, a Perl `--zig` build and
+AddressSanitizer on both sides, the head for the first time; every row
+passes, and neither side has an ASan report.
 
 ### Adding the next REPR
 
