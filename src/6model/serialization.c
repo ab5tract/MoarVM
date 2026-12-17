@@ -3450,8 +3450,11 @@ MVMObject * MVM_serialization_demand_object(MVMThreadContext *tc, MVMSerializati
     /* While repossessions are being processed, a slot may be the
      * destination of a pending object repossession. Install orig now
      * instead of stubbing. The main repossess loop will see the slot
-     * already populated. It will skip the install half but still run
-     * change_type, the body clear, and the worklist add. This runs before
+     * already populated. It will skip the install half, test instead that
+     * the slot holds the object the row names, and still run the row's
+     * other refusals (a type object in the slot, the row of a type object,
+     * a type the object's REPR cannot change to), change_type, the body
+     * clear, and the worklist add. This runs before
      * the parameterization intern lookup because a repossession target
      * must resolve to the repossessed object, not to an interned
      * parameterization. The conflicts list is captured once. Finding
